@@ -97,6 +97,8 @@ export async function ownerInstructions(p: {
  */
 export async function signOwnerAction(p: {
   rpId: string;
+  /** Chain tag stored in the program's Config, e.g. DEVNET_CHAIN_TAG. */
+  chainTag: string;
   wallet: PublicKey;
   action: WalletAction;
   nonce: bigint;
@@ -105,7 +107,7 @@ export async function signOwnerAction(p: {
   credentialIds?: Uint8Array[];
   programId?: PublicKey;
 }): Promise<RawAssertion> {
-  const challenge = await executePayloadHash(p.wallet, p.action, p.nonce, p.expiresAt, p.programId);
+  const challenge = await executePayloadHash(p.chainTag, p.wallet, p.action, p.nonce, p.expiresAt, p.programId);
   const cred = (await navigator.credentials.get({
     publicKey: {
       rpId: p.rpId,

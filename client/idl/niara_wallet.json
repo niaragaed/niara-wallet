@@ -240,7 +240,8 @@
     {
       "name": "init_config",
       "docs": [
-        "Upgrade authority only: allowed origins and rpIdHash."
+        "Upgrade authority only: the chain tag (fixed afterwards) and the",
+        "accepted (rpIdHash, origin) pairs."
       ],
       "discriminator": [
         23,
@@ -294,24 +295,27 @@
       ],
       "args": [
         {
-          "name": "rp_id_hash",
-          "type": {
-            "array": [
-              "u8",
-              32
-            ]
-          }
+          "name": "chain_tag",
+          "type": "string"
         },
         {
-          "name": "origins",
+          "name": "relying_parties",
           "type": {
-            "vec": "string"
+            "vec": {
+              "defined": {
+                "name": "RelyingParty"
+              }
+            }
           }
         }
       ]
     },
     {
       "name": "update_config",
+      "docs": [
+        "Admin only: replace the pairs and/or hand over the admin role. The",
+        "chain tag cannot change."
+      ],
       "discriminator": [
         29,
         158,
@@ -352,18 +356,13 @@
       ],
       "args": [
         {
-          "name": "rp_id_hash",
+          "name": "relying_parties",
           "type": {
-            "array": [
-              "u8",
-              32
-            ]
-          }
-        },
-        {
-          "name": "origins",
-          "type": {
-            "vec": "string"
+            "vec": {
+              "defined": {
+                "name": "RelyingParty"
+              }
+            }
           }
         },
         {
@@ -489,8 +488,8 @@
     },
     {
       "code": 6001,
-      "name": "InvalidOrigins",
-      "msg": "Origins: 1 to 4 entries, each 1 to 96 bytes, no duplicates"
+      "name": "InvalidRelyingParties",
+      "msg": "Relying parties: 1 to 4 (rpIdHash, origin) pairs, origins 1 to 96 bytes and unique"
     },
     {
       "code": 6002,
@@ -565,7 +564,7 @@
     {
       "code": 6016,
       "name": "RpIdMismatch",
-      "msg": "rpIdHash does not match the configured relying party"
+      "msg": "rpIdHash does not match the relying party of this origin"
     },
     {
       "code": 6017,
@@ -731,6 +730,11 @@
       "code": 6049,
       "name": "WrongRentPayer",
       "msg": "Wrong rent refund account"
+    },
+    {
+      "code": 6050,
+      "name": "InvalidChainTag",
+      "msg": "Chain tag: 1 to 32 printable ASCII bytes, no spaces"
     }
   ],
   "types": [
@@ -873,7 +877,7 @@
       "name": "Config",
       "docs": [
         "Program-wide WebAuthn settings. Set by the program's upgrade authority.",
-        "The admin can only change which origins and rpId are accepted; it can",
+        "The admin can only change which (rpId, origin) pairs are accepted; it can",
         "never sign for a wallet (assertions need the owner's passkey)."
       ],
       "type": {
@@ -884,24 +888,24 @@
             "type": "pubkey"
           },
           {
-            "name": "rp_id_hash",
+            "name": "chain_tag",
             "docs": [
-              "sha256 of the WebAuthn relying party id (e.g. \"wallet.niara.app\")."
+              "Cluster this deployment serves (e.g. \"solana:devnet\"). Part of every",
+              "signed owner payload; fixed at init."
             ],
-            "type": {
-              "array": [
-                "u8",
-                32
-              ]
-            }
+            "type": "string"
           },
           {
-            "name": "origins",
+            "name": "relying_parties",
             "docs": [
-              "Exact `origin` strings accepted in clientDataJSON."
+              "1..=4 pairs, origins unique."
             ],
             "type": {
-              "vec": "string"
+              "vec": {
+                "defined": {
+                  "name": "RelyingParty"
+                }
+              }
             }
           },
           {
@@ -921,18 +925,17 @@
             "type": "pubkey"
           },
           {
-            "name": "rp_id_hash",
-            "type": {
-              "array": [
-                "u8",
-                32
-              ]
-            }
+            "name": "chain_tag",
+            "type": "string"
           },
           {
-            "name": "origins",
+            "name": "relying_parties",
             "type": {
-              "vec": "string"
+              "vec": {
+                "defined": {
+                  "name": "RelyingParty"
+                }
+              }
             }
           }
         ]
@@ -1072,6 +1075,39 @@
                 32
               ]
             }
+          }
+        ]
+      }
+    },
+    {
+      "name": "RelyingParty",
+      "docs": [
+        "One accepted WebAuthn context: an exact clientDataJSON `origin` and the",
+        "sha256 of the relying party id the authenticator must have signed for.",
+        "An assertion is accepted only if its origin is listed and its",
+        "authenticatorData rpIdHash equals that same pair's hash."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "rp_id_hash",
+            "docs": [
+              "sha256 of the rpId (e.g. \"niaraglobal.com\")."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "origin",
+            "docs": [
+              "Exact origin (e.g. \"https://wallet.niaraglobal.com\")."
+            ],
+            "type": "string"
           }
         ]
       }

@@ -11,7 +11,18 @@ import { Writer } from "./borsh.ts";
 export const PROGRAM_ID = new PublicKey("62hYjowYhyhzWNTxMeoNi4fzABn6LaS3qvGeCfitXYSA");
 export const SECP256R1_PROGRAM_ID = new PublicKey("Secp256r1SigVerify1111111111111111111111111");
 export const BPF_LOADER_UPGRADEABLE_ID = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
-export const EXECUTE_DOMAIN = new TextEncoder().encode("niara-wallet:execute:v1");
+export const EXECUTE_DOMAIN = new TextEncoder().encode("niara-wallet:execute:v2");
+/** Chain tag of the devnet deployment (stored in Config, part of every signed payload). */
+export const DEVNET_CHAIN_TAG = "solana:devnet";
+export const MAX_CHAIN_TAG_LEN = 32;
+export const MAX_RELYING_PARTIES = 4;
+export const MAX_ORIGIN_LEN = 96;
+
+/** The (rpId, origin) pairs planned for devnet: local development and production. */
+export const PLANNED_RELYING_PARTIES: readonly { rpId: string; origin: string }[] = [
+  { rpId: "localhost", origin: "http://localhost:3000" },
+  { rpId: "niaraglobal.com", origin: "https://wallet.niaraglobal.com" },
+];
 
 const enc = new TextEncoder();
 
@@ -167,11 +178,14 @@ export function encodeAction(a: WalletAction): Uint8Array {
 }
 
 /**
- * sha256(domain | program id | wallet | u32 LE len(action) | action | u64 LE nonce | i64 LE expiresAt).
+ * sha256(domain | u32 LE len(chainTag) | chainTag | program id | wallet |
+ *        u32 LE len(action) | action | u64 LE nonce | i64 LE expiresAt).
  * Pass these 32 bytes as the WebAuthn `challenge`; the browser writes
- * base64url(hash) into clientDataJSON, which the program recomputes.
+ * base64url(hash) into clientDataJSON, which the program recomputes with the
+ * chain tag stored in its Config.
  */
 export async function executePayloadHash(
+  chainTag: string,
   wallet: PublicKey,
   action: WalletAction,
   nonce: bigint,
@@ -181,6 +195,7 @@ export async function executePayloadHash(
   const actionBytes = encodeAction(action);
   const data = new Writer()
     .bytes(EXECUTE_DOMAIN)
+    .string(validateChainTag(chainTag))
     .pubkey(programId)
     .pubkey(wallet)
     .vecBytes(actionBytes)
@@ -254,18 +269,52 @@ async function discriminator(name: string): Promise<Uint8Array> {
   return (await sha256(enc.encode(`global:${name}`))).subarray(0, 8);
 }
 
+/** One accepted WebAuthn context: exact origin + sha256(rpId). */
+export interface RelyingParty {
+  rpIdHash: Uint8Array;
+  origin: string;
+}
+
+export async function relyingParty(rpId: string, origin: string): Promise<RelyingParty> {
+  return { rpIdHash: await sha256(enc.encode(rpId)), origin };
+}
+
+/** Same rule as the program: 1..=32 bytes of printable ASCII, no spaces. */
+export function validateChainTag(tag: string): string {
+  if (!/^[\x21-\x7e]{1,32}$/.test(tag)) throw new Error(`invalid chain tag: ${JSON.stringify(tag)}`);
+  return tag;
+}
+
+/** Same rule as the program: 1..=4 pairs, origins 1..=96 bytes and unique. */
+export function validateRelyingParties(rps: readonly RelyingParty[]): readonly RelyingParty[] {
+  if (rps.length < 1 || rps.length > MAX_RELYING_PARTIES) throw new Error("1 to 4 relying parties");
+  const seen = new Set<string>();
+  for (const rp of rps) {
+    const len = enc.encode(rp.origin).length;
+    if (len < 1 || len > MAX_ORIGIN_LEN) throw new Error(`origin length: ${rp.origin}`);
+    if (seen.has(rp.origin)) throw new Error(`duplicate origin: ${rp.origin}`);
+    if (rp.rpIdHash.length !== 32) throw new Error("rpIdHash must be 32 bytes");
+    seen.add(rp.origin);
+  }
+  return rps;
+}
+
+function writeRelyingParties(w: Writer, rps: readonly RelyingParty[]): Writer {
+  return w.vec(validateRelyingParties(rps), (w, rp) => w.fixed(rp.rpIdHash, 32).string(rp.origin));
+}
+
+/** Upgrade authority only. The chain tag cannot be changed afterwards. */
 export async function initConfigIx(p: {
   admin: PublicKey;
-  rpIdHash: Uint8Array;
-  origins: string[];
+  chainTag: string;
+  relyingParties: readonly RelyingParty[];
   programId?: PublicKey;
 }): Promise<TransactionInstruction> {
   const programId = p.programId ?? PROGRAM_ID;
-  const data = new Writer()
-    .bytes(await discriminator("init_config"))
-    .fixed(p.rpIdHash, 32)
-    .vec(p.origins, (w, o) => w.string(o))
-    .finish();
+  const data = writeRelyingParties(
+    new Writer().bytes(await discriminator("init_config")).string(validateChainTag(p.chainTag)),
+    p.relyingParties,
+  ).finish();
   return new TransactionInstruction({
     programId,
     keys: [
@@ -279,18 +328,15 @@ export async function initConfigIx(p: {
   });
 }
 
+/** Admin only: replaces the relying parties and sets the admin. */
 export async function updateConfigIx(p: {
   admin: PublicKey;
-  rpIdHash: Uint8Array;
-  origins: string[];
+  relyingParties: readonly RelyingParty[];
   newAdmin: PublicKey;
   programId?: PublicKey;
 }): Promise<TransactionInstruction> {
   const programId = p.programId ?? PROGRAM_ID;
-  const data = new Writer()
-    .bytes(await discriminator("update_config"))
-    .fixed(p.rpIdHash, 32)
-    .vec(p.origins, (w, o) => w.string(o))
+  const data = writeRelyingParties(new Writer().bytes(await discriminator("update_config")), p.relyingParties)
     .pubkey(p.newAdmin)
     .finish();
   return new TransactionInstruction({

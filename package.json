@@ -10,7 +10,8 @@
   "main": "client/src/index.ts",
   "scripts": {
     "test": "node --test client/test/*.test.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "init-config": "node scripts/init-config.ts"
   },
   "dependencies": {
     "@solana/web3.js": "1.98.4"

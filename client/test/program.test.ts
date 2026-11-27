@@ -11,6 +11,9 @@ import {
   executePayloadHash,
   initConfigIx,
   normalizeHandle,
+  PLANNED_RELYING_PARTIES,
+  relyingParty,
+  validateChainTag,
   updateConfigIx,
   walletPda,
   type WalletAction,
@@ -21,7 +24,8 @@ const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
 const key = (n: number) => new PublicKey(new Uint8Array(32).fill(n));
 
 // Shared with programs/niara_wallet/tests/test_config_wallet.rs
-// (`payload_vectors_match_client`): same inputs, same hashes.
+// (`payload_vectors_match_client`) and scripts/payload_vectors.py: same
+// inputs, same hashes.
 const VECTOR_WALLET = key(7);
 const VECTOR_TRANSFER: WalletAction = {
   kind: "transferToken",
@@ -41,12 +45,22 @@ const VECTOR_AGENT: WalletAction = {
   },
 };
 const VECTOR_EXPIRES = 1_795_781_100n;
-const VECTOR_TRANSFER_HASH = "656ab1c39a809cf45c29230b019d484d13c881e82c7712f247c02b49c7c7966b";
-const VECTOR_AGENT_HASH = "0a48642389057ce63e3f4f21752e7bb3122337f1efebae9797771c114ce08a81";
+const VECTOR_TRANSFER_HASH = "db992b5396eb60e305d0d82fe6c02eb36a9109621d2cd7bd5b5ca5bad464779d";
+const VECTOR_AGENT_HASH = "7a7de30763fab2e843e3e239f0f3ad2264e414456d765ad7b33731cc5f7b7858";
+const VECTOR_TRANSFER_MAINNET_HASH = "f5485271f0382ec2f211e47f9428a437ad1bb859c7ba95d875b897aef186afe7";
 
 test("payload hash vectors match the Rust program", async () => {
-  assert.equal(hex(await executePayloadHash(VECTOR_WALLET, VECTOR_TRANSFER, 5n, VECTOR_EXPIRES)), VECTOR_TRANSFER_HASH);
-  assert.equal(hex(await executePayloadHash(VECTOR_WALLET, VECTOR_AGENT, 0n, VECTOR_EXPIRES)), VECTOR_AGENT_HASH);
+  assert.equal(hex(await executePayloadHash("solana:devnet", VECTOR_WALLET, VECTOR_TRANSFER, 5n, VECTOR_EXPIRES)), VECTOR_TRANSFER_HASH);
+  assert.equal(hex(await executePayloadHash("solana:devnet", VECTOR_WALLET, VECTOR_AGENT, 0n, VECTOR_EXPIRES)), VECTOR_AGENT_HASH);
+  assert.equal(hex(await executePayloadHash("solana:mainnet", VECTOR_WALLET, VECTOR_TRANSFER, 5n, VECTOR_EXPIRES)), VECTOR_TRANSFER_MAINNET_HASH);
+});
+
+test("chain tags are validated like the program does", () => {
+  assert.equal(validateChainTag("solana:devnet"), "solana:devnet");
+  assert.equal(validateChainTag("s".repeat(32)), "s".repeat(32));
+  for (const bad of ["", "s".repeat(33), "solana devnet", "solana:dévnet", "solana:\ndevnet"]) {
+    assert.throws(() => validateChainTag(bad));
+  }
 });
 
 test("handles are lowercased and validated", async () => {
@@ -139,10 +153,14 @@ test("instruction data matches Anchor's IDL coder", { skip: !existsSync(IDL_PATH
     recipient: key(6), reference: key(7), tokenProgram: key(8), amount: 42n,
   });
   assert.equal(hex(at.data), hex(coder.instruction.encode("agent_transfer", { amount: new BN(42), recipient: key(6) })));
-  const ic = await initConfigIx({ admin: key(1), rpIdHash: new Uint8Array(32).fill(9), origins: ["https://a.test"] });
-  assert.equal(hex(ic.data), hex(coder.instruction.encode("init_config", { rp_id_hash: Array(32).fill(9), origins: ["https://a.test"] })));
-  const uc = await updateConfigIx({ admin: key(1), rpIdHash: new Uint8Array(32).fill(9), origins: ["https://a.test"], newAdmin: key(2) });
-  assert.equal(hex(uc.data), hex(coder.instruction.encode("update_config", { rp_id_hash: Array(32).fill(9), origins: ["https://a.test"], new_admin: key(2) })));
+  const rps = await Promise.all(PLANNED_RELYING_PARTIES.map((p) => relyingParty(p.rpId, p.origin)));
+  const idlRps = rps.map((rp) => ({ rp_id_hash: Array.from(rp.rpIdHash), origin: rp.origin }));
+  assert.equal(hex(rps[0]!.rpIdHash), "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d9763"); // sha256("localhost")
+  const ic = await initConfigIx({ admin: key(1), chainTag: "solana:devnet", relyingParties: rps });
+  assert.equal(hex(ic.data), hex(coder.instruction.encode("init_config", { chain_tag: "solana:devnet", relying_parties: idlRps })));
+  const uc = await updateConfigIx({ admin: key(1), relyingParties: rps, newAdmin: key(2) });
+  assert.equal(hex(uc.data), hex(coder.instruction.encode("update_config", { relying_parties: idlRps, new_admin: key(2) })));
+  await assert.rejects(initConfigIx({ admin: key(1), chainTag: "solana:devnet", relyingParties: [rps[0]!, rps[0]!] }));
   const ex = await executeIx({
     payer: key(9), wallet: key(8), action: { kind: "addPasskey", passkey: { pubkey: pk, credentialIdHash: new Uint8Array(32) } },
     nonce: 0n, expiresAt: 0n, assertion: { authenticatorData: new Uint8Array(), clientDataJSON: new Uint8Array() },
