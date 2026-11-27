@@ -1,0 +1,399 @@
+// Instruction builders, PDAs and the signed payload for niara_wallet.
+import {
+  PublicKey,
+  SYSVAR_INSTRUCTIONS_PUBKEY,
+  SystemProgram,
+  TransactionInstruction,
+  type AccountMeta,
+} from "@solana/web3.js";
+import { Writer } from "./borsh.ts";
+
+export const PROGRAM_ID = new PublicKey("62hYjowYhyhzWNTxMeoNi4fzABn6LaS3qvGeCfitXYSA");
+export const SECP256R1_PROGRAM_ID = new PublicKey("Secp256r1SigVerify1111111111111111111111111");
+export const BPF_LOADER_UPGRADEABLE_ID = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
+export const EXECUTE_DOMAIN = new TextEncoder().encode("niara-wallet:execute:v1");
+
+const enc = new TextEncoder();
+
+export async function sha256(data: Uint8Array): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", data as BufferSource));
+}
+
+export function base64url(bytes: Uint8Array): string {
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+// ------------------------------------------------------------------ PDAs
+
+export function configPda(programId = PROGRAM_ID): PublicKey {
+  return PublicKey.findProgramAddressSync([enc.encode("config")], programId)[0];
+}
+
+/** Wallet PDA from the FIRST passkey's compressed public key (33 bytes). */
+export async function walletPda(firstPasskey: Uint8Array, programId = PROGRAM_ID): Promise<PublicKey> {
+  const id = await sha256(firstPasskey);
+  return PublicKey.findProgramAddressSync([enc.encode("wallet"), id], programId)[0];
+}
+
+export function agentPda(wallet: PublicKey, agent: PublicKey, programId = PROGRAM_ID): PublicKey {
+  return PublicKey.findProgramAddressSync(
+    [enc.encode("agent"), wallet.toBytes(), agent.toBytes()],
+    programId,
+  )[0];
+}
+
+/** Lowercases the handle like the program does; does not validate it. */
+export async function aliasPda(handle: string, programId = PROGRAM_ID): Promise<PublicKey> {
+  const seed = await sha256(enc.encode(normalizeHandle(handle)));
+  return PublicKey.findProgramAddressSync([enc.encode("alias"), seed], programId)[0];
+}
+
+export function eventAuthority(programId = PROGRAM_ID): PublicKey {
+  return PublicKey.findProgramAddressSync([enc.encode("__event_authority")], programId)[0];
+}
+
+export function programDataAddress(programId = PROGRAM_ID): PublicKey {
+  return PublicKey.findProgramAddressSync([programId.toBytes()], BPF_LOADER_UPGRADEABLE_ID)[0];
+}
+
+/** ASCII lowercase, 3..=32 chars of [a-z0-9._-]; throws otherwise. */
+export function normalizeHandle(handle: string): string {
+  const h = handle.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  if (!/^[a-z0-9._-]{3,32}$/.test(h)) throw new Error("handle: 3-32 chars of [a-z0-9._-]");
+  return h;
+}
+
+// ------------------------------------------------------------------ actions
+
+export interface Passkey {
+  /** 33-byte compressed P-256 key. */
+  pubkey: Uint8Array;
+  /** sha256(credential id). */
+  credentialIdHash: Uint8Array;
+}
+
+export interface MintLimit {
+  mint: PublicKey;
+  maxPerPayment: bigint;
+  dailyCap: bigint;
+}
+
+export interface AgentLimits {
+  mints: MintLimit[];
+  /** Empty = any recipient. */
+  recipients: PublicKey[];
+  expiresAt: bigint;
+}
+
+/** Mirrors `WalletAction` in programs/niara_wallet/src/actions.rs (same variant order). */
+export type WalletAction =
+  | { kind: "transferSol"; recipient: PublicKey; lamports: bigint; reference?: PublicKey | null }
+  | {
+      kind: "transferToken";
+      mint: PublicKey;
+      recipient: PublicKey;
+      amount: bigint;
+      decimals: number;
+      reference?: PublicKey | null;
+    }
+  | { kind: "approve"; tokenAccount: PublicKey; delegate: PublicKey; amount: bigint; decimals: number }
+  | { kind: "revoke"; tokenAccount: PublicKey }
+  | { kind: "addPasskey"; passkey: Passkey }
+  | { kind: "removePasskey"; pubkey: Uint8Array }
+  | { kind: "addAgent"; agent: PublicKey; limits: AgentLimits }
+  | { kind: "updateAgentLimits"; agent: PublicKey; limits: AgentLimits }
+  | { kind: "revokeAgent"; agent: PublicKey }
+  | { kind: "registerAlias"; handle: string }
+  | { kind: "releaseAlias"; handle: string };
+
+const VARIANT: Record<WalletAction["kind"], number> = {
+  transferSol: 0,
+  transferToken: 1,
+  approve: 2,
+  revoke: 3,
+  addPasskey: 4,
+  removePasskey: 5,
+  addAgent: 6,
+  updateAgentLimits: 7,
+  revokeAgent: 8,
+  registerAlias: 9,
+  releaseAlias: 10,
+};
+
+function writeLimits(w: Writer, l: AgentLimits): void {
+  w.vec(l.mints, (w, m) => w.pubkey(m.mint).u64(m.maxPerPayment).u64(m.dailyCap));
+  w.vec(l.recipients, (w, r) => w.pubkey(r));
+  w.i64(l.expiresAt);
+}
+
+/** Borsh bytes of a WalletAction: exactly what the owner signs. */
+export function encodeAction(a: WalletAction): Uint8Array {
+  const w = new Writer().u8(VARIANT[a.kind]);
+  switch (a.kind) {
+    case "transferSol":
+      w.pubkey(a.recipient).u64(a.lamports).optionPubkey(a.reference);
+      break;
+    case "transferToken":
+      w.pubkey(a.mint).pubkey(a.recipient).u64(a.amount).u8(a.decimals).optionPubkey(a.reference);
+      break;
+    case "approve":
+      w.pubkey(a.tokenAccount).pubkey(a.delegate).u64(a.amount).u8(a.decimals);
+      break;
+    case "revoke":
+      w.pubkey(a.tokenAccount);
+      break;
+    case "addPasskey":
+      w.fixed(a.passkey.pubkey, 33).fixed(a.passkey.credentialIdHash, 32);
+      break;
+    case "removePasskey":
+      w.fixed(a.pubkey, 33);
+      break;
+    case "addAgent":
+    case "updateAgentLimits":
+      w.pubkey(a.agent);
+      writeLimits(w, a.limits);
+      break;
+    case "revokeAgent":
+      w.pubkey(a.agent);
+      break;
+    case "registerAlias":
+    case "releaseAlias":
+      w.string(a.handle);
+      break;
+  }
+  return w.finish();
+}
+
+/**
+ * sha256(domain | program id | wallet | u32 LE len(action) | action | u64 LE nonce | i64 LE expiresAt).
+ * Pass these 32 bytes as the WebAuthn `challenge`; the browser writes
+ * base64url(hash) into clientDataJSON, which the program recomputes.
+ */
+export async function executePayloadHash(
+  wallet: PublicKey,
+  action: WalletAction,
+  nonce: bigint,
+  expiresAt: bigint,
+  programId = PROGRAM_ID,
+): Promise<Uint8Array> {
+  const actionBytes = encodeAction(action);
+  const data = new Writer()
+    .bytes(EXECUTE_DOMAIN)
+    .pubkey(programId)
+    .pubkey(wallet)
+    .vecBytes(actionBytes)
+    .u64(nonce)
+    .i64(expiresAt)
+    .finish();
+  return sha256(data);
+}
+
+// ------------------------------------------------------------------ remaining accounts
+
+const w = (pubkey: PublicKey): AccountMeta => ({ pubkey, isSigner: false, isWritable: true });
+const r = (pubkey: PublicKey): AccountMeta => ({ pubkey, isSigner: false, isWritable: false });
+
+/** Accounts each action needs, in the order the program expects. */
+export interface ActionAccounts {
+  /** transferToken: wallet's source token account. */
+  source?: PublicKey;
+  /** transferToken: recipient's token account (owner must be `recipient`). */
+  destination?: PublicKey;
+  /** transferToken / approve / revoke: SPL Token or Token-2022 program. */
+  tokenProgram?: PublicKey;
+  /** approve: mint of the token account. */
+  mint?: PublicKey;
+  /** releaseAlias: who paid the alias rent (gets it back). */
+  rentPayer?: PublicKey;
+}
+
+export async function actionRemainingAccounts(
+  wallet: PublicKey,
+  a: WalletAction,
+  acc: ActionAccounts = {},
+  programId = PROGRAM_ID,
+): Promise<AccountMeta[]> {
+  const need = <T>(v: T | undefined, name: string): T => {
+    if (v === undefined) throw new Error(`${a.kind}: missing account ${name}`);
+    return v;
+  };
+  switch (a.kind) {
+    case "transferSol":
+      return [w(a.recipient), ...(a.reference ? [r(a.reference)] : [])];
+    case "transferToken":
+      return [
+        w(need(acc.source, "source")),
+        r(a.mint),
+        w(need(acc.destination, "destination")),
+        r(need(acc.tokenProgram, "tokenProgram")),
+        ...(a.reference ? [r(a.reference)] : []),
+      ];
+    case "approve":
+      return [w(a.tokenAccount), r(need(acc.mint, "mint")), r(a.delegate), r(need(acc.tokenProgram, "tokenProgram"))];
+    case "revoke":
+      return [w(a.tokenAccount), r(need(acc.tokenProgram, "tokenProgram"))];
+    case "addPasskey":
+    case "removePasskey":
+      return [];
+    case "addAgent":
+    case "updateAgentLimits":
+    case "revokeAgent":
+      return [w(agentPda(wallet, a.agent, programId))];
+    case "registerAlias":
+      return [w(await aliasPda(a.handle, programId))];
+    case "releaseAlias":
+      return [w(await aliasPda(a.handle, programId)), w(need(acc.rentPayer, "rentPayer"))];
+  }
+}
+
+// ------------------------------------------------------------------ instructions
+
+async function discriminator(name: string): Promise<Uint8Array> {
+  return (await sha256(enc.encode(`global:${name}`))).subarray(0, 8);
+}
+
+export async function initConfigIx(p: {
+  admin: PublicKey;
+  rpIdHash: Uint8Array;
+  origins: string[];
+  programId?: PublicKey;
+}): Promise<TransactionInstruction> {
+  const programId = p.programId ?? PROGRAM_ID;
+  const data = new Writer()
+    .bytes(await discriminator("init_config"))
+    .fixed(p.rpIdHash, 32)
+    .vec(p.origins, (w, o) => w.string(o))
+    .finish();
+  return new TransactionInstruction({
+    programId,
+    keys: [
+      { pubkey: p.admin, isSigner: true, isWritable: true },
+      w(configPda(programId)),
+      r(programId),
+      r(programDataAddress(programId)),
+      r(SystemProgram.programId),
+    ],
+    data: Buffer.from(data),
+  });
+}
+
+export async function updateConfigIx(p: {
+  admin: PublicKey;
+  rpIdHash: Uint8Array;
+  origins: string[];
+  newAdmin: PublicKey;
+  programId?: PublicKey;
+}): Promise<TransactionInstruction> {
+  const programId = p.programId ?? PROGRAM_ID;
+  const data = new Writer()
+    .bytes(await discriminator("update_config"))
+    .fixed(p.rpIdHash, 32)
+    .vec(p.origins, (w, o) => w.string(o))
+    .pubkey(p.newAdmin)
+    .finish();
+  return new TransactionInstruction({
+    programId,
+    keys: [{ pubkey: p.admin, isSigner: true, isWritable: false }, w(configPda(programId))],
+    data: Buffer.from(data),
+  });
+}
+
+export async function createWalletIx(p: {
+  payer: PublicKey;
+  passkey: Passkey;
+  programId?: PublicKey;
+}): Promise<TransactionInstruction> {
+  const programId = p.programId ?? PROGRAM_ID;
+  const data = new Writer()
+    .bytes(await discriminator("create_wallet"))
+    .fixed(p.passkey.pubkey, 33)
+    .fixed(p.passkey.credentialIdHash, 32)
+    .finish();
+  return new TransactionInstruction({
+    programId,
+    keys: [
+      { pubkey: p.payer, isSigner: true, isWritable: true },
+      w(await walletPda(p.passkey.pubkey, programId)),
+      r(SystemProgram.programId),
+    ],
+    data: Buffer.from(data),
+  });
+}
+
+export interface WebAuthnAssertion {
+  authenticatorData: Uint8Array;
+  clientDataJSON: Uint8Array;
+}
+
+export async function executeIx(p: {
+  payer: PublicKey;
+  wallet: PublicKey;
+  action: WalletAction;
+  nonce: bigint;
+  expiresAt: bigint;
+  assertion: WebAuthnAssertion;
+  accounts?: ActionAccounts;
+  programId?: PublicKey;
+}): Promise<TransactionInstruction> {
+  const programId = p.programId ?? PROGRAM_ID;
+  const data = new Writer()
+    .bytes(await discriminator("execute"))
+    .bytes(encodeAction(p.action))
+    .u64(p.nonce)
+    .i64(p.expiresAt)
+    .vecBytes(p.assertion.authenticatorData)
+    .vecBytes(p.assertion.clientDataJSON)
+    .finish();
+  return new TransactionInstruction({
+    programId,
+    keys: [
+      { pubkey: p.payer, isSigner: true, isWritable: true },
+      r(configPda(programId)),
+      w(p.wallet),
+      r(SYSVAR_INSTRUCTIONS_PUBKEY),
+      r(SystemProgram.programId),
+      ...(await actionRemainingAccounts(p.wallet, p.action, p.accounts, programId)),
+    ],
+    data: Buffer.from(data),
+  });
+}
+
+export async function agentTransferIx(p: {
+  agent: PublicKey;
+  wallet: PublicKey;
+  mint: PublicKey;
+  source: PublicKey;
+  destination: PublicKey;
+  /** Owner of `destination`; checked against the agent's allowlist. */
+  recipient: PublicKey;
+  /** Solana Pay reference (read-only marker account). */
+  reference: PublicKey;
+  tokenProgram: PublicKey;
+  amount: bigint;
+  programId?: PublicKey;
+}): Promise<TransactionInstruction> {
+  const programId = p.programId ?? PROGRAM_ID;
+  const data = new Writer()
+    .bytes(await discriminator("agent_transfer"))
+    .u64(p.amount)
+    .pubkey(p.recipient)
+    .finish();
+  return new TransactionInstruction({
+    programId,
+    keys: [
+      { pubkey: p.agent, isSigner: true, isWritable: false },
+      r(p.wallet),
+      w(agentPda(p.wallet, p.agent, programId)),
+      r(p.mint),
+      w(p.source),
+      w(p.destination),
+      r(p.reference),
+      r(p.tokenProgram),
+      r(eventAuthority(programId)),
+      r(programId),
+    ],
+    data: Buffer.from(data),
+  });
+}

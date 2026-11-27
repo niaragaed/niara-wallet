@@ -1,0 +1,25 @@
+{
+  "name": "@niara/wallet-client",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TypeScript client helpers for the niara_wallet program (testnet only)",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "main": "client/src/index.ts",
+  "scripts": {
+    "test": "node --test client/test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@solana/web3.js": "1.98.4"
+  },
+  "devDependencies": {
+    "@anchor-lang/core": "1.2.2",
+    "@types/bn.js": "5.2.0",
+    "@types/node": "22.20.5",
+    "bn.js": "5.2.5",
+    "typescript": "5.9.3"
+  }
+}
