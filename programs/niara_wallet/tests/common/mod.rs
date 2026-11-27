@@ -17,8 +17,8 @@ use anchor_spl::token::spl_token::state::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use litesvm::{types::TransactionResult, LiteSVM};
 use niara_wallet::{
-    accounts, error::WalletError, instruction, AgentPolicy, Alias, Config, Wallet, WalletAction,
-    WebAuthnAssertion, AGENT_SEED, ALIAS_SEED, CONFIG_SEED, WALLET_SEED,
+    accounts, error::WalletError, instruction, AgentPolicy, Alias, Config, RelyingParty, Wallet,
+    WalletAction, WebAuthnAssertion, AGENT_SEED, ALIAS_SEED, CONFIG_SEED, WALLET_SEED,
 };
 use p256::ecdsa::{signature::Signer as _, Signature, SigningKey};
 use sha2::{Digest, Sha256};
@@ -28,9 +28,12 @@ use solana_message::{Message, VersionedMessage};
 use solana_signer::Signer;
 use solana_transaction::versioned::VersionedTransaction;
 
-pub const RP_ID: &str = "wallet.niara.test";
-pub const ORIGIN: &str = "https://wallet.niara.test";
-pub const ORIGIN_2: &str = "http://localhost:5173";
+/// The planned devnet pairs: production and local development.
+pub const RP_ID: &str = "niaraglobal.com";
+pub const ORIGIN: &str = "https://wallet.niaraglobal.com";
+pub const RP_ID_2: &str = "localhost";
+pub const ORIGIN_2: &str = "http://localhost:3000";
+pub const CHAIN_TAG: &str = "solana:devnet";
 /// 2026-11-27 12:00:00 UTC.
 pub const START_TS: i64 = 1_795_780_800;
 pub const DAY: i64 = 86_400;
@@ -44,6 +47,14 @@ const INSTRUCTIONS_SYSVAR: Pubkey =
 
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
+}
+
+pub fn rp(rp_id: &str, origin: &str) -> RelyingParty {
+    RelyingParty { rp_id_hash: sha256(rp_id.as_bytes()), origin: origin.into() }
+}
+
+pub fn default_rps() -> Vec<RelyingParty> {
+    vec![rp(RP_ID, ORIGIN), rp(RP_ID_2, ORIGIN_2)]
 }
 
 pub fn program_id() -> Pubkey {
@@ -189,11 +200,19 @@ pub fn secp256r1_ix(pubkey: &[u8; 33], signature: &[u8; 64], message: &[u8]) -> 
 }
 
 /// Independent re-implementation of the signed payload (spec, not program code).
-pub fn payload_hash(wallet: &Pubkey, action: &WalletAction, nonce: u64, expires_at: i64) -> [u8; 32] {
+pub fn payload_hash(
+    chain_tag: &str,
+    wallet: &Pubkey,
+    action: &WalletAction,
+    nonce: u64,
+    expires_at: i64,
+) -> [u8; 32] {
     let mut action_bytes = Vec::new();
     action.serialize(&mut action_bytes).unwrap();
     let mut h = Sha256::new();
-    h.update(b"niara-wallet:execute:v1");
+    h.update(b"niara-wallet:execute:v2");
+    h.update((chain_tag.len() as u32).to_le_bytes());
+    h.update(chain_tag.as_bytes());
     h.update(program_id().as_ref());
     h.update(wallet.as_ref());
     h.update((action_bytes.len() as u32).to_le_bytes());
@@ -214,6 +233,8 @@ pub struct Opts {
     pub typ: String,
     pub cross_origin: bool,
     pub high_s: bool,
+    /// Chain tag put in the signed payload.
+    pub chain_tag: String,
     /// Sign this action instead of the one submitted (tampering).
     pub signed_action: Option<WalletAction>,
     /// Sign for this wallet instead of the one submitted.
@@ -235,6 +256,7 @@ impl Default for Opts {
             typ: "webauthn.get".into(),
             cross_origin: false,
             high_s: false,
+            chain_tag: CHAIN_TAG.into(),
             signed_action: None,
             signed_wallet: None,
             client_data_override: None,
@@ -276,12 +298,16 @@ impl Env {
         env
     }
 
-    /// Deployed + config (RP_ID, [ORIGIN, ORIGIN_2]).
+    /// Deployed + config (CHAIN_TAG, default_rps()).
     pub fn new() -> Self {
+        Self::with_chain_tag(CHAIN_TAG)
+    }
+
+    /// Deployed + config (`chain_tag`, default_rps()).
+    pub fn with_chain_tag(chain_tag: &str) -> Self {
         let mut env = Self::deployed();
         let admin = env.admin.insecure_clone();
-        let res = env.init_config(&admin, sha256(RP_ID.as_bytes()), vec![ORIGIN.into(), ORIGIN_2.into()]);
-        assert_ok(res);
+        assert_ok(env.init_config(&admin, chain_tag, default_rps()));
         env
     }
 
@@ -303,7 +329,12 @@ impl Env {
         self.svm.set_account(address, account).unwrap();
     }
 
-    pub fn init_config(&mut self, admin: &Keypair, rp_id_hash: [u8; 32], origins: Vec<String>) -> TransactionResult {
+    pub fn init_config(
+        &mut self,
+        admin: &Keypair,
+        chain_tag: &str,
+        relying_parties: Vec<RelyingParty>,
+    ) -> TransactionResult {
         let i = ix(
             accounts::InitConfig {
                 admin: admin.pubkey(),
@@ -312,7 +343,7 @@ impl Env {
                 program_data: program_data_address(),
                 system_program: system_program::ID,
             },
-            instruction::InitConfig { rp_id_hash, origins },
+            instruction::InitConfig { chain_tag: chain_tag.into(), relying_parties },
         );
         self.send(&[i], &[admin])
     }
@@ -407,7 +438,13 @@ impl Env {
         let expires_at = self.now() + opts.expires_in;
         let signed_action = opts.signed_action.as_ref().unwrap_or(action);
         let signed_wallet = opts.signed_wallet.as_ref().unwrap_or(wallet);
-        let challenge = URL_SAFE_NO_PAD.encode(payload_hash(signed_wallet, signed_action, nonce, expires_at));
+        let challenge = URL_SAFE_NO_PAD.encode(payload_hash(
+            &opts.chain_tag,
+            signed_wallet,
+            signed_action,
+            nonce,
+            expires_at,
+        ));
 
         let client_data = opts.client_data_override.clone().unwrap_or_else(|| {
             format!(

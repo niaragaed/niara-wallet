@@ -14,7 +14,7 @@ use crate::{
 pub const SECP256R1_PROGRAM_ID: Pubkey = pubkey!("Secp256r1SigVerify1111111111111111111111111");
 
 /// Domain separator of the signed payload (versioned).
-pub const EXECUTE_DOMAIN: &[u8] = b"niara-wallet:execute:v1";
+pub const EXECUTE_DOMAIN: &[u8] = b"niara-wallet:execute:v2";
 
 // secp256r1 precompile layout (agave `solana-secp256r1-program`).
 const OFFSETS_START: usize = 2;
@@ -35,8 +35,10 @@ pub struct WebAuthnAssertion {
     pub client_data_json: Vec<u8>,
 }
 
-/// sha256(domain | program id | wallet | len(action) u32 LE | action | nonce u64 LE | expires_at i64 LE).
+/// sha256(domain | len(chain_tag) u32 LE | chain_tag | program id | wallet |
+/// len(action) u32 LE | action | nonce u64 LE | expires_at i64 LE).
 pub fn execute_payload_hash(
+    chain_tag: &[u8],
     program_id: &Pubkey,
     wallet: &Pubkey,
     action: &[u8],
@@ -45,6 +47,8 @@ pub fn execute_payload_hash(
 ) -> [u8; 32] {
     hashv(&[
         EXECUTE_DOMAIN,
+        &(chain_tag.len() as u32).to_le_bytes(),
+        chain_tag,
         program_id.as_ref(),
         wallet.as_ref(),
         &(action.len() as u32).to_le_bytes(),
@@ -83,9 +87,11 @@ pub fn base64url_32(input: &[u8; 32]) -> [u8; CHALLENGE_LEN] {
 /// - exactly one secp256r1 precompile instruction, with one self-contained
 ///   signature, whose key is one of the wallet's passkeys;
 /// - signed message == authenticatorData || sha256(clientDataJSON);
-/// - rpIdHash, UP and UV flags;
-/// - clientDataJSON type, challenge (== base64url(payload_hash)), origin,
-///   and no cross-origin.
+/// - clientDataJSON type, challenge (== base64url(payload_hash)), and no
+///   cross-origin;
+/// - the origin is one of the config's pairs, and authenticatorData's
+///   rpIdHash is that same pair's hash;
+/// - UP and UV flags.
 pub fn verify_owner_assertion(
     instructions_sysvar: &AccountInfo,
     config: &Config,
@@ -111,10 +117,6 @@ pub fn verify_owner_assertion(
     );
 
     require!(auth.len() >= AUTH_DATA_MIN_LEN, WalletError::AuthenticatorDataTooShort);
-    require!(auth[..32] == config.rp_id_hash, WalletError::RpIdMismatch);
-    let flags = auth[32];
-    require!(flags & FLAG_UP != 0, WalletError::UserNotPresent);
-    require!(flags & FLAG_UV != 0, WalletError::UserNotVerified);
 
     let client = parse_client_data(&assertion.client_data_json)?;
     require!(client.typ == b"webauthn.get", WalletError::WrongClientDataType);
@@ -122,10 +124,13 @@ pub fn verify_owner_assertion(
         client.challenge == base64url_32(payload_hash),
         WalletError::ChallengeMismatch
     );
-    require!(
-        config.origins.iter().any(|o| o.as_bytes() == client.origin),
-        WalletError::OriginNotAllowed
-    );
+    let rp = config
+        .relying_party(client.origin)
+        .ok_or(WalletError::OriginNotAllowed)?;
+    require!(auth[..32] == rp.rp_id_hash, WalletError::RpIdMismatch);
+    let flags = auth[32];
+    require!(flags & FLAG_UP != 0, WalletError::UserNotPresent);
+    require!(flags & FLAG_UV != 0, WalletError::UserNotVerified);
     require!(!client.cross_origin, WalletError::CrossOrigin);
     Ok(())
 }

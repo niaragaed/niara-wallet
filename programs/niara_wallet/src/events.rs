@@ -1,10 +1,12 @@
 use anchor_lang::prelude::*;
 
+use crate::state::RelyingParty;
+
 #[event]
 pub struct ConfigUpdated {
     pub admin: Pubkey,
-    pub rp_id_hash: [u8; 32],
-    pub origins: Vec<String>,
+    pub chain_tag: String,
+    pub relying_parties: Vec<RelyingParty>,
 }
 
 #[event]

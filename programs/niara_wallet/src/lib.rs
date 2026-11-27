@@ -25,22 +25,24 @@ declare_id!("62hYjowYhyhzWNTxMeoNi4fzABn6LaS3qvGeCfitXYSA");
 pub mod niara_wallet {
     use super::*;
 
-    /// Upgrade authority only: allowed origins and rpIdHash.
+    /// Upgrade authority only: the chain tag (fixed afterwards) and the
+    /// accepted (rpIdHash, origin) pairs.
     pub fn init_config(
         ctx: Context<InitConfig>,
-        rp_id_hash: [u8; 32],
-        origins: Vec<String>,
+        chain_tag: String,
+        relying_parties: Vec<RelyingParty>,
     ) -> Result<()> {
-        instructions::config::init_config_handler(ctx, rp_id_hash, origins)
+        instructions::config::init_config_handler(ctx, chain_tag, relying_parties)
     }
 
+    /// Admin only: replace the pairs and/or hand over the admin role. The
+    /// chain tag cannot change.
     pub fn update_config(
         ctx: Context<UpdateConfig>,
-        rp_id_hash: [u8; 32],
-        origins: Vec<String>,
+        relying_parties: Vec<RelyingParty>,
         new_admin: Pubkey,
     ) -> Result<()> {
-        instructions::config::update_config_handler(ctx, rp_id_hash, origins, new_admin)
+        instructions::config::update_config_handler(ctx, relying_parties, new_admin)
     }
 
     /// Any fee payer can create a wallet for a passkey public key.

@@ -35,42 +35,57 @@ pub struct UpdateConfig<'info> {
     pub config: Account<'info, Config>,
 }
 
-pub fn validate_origins(origins: &[String]) -> Result<()> {
+pub fn validate_relying_parties(rps: &[RelyingParty]) -> Result<()> {
     require!(
-        !origins.is_empty() && origins.len() <= MAX_ORIGINS,
-        WalletError::InvalidOrigins
+        !rps.is_empty() && rps.len() <= MAX_RELYING_PARTIES,
+        WalletError::InvalidRelyingParties
     );
-    for (i, o) in origins.iter().enumerate() {
+    for (i, rp) in rps.iter().enumerate() {
         require!(
-            !o.is_empty() && o.len() <= MAX_ORIGIN_LEN && !origins[..i].contains(o),
-            WalletError::InvalidOrigins
+            !rp.origin.is_empty()
+                && rp.origin.len() <= MAX_ORIGIN_LEN
+                && !rps[..i].iter().any(|o| o.origin == rp.origin),
+            WalletError::InvalidRelyingParties
         );
     }
     Ok(())
 }
 
-pub fn init_config_handler(ctx: Context<InitConfig>, rp_id_hash: [u8; 32], origins: Vec<String>) -> Result<()> {
-    validate_origins(&origins)?;
+pub fn validate_chain_tag(tag: &str) -> Result<()> {
+    require!(
+        !tag.is_empty()
+            && tag.len() <= MAX_CHAIN_TAG_LEN
+            && tag.bytes().all(|b| b.is_ascii_graphic()),
+        WalletError::InvalidChainTag
+    );
+    Ok(())
+}
+
+pub fn init_config_handler(
+    ctx: Context<InitConfig>,
+    chain_tag: String,
+    relying_parties: Vec<RelyingParty>,
+) -> Result<()> {
+    validate_chain_tag(&chain_tag)?;
+    validate_relying_parties(&relying_parties)?;
     let config = &mut ctx.accounts.config;
     config.admin = ctx.accounts.admin.key();
-    config.rp_id_hash = rp_id_hash;
-    config.origins = origins.clone();
+    config.chain_tag = chain_tag.clone();
+    config.relying_parties = relying_parties.clone();
     config.bump = ctx.bumps.config;
-    emit!(ConfigUpdated { admin: config.admin, rp_id_hash, origins });
+    emit!(ConfigUpdated { admin: config.admin, chain_tag, relying_parties });
     Ok(())
 }
 
 pub fn update_config_handler(
     ctx: Context<UpdateConfig>,
-    rp_id_hash: [u8; 32],
-    origins: Vec<String>,
+    relying_parties: Vec<RelyingParty>,
     new_admin: Pubkey,
 ) -> Result<()> {
-    validate_origins(&origins)?;
+    validate_relying_parties(&relying_parties)?;
     let config = &mut ctx.accounts.config;
     config.admin = new_admin;
-    config.rp_id_hash = rp_id_hash;
-    config.origins = origins.clone();
-    emit!(ConfigUpdated { admin: new_admin, rp_id_hash, origins });
+    config.relying_parties = relying_parties.clone();
+    emit!(ConfigUpdated { admin: new_admin, chain_tag: config.chain_tag.clone(), relying_parties });
     Ok(())
 }

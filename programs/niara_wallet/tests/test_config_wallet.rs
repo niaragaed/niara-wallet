@@ -43,8 +43,12 @@ fn init_config_sets_fields() {
     let env = Env::new();
     let c = env.config();
     assert_eq!(c.admin, env.admin.pubkey());
-    assert_eq!(c.rp_id_hash, sha256(RP_ID.as_bytes()));
-    assert_eq!(c.origins, vec![ORIGIN.to_string(), ORIGIN_2.to_string()]);
+    assert_eq!(c.chain_tag, CHAIN_TAG);
+    assert_eq!(c.relying_parties.len(), 2);
+    assert_eq!(c.relying_parties[0].rp_id_hash, sha256(b"niaraglobal.com"));
+    assert_eq!(c.relying_parties[0].origin, "https://wallet.niaraglobal.com");
+    assert_eq!(c.relying_parties[1].rp_id_hash, sha256(b"localhost"));
+    assert_eq!(c.relying_parties[1].origin, "http://localhost:3000");
 }
 
 #[test]
@@ -52,7 +56,7 @@ fn init_config_requires_upgrade_authority() {
     let mut env = Env::deployed();
     let stranger = Keypair::new();
     env.svm.airdrop(&stranger.pubkey(), 1_000_000_000).unwrap();
-    let res = env.init_config(&stranger, [1; 32], vec![ORIGIN.into()]);
+    let res = env.init_config(&stranger, CHAIN_TAG, default_rps());
     assert_wallet_err(res, WalletError::InvalidProgramData);
 }
 
@@ -61,36 +65,55 @@ fn init_config_fails_without_upgrade_authority() {
     let mut env = Env::deployed();
     env.set_upgrade_authority(None);
     let admin = env.admin.insecure_clone();
-    let res = env.init_config(&admin, [1; 32], vec![ORIGIN.into()]);
+    let res = env.init_config(&admin, CHAIN_TAG, default_rps());
     assert_wallet_err(res, WalletError::InvalidProgramData);
 }
 
 #[test]
-fn init_config_validates_origins() {
+fn init_config_validates_relying_parties() {
     let mut env = Env::deployed();
     let admin = env.admin.insecure_clone();
     for bad in [
         vec![],
-        vec!["".to_string()],
-        vec![ORIGIN.to_string(), ORIGIN.to_string()],
-        vec!["a".repeat(97)],
-        vec!["a".into(), "b".into(), "c".into(), "d".into(), "e".into()],
+        vec![rp(RP_ID, "")],
+        // One origin cannot map to two rpIds.
+        vec![rp(RP_ID, ORIGIN), rp(RP_ID_2, ORIGIN)],
+        vec![rp(RP_ID, &"a".repeat(97))],
+        (0..5).map(|i| rp(RP_ID, &format!("https://{i}.test"))).collect(),
     ] {
-        assert_wallet_err(env.init_config(&admin, [1; 32], bad), WalletError::InvalidOrigins);
+        assert_wallet_err(env.init_config(&admin, CHAIN_TAG, bad), WalletError::InvalidRelyingParties);
     }
+    // The same rpId may serve several origins.
+    assert_ok(env.init_config(&admin, CHAIN_TAG, vec![rp(RP_ID, ORIGIN), rp(RP_ID, "https://niaraglobal.com")]));
+}
+
+#[test]
+fn init_config_validates_chain_tag() {
+    let mut env = Env::deployed();
+    let admin = env.admin.insecure_clone();
+    let long = "s".repeat(33);
+    for bad in ["", long.as_str(), "solana devnet", "solana:dévnet", "solana:\ndevnet"] {
+        assert_wallet_err(env.init_config(&admin, bad, default_rps()), WalletError::InvalidChainTag);
+    }
+    assert_ok(env.init_config(&admin, &"s".repeat(32), default_rps()));
+    assert_eq!(env.config().chain_tag, "s".repeat(32));
 }
 
 #[test]
 fn init_config_only_once() {
     let mut env = Env::new();
     let admin = env.admin.insecure_clone();
-    assert_failed_at(env.init_config(&admin, [1; 32], vec![ORIGIN.into()]), 0);
+    assert_failed_at(env.init_config(&admin, CHAIN_TAG, default_rps()), 0);
 }
 
-fn update_ix(admin: &solana_keypair::Keypair, rp: [u8; 32], origins: Vec<String>, new_admin: anchor_lang::prelude::Pubkey) -> anchor_lang::solana_program::instruction::Instruction {
+fn update_ix(
+    admin: &solana_keypair::Keypair,
+    relying_parties: Vec<niara_wallet::RelyingParty>,
+    new_admin: anchor_lang::prelude::Pubkey,
+) -> anchor_lang::solana_program::instruction::Instruction {
     ix(
         accounts::UpdateConfig { admin: admin.pubkey(), config: config_pda() },
-        instruction::UpdateConfig { rp_id_hash: rp, origins, new_admin },
+        instruction::UpdateConfig { relying_parties, new_admin },
     )
 }
 
@@ -99,18 +122,28 @@ fn update_config_admin_only() {
     let mut env = Env::new();
     let stranger = Keypair::new();
     env.svm.airdrop(&stranger.pubkey(), 1_000_000_000).unwrap();
-    let i = update_ix(&stranger, [2; 32], vec!["https://evil.test".into()], stranger.pubkey());
+    let i = update_ix(&stranger, vec![rp("evil.test", "https://evil.test")], stranger.pubkey());
     assert_failed_at(env.send(&[i], &[&stranger]), 0);
     assert_eq!(env.config().admin, env.admin.pubkey());
 
     let admin = env.admin.insecure_clone();
     let new_admin = Keypair::new();
-    let i = update_ix(&admin, [3; 32], vec![ORIGIN.into()], new_admin.pubkey());
+    let i = update_ix(&admin, vec![rp(RP_ID, ORIGIN)], new_admin.pubkey());
     assert_ok(env.send(&[i], &[&admin]));
     let c = env.config();
     assert_eq!(c.admin, new_admin.pubkey());
-    assert_eq!(c.rp_id_hash, [3; 32]);
-    assert_eq!(c.origins, vec![ORIGIN.to_string()]);
+    assert_eq!(c.relying_parties, vec![rp(RP_ID, ORIGIN)]);
+    // The chain tag is fixed at init.
+    assert_eq!(c.chain_tag, CHAIN_TAG);
+}
+
+#[test]
+fn update_config_validates_relying_parties() {
+    let mut env = Env::new();
+    let admin = env.admin.insecure_clone();
+    let i = update_ix(&admin, vec![], admin.pubkey());
+    assert_wallet_err(env.send(&[i], &[&admin]), WalletError::InvalidRelyingParties);
+    assert_eq!(env.config().relying_parties, default_rps());
 }
 
 // ------------------------------------------------------------ create_wallet
@@ -171,7 +204,8 @@ fn create_wallet_seed_must_match_pubkey() {
 
 // ------------------------------------------------------------ cross-language vectors
 
-/// Same inputs and hashes as client/test/program.test.ts.
+/// Same inputs and hashes as client/test/program.test.ts and
+/// scripts/payload_vectors.py.
 #[test]
 fn payload_vectors_match_client() {
     use anchor_lang::prelude::Pubkey;
@@ -194,14 +228,15 @@ fn payload_vectors_match_client() {
         },
     };
     let hex = |b: [u8; 32]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
-    for (action, nonce, expected) in [
-        (&transfer, 5, "656ab1c39a809cf45c29230b019d484d13c881e82c7712f247c02b49c7c7966b"),
-        (&agent, 0, "0a48642389057ce63e3f4f21752e7bb3122337f1efebae9797771c114ce08a81"),
+    for (tag, action, nonce, expected) in [
+        ("solana:devnet", &transfer, 5, "db992b5396eb60e305d0d82fe6c02eb36a9109621d2cd7bd5b5ca5bad464779d"),
+        ("solana:devnet", &agent, 0, "7a7de30763fab2e843e3e239f0f3ad2264e414456d765ad7b33731cc5f7b7858"),
+        ("solana:mainnet", &transfer, 5, "f5485271f0382ec2f211e47f9428a437ad1bb859c7ba95d875b897aef186afe7"),
     ] {
         let mut bytes = Vec::new();
         anchor_lang::AnchorSerialize::serialize(action, &mut bytes).unwrap();
-        let program = execute_payload_hash(&niara_wallet::ID, &wallet, &bytes, nonce, 1_795_781_100);
+        let program = execute_payload_hash(tag.as_bytes(), &niara_wallet::ID, &wallet, &bytes, nonce, 1_795_781_100);
         assert_eq!(hex(program), expected);
-        assert_eq!(hex(payload_hash(&wallet, action, nonce, 1_795_781_100)), expected);
+        assert_eq!(hex(payload_hash(tag, &wallet, action, nonce, 1_795_781_100)), expected);
     }
 }

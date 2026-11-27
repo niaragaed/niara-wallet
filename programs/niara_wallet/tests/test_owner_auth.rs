@@ -57,9 +57,21 @@ fn valid_assertion_executes_and_bumps_nonce() {
 }
 
 #[test]
-fn second_allowed_origin_works() {
+fn second_pair_works() {
+    // ("localhost", "http://localhost:3000"), the development pair.
     let mut f = fixture();
-    assert_ok(f.run(&Opts { origin: ORIGIN_2.into(), ..Opts::default() }));
+    assert_ok(f.run(&Opts { origin: ORIGIN_2.into(), rp_id: RP_ID_2.into(), ..Opts::default() }));
+}
+
+#[test]
+fn origin_must_use_its_own_pairs_rp_id() {
+    // Both rpIds and both origins are configured, but not crossed.
+    let mut f = fixture();
+    let res = f.run(&Opts { origin: ORIGIN.into(), rp_id: RP_ID_2.into(), ..Opts::default() });
+    assert_wallet_err(res, WalletError::RpIdMismatch);
+    let res = f.run(&Opts { origin: ORIGIN_2.into(), rp_id: RP_ID.into(), ..Opts::default() });
+    assert_wallet_err(res, WalletError::RpIdMismatch);
+    f.assert_untouched();
 }
 
 #[test]
@@ -73,10 +85,16 @@ fn wrong_passkey_rejected() {
 #[test]
 fn wrong_origin_rejected() {
     let mut f = fixture();
-    let res = f.run(&Opts { origin: "https://wallet.niara.test.evil.com".into(), ..Opts::default() });
-    assert_wallet_err(res, WalletError::OriginNotAllowed);
-    let res = f.run(&Opts { origin: "https://wallet.niara.tes".into(), ..Opts::default() });
-    assert_wallet_err(res, WalletError::OriginNotAllowed);
+    for origin in [
+        "https://wallet.niaraglobal.com.evil.com",
+        "https://wallet.niaraglobal.co",
+        "https://niaraglobal.com",
+        "http://wallet.niaraglobal.com",
+        "http://localhost:3001",
+    ] {
+        let res = f.run(&Opts { origin: origin.into(), ..Opts::default() });
+        assert_wallet_err(res, WalletError::OriginNotAllowed);
+    }
     f.assert_untouched();
 }
 
@@ -191,6 +209,47 @@ fn signature_for_other_wallet_rejected() {
     let res = f.run(&Opts { signed_wallet: Some(Pubkey::new_unique()), ..Opts::default() });
     assert_wallet_err(res, WalletError::ChallengeMismatch);
     f.assert_untouched();
+}
+
+#[test]
+fn signature_for_other_chain_tag_rejected() {
+    // Config says "solana:devnet"; the passkey signed for "solana:mainnet".
+    let mut f = fixture();
+    let res = f.run(&Opts { chain_tag: "solana:mainnet".into(), ..Opts::default() });
+    assert_wallet_err(res, WalletError::ChallengeMismatch);
+    f.assert_untouched();
+}
+
+#[test]
+fn signature_does_not_replay_across_clusters() {
+    // Two deployments that differ only in the chain tag: same program id,
+    // same passkey, so the same wallet address and nonce. A transaction
+    // signed for devnet fails on the other cluster and works on devnet.
+    let mut devnet = Env::with_chain_tag("solana:devnet");
+    let mut mainnet = Env::with_chain_tag("solana:mainnet");
+    mainnet.relayer = devnet.relayer.insecure_clone();
+    mainnet.svm.airdrop(&mainnet.relayer.pubkey(), 100_000_000_000).unwrap();
+    let pk = TestPasskey::new("owner");
+    let wallet = devnet.create_wallet(&pk);
+    assert_eq!(mainnet.create_wallet(&pk), wallet);
+
+    let recipient = Pubkey::new_unique();
+    let action = WalletAction::TransferSol { recipient, lamports: AMOUNT, reference: None };
+    let opts = Opts { chain_tag: "solana:devnet".into(), ..Opts::default() };
+    let s = devnet.sign_execute(&pk, &wallet, &action, vec![w(recipient)], &opts);
+
+    let res = mainnet.relay(&[s.precompile.clone(), s.execute.clone()]);
+    assert_wallet_err(res, WalletError::ChallengeMismatch);
+    assert_eq!(mainnet.wallet(&wallet).nonce, 0);
+    assert_eq!(mainnet.lamports(&recipient), 0);
+
+    assert_ok(devnet.relay(&[s.precompile, s.execute]));
+    assert_eq!(devnet.lamports(&recipient), AMOUNT);
+
+    // The mainnet deployment accepts a signature made for its own tag.
+    let opts = Opts { chain_tag: "solana:mainnet".into(), ..Opts::default() };
+    assert_ok(mainnet.exec_with(&pk, &wallet, action, vec![w(recipient)], &opts));
+    assert_eq!(mainnet.lamports(&recipient), AMOUNT);
 }
 
 #[test]

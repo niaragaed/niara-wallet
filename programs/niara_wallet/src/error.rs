@@ -5,8 +5,8 @@ use anchor_lang::prelude::*;
 pub enum WalletError {
     #[msg("Invalid program data account")]
     InvalidProgramData,
-    #[msg("Origins: 1 to 4 entries, each 1 to 96 bytes, no duplicates")]
-    InvalidOrigins,
+    #[msg("Relying parties: 1 to 4 (rpIdHash, origin) pairs, origins 1 to 96 bytes and unique")]
+    InvalidRelyingParties,
     #[msg("Passkey must be a 33-byte compressed P-256 key (0x02/0x03 prefix)")]
     InvalidPasskey,
     #[msg("Passkey already on this wallet")]
@@ -35,7 +35,7 @@ pub enum WalletError {
     MessageMismatch,
     #[msg("authenticatorData is too short")]
     AuthenticatorDataTooShort,
-    #[msg("rpIdHash does not match the configured relying party")]
+    #[msg("rpIdHash does not match the relying party of this origin")]
     RpIdMismatch,
     #[msg("User presence flag (UP) not set")]
     UserNotPresent,
@@ -103,4 +103,6 @@ pub enum WalletError {
     NotAliasOwner,
     #[msg("Wrong rent refund account")]
     WrongRentPayer,
+    #[msg("Chain tag: 1 to 32 printable ASCII bytes, no spaces")]
+    InvalidChainTag,
 }

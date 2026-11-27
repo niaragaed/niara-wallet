@@ -6,8 +6,9 @@ pub const AGENT_SEED: &[u8] = b"agent";
 pub const ALIAS_SEED: &[u8] = b"alias";
 
 pub const MAX_PASSKEYS: usize = 4;
-pub const MAX_ORIGINS: usize = 4;
+pub const MAX_RELYING_PARTIES: usize = 4;
 pub const MAX_ORIGIN_LEN: usize = 96;
+pub const MAX_CHAIN_TAG_LEN: usize = 32;
 pub const MAX_AGENT_MINTS: usize = 4;
 pub const MAX_AGENT_RECIPIENTS: usize = 8;
 pub const MIN_HANDLE_LEN: usize = 3;
@@ -17,19 +18,40 @@ pub const SECONDS_PER_DAY: i64 = 86_400;
 /// Compressed SEC1 P-256 public key: 0x02/0x03 prefix + 32-byte X.
 pub const P256_COMPRESSED_LEN: usize = 33;
 
+/// One accepted WebAuthn context: an exact clientDataJSON `origin` and the
+/// sha256 of the relying party id the authenticator must have signed for.
+/// An assertion is accepted only if its origin is listed and its
+/// authenticatorData rpIdHash equals that same pair's hash.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, PartialEq, Eq, InitSpace, Debug)]
+pub struct RelyingParty {
+    /// sha256 of the rpId (e.g. "niaraglobal.com").
+    pub rp_id_hash: [u8; 32],
+    /// Exact origin (e.g. "https://wallet.niaraglobal.com").
+    #[max_len(MAX_ORIGIN_LEN)]
+    pub origin: String,
+}
+
 /// Program-wide WebAuthn settings. Set by the program's upgrade authority.
-/// The admin can only change which origins and rpId are accepted; it can
+/// The admin can only change which (rpId, origin) pairs are accepted; it can
 /// never sign for a wallet (assertions need the owner's passkey).
 #[account]
 #[derive(InitSpace)]
 pub struct Config {
     pub admin: Pubkey,
-    /// sha256 of the WebAuthn relying party id (e.g. "wallet.niara.app").
-    pub rp_id_hash: [u8; 32],
-    /// Exact `origin` strings accepted in clientDataJSON.
-    #[max_len(MAX_ORIGINS, MAX_ORIGIN_LEN)]
-    pub origins: Vec<String>,
+    /// Cluster this deployment serves (e.g. "solana:devnet"). Part of every
+    /// signed owner payload; fixed at init.
+    #[max_len(MAX_CHAIN_TAG_LEN)]
+    pub chain_tag: String,
+    /// 1..=4 pairs, origins unique.
+    #[max_len(MAX_RELYING_PARTIES)]
+    pub relying_parties: Vec<RelyingParty>,
     pub bump: u8,
+}
+
+impl Config {
+    pub fn relying_party(&self, origin: &[u8]) -> Option<&RelyingParty> {
+        self.relying_parties.iter().find(|rp| rp.origin.as_bytes() == origin)
+    }
 }
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, InitSpace, Debug)]

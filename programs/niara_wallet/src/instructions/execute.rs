@@ -39,7 +39,14 @@ pub fn execute_handler<'info>(
 
     let mut action_bytes = Vec::new();
     action.serialize(&mut action_bytes)?;
-    let payload = execute_payload_hash(&crate::ID, &wallet_key, &action_bytes, nonce, expires_at);
+    let payload = execute_payload_hash(
+        ctx.accounts.config.chain_tag.as_bytes(),
+        &crate::ID,
+        &wallet_key,
+        &action_bytes,
+        nonce,
+        expires_at,
+    );
     verify_owner_assertion(
         &ctx.accounts.instructions,
         &ctx.accounts.config,
