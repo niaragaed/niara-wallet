@@ -1,0 +1,646 @@
+//! Typed owner actions run by `execute` after the passkey check. There is no
+//! arbitrary CPI: each variant does one fixed thing with accounts it checks.
+//!
+//! Action-specific accounts come in `remaining_accounts`, in the order listed
+//! on each variant. Extra accounts are rejected.
+
+use anchor_lang::{
+    prelude::*,
+    solana_program::{program::invoke_signed, system_instruction},
+};
+use anchor_spl::token_interface::{
+    self, ApproveChecked, Mint, Revoke, TokenAccount, TokenInterface, TransferChecked,
+};
+use solana_sha256_hasher::hash;
+
+use crate::{
+    error::WalletError,
+    events::OwnerTransfer,
+    state::*,
+};
+
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, PartialEq, Eq, Debug)]
+pub enum WalletAction {
+    /// Accounts: [recipient (w), reference?]
+    TransferSol {
+        recipient: Pubkey,
+        lamports: u64,
+        reference: Option<Pubkey>,
+    },
+    /// SPL Token or Token-2022 transfer_checked. `recipient` is the owner of
+    /// the destination token account.
+    /// Accounts: [source (w), mint, destination (w), token program, reference?]
+    TransferToken {
+        mint: Pubkey,
+        recipient: Pubkey,
+        amount: u64,
+        decimals: u8,
+        reference: Option<Pubkey>,
+    },
+    /// Accounts: [token account (w), mint, delegate, token program]
+    Approve {
+        token_account: Pubkey,
+        delegate: Pubkey,
+        amount: u64,
+        decimals: u8,
+    },
+    /// Accounts: [token account (w), token program]
+    Revoke { token_account: Pubkey },
+    /// Accounts: none
+    AddPasskey { passkey: Passkey },
+    /// Accounts: none
+    RemovePasskey { pubkey: [u8; P256_COMPRESSED_LEN] },
+    /// Accounts: [agent policy PDA (w)]
+    AddAgent { agent: Pubkey, limits: AgentLimits },
+    /// Accounts: [agent policy PDA (w)]
+    UpdateAgentLimits { agent: Pubkey, limits: AgentLimits },
+    /// Accounts: [agent policy PDA (w)]
+    RevokeAgent { agent: Pubkey },
+    /// Accounts: [alias PDA (w)]
+    RegisterAlias { handle: String },
+    /// Accounts: [alias PDA (w), rent payer to refund (w)]
+    ReleaseAlias { handle: String },
+}
+
+impl WalletAction {
+    pub fn kind(&self) -> u8 {
+        match self {
+            WalletAction::TransferSol { .. } => 0,
+            WalletAction::TransferToken { .. } => 1,
+            WalletAction::Approve { .. } => 2,
+            WalletAction::Revoke { .. } => 3,
+            WalletAction::AddPasskey { .. } => 4,
+            WalletAction::RemovePasskey { .. } => 5,
+            WalletAction::AddAgent { .. } => 6,
+            WalletAction::UpdateAgentLimits { .. } => 7,
+            WalletAction::RevokeAgent { .. } => 8,
+            WalletAction::RegisterAlias { .. } => 9,
+            WalletAction::ReleaseAlias { .. } => 10,
+        }
+    }
+}
+
+/// Accounts every action may use, taken from the `Execute` context.
+pub struct ActionCtx<'a, 'info> {
+    pub payer: &'a AccountInfo<'info>,
+    pub wallet_info: &'a AccountInfo<'info>,
+    pub wallet: &'a mut Wallet,
+    pub system_program: &'a AccountInfo<'info>,
+    pub remaining: &'info [AccountInfo<'info>],
+}
+
+impl<'a, 'info> ActionCtx<'a, 'info> {
+    fn account(&self, i: usize) -> Result<&'info AccountInfo<'info>> {
+        self.remaining
+            .get(i)
+            .ok_or_else(|| error!(WalletError::InvalidActionAccount))
+    }
+
+    fn expect_len(&self, n: usize) -> Result<()> {
+        require!(self.remaining.len() >= n, WalletError::InvalidActionAccount);
+        require!(self.remaining.len() == n, WalletError::UnexpectedAccounts);
+        Ok(())
+    }
+}
+
+pub fn run(ctx: &mut ActionCtx, action: WalletAction) -> Result<()> {
+    match action {
+        WalletAction::TransferSol {
+            recipient,
+            lamports,
+            reference,
+        } => transfer_sol(ctx, recipient, lamports, reference),
+        WalletAction::TransferToken {
+            mint,
+            recipient,
+            amount,
+            decimals,
+            reference,
+        } => transfer_token(ctx, mint, recipient, amount, decimals, reference),
+        WalletAction::Approve {
+            token_account,
+            delegate,
+            amount,
+            decimals,
+        } => approve(ctx, token_account, delegate, amount, decimals),
+        WalletAction::Revoke { token_account } => revoke(ctx, token_account),
+        WalletAction::AddPasskey { passkey } => add_passkey(ctx, passkey),
+        WalletAction::RemovePasskey { pubkey } => remove_passkey(ctx, pubkey),
+        WalletAction::AddAgent { agent, limits } => add_agent(ctx, agent, limits),
+        WalletAction::UpdateAgentLimits { agent, limits } => update_agent(ctx, agent, limits),
+        WalletAction::RevokeAgent { agent } => revoke_agent(ctx, agent),
+        WalletAction::RegisterAlias { handle } => register_alias(ctx, handle),
+        WalletAction::ReleaseAlias { handle } => release_alias(ctx, handle),
+    }
+}
+
+// ---------------------------------------------------------------- helpers
+
+fn check_reference(acc: Option<&AccountInfo>, expected: Option<Pubkey>) -> Result<()> {
+    match (acc, expected) {
+        (None, None) => Ok(()),
+        (Some(acc), Some(r)) => {
+            require!(
+                acc.key() == r && !acc.is_writable,
+                WalletError::InvalidReference
+            );
+            Ok(())
+        }
+        _ => err!(WalletError::InvalidReference),
+    }
+}
+
+fn token_program<'info>(
+    info: &'info AccountInfo<'info>,
+) -> Result<Interface<'info, TokenInterface>> {
+    Interface::<TokenInterface>::try_from(info)
+        .map_err(|_| error!(WalletError::InvalidActionAccount))
+}
+
+fn mint_account<'info>(
+    info: &'info AccountInfo<'info>,
+    expected: &Pubkey,
+    token_program: &Pubkey,
+) -> Result<InterfaceAccount<'info, Mint>> {
+    require!(
+        info.key() == *expected && info.owner == token_program,
+        WalletError::MintMismatch
+    );
+    InterfaceAccount::<Mint>::try_from(info).map_err(|_| error!(WalletError::MintMismatch))
+}
+
+fn token_account<'info>(
+    info: &'info AccountInfo<'info>,
+    token_program: &Pubkey,
+) -> Result<InterfaceAccount<'info, TokenAccount>> {
+    require!(
+        info.owner == token_program,
+        WalletError::InvalidActionAccount
+    );
+    InterfaceAccount::<TokenAccount>::try_from(info)
+        .map_err(|_| error!(WalletError::InvalidActionAccount))
+}
+
+/// Creates a program-owned PDA account, also when someone pre-funded the
+/// address with lamports (plain create_account would fail then).
+pub fn create_pda<'info>(
+    payer: &AccountInfo<'info>,
+    target: &AccountInfo<'info>,
+    system_program: &AccountInfo<'info>,
+    space: usize,
+    seeds: &[&[u8]],
+) -> Result<()> {
+    require!(
+        target.owner == &anchor_lang::solana_program::system_program::ID && target.data_is_empty(),
+        WalletError::AccountInUse
+    );
+    let rent = Rent::get()?.minimum_balance(space);
+    let current = target.lamports();
+    let signer: &[&[&[u8]]] = &[seeds];
+    if current == 0 {
+        invoke_signed(
+            &system_instruction::create_account(
+                payer.key,
+                target.key,
+                rent,
+                space as u64,
+                &crate::ID,
+            ),
+            &[payer.clone(), target.clone(), system_program.clone()],
+            signer,
+        )?;
+    } else {
+        if current < rent {
+            invoke_signed(
+                &system_instruction::transfer(payer.key, target.key, rent - current),
+                &[payer.clone(), target.clone(), system_program.clone()],
+                &[],
+            )?;
+        }
+        invoke_signed(
+            &system_instruction::allocate(target.key, space as u64),
+            &[target.clone(), system_program.clone()],
+            signer,
+        )?;
+        invoke_signed(
+            &system_instruction::assign(target.key, &crate::ID),
+            &[target.clone(), system_program.clone()],
+            signer,
+        )?;
+    }
+    Ok(())
+}
+
+fn write_account<T: AccountSerialize>(info: &AccountInfo, value: &T) -> Result<()> {
+    let mut data = info.try_borrow_mut_data()?;
+    let mut cursor: &mut [u8] = &mut data;
+    value.try_serialize(&mut cursor)
+}
+
+fn close_account(info: &AccountInfo, to: &AccountInfo) -> Result<()> {
+    let lamports = info.lamports();
+    info.sub_lamports(lamports)?;
+    to.add_lamports(lamports)?;
+    info.assign(&anchor_lang::solana_program::system_program::ID);
+    info.resize(0)?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------- transfers
+
+fn transfer_sol(
+    ctx: &mut ActionCtx,
+    recipient: Pubkey,
+    lamports: u64,
+    reference: Option<Pubkey>,
+) -> Result<()> {
+    ctx.expect_len(1 + reference.is_some() as usize)?;
+    require!(lamports > 0, WalletError::ZeroAmount);
+    let to = ctx.account(0)?;
+    require!(
+        to.key() == recipient && to.is_writable,
+        WalletError::InvalidActionAccount
+    );
+    require!(recipient != ctx.wallet_info.key(), WalletError::SelfTransfer);
+    check_reference(ctx.remaining.get(1), reference)?;
+
+    let min = Rent::get()?.minimum_balance(ctx.wallet_info.data_len());
+    let available = ctx.wallet_info.lamports().saturating_sub(min);
+    require!(lamports <= available, WalletError::InsufficientFunds);
+    ctx.wallet_info.sub_lamports(lamports)?;
+    to.add_lamports(lamports)?;
+
+    emit!(OwnerTransfer {
+        wallet: ctx.wallet_info.key(),
+        mint: None,
+        amount: lamports,
+        recipient,
+        reference,
+    });
+    Ok(())
+}
+
+fn transfer_token(
+    ctx: &mut ActionCtx,
+    mint: Pubkey,
+    recipient: Pubkey,
+    amount: u64,
+    decimals: u8,
+    reference: Option<Pubkey>,
+) -> Result<()> {
+    ctx.expect_len(4 + reference.is_some() as usize)?;
+    require!(amount > 0, WalletError::ZeroAmount);
+    let (source_info, mint_info, dest_info, program_info) =
+        (ctx.account(0)?, ctx.account(1)?, ctx.account(2)?, ctx.account(3)?);
+    let program = token_program(program_info)?;
+    mint_account(mint_info, &mint, program.key)?;
+    let source = token_account(source_info, program.key)?;
+    let dest = token_account(dest_info, program.key)?;
+    require!(
+        source.owner == ctx.wallet_info.key(),
+        WalletError::NotWalletTokenAccount
+    );
+    require!(source.mint == mint && dest.mint == mint, WalletError::MintMismatch);
+    require!(dest.owner == recipient, WalletError::RecipientMismatch);
+    require!(source_info.key() != dest_info.key(), WalletError::SelfTransfer);
+    check_reference(ctx.remaining.get(4), reference)?;
+
+    let bump = [ctx.wallet.bump];
+    let seeds: &[&[u8]] = &[WALLET_SEED, &ctx.wallet.id, &bump];
+    token_interface::transfer_checked(
+        CpiContext::new_with_signer(
+            program.key(),
+            TransferChecked {
+                from: source_info.clone(),
+                mint: mint_info.clone(),
+                to: dest_info.clone(),
+                authority: ctx.wallet_info.clone(),
+            },
+            &[seeds],
+        ),
+        amount,
+        decimals,
+    )?;
+
+    emit!(OwnerTransfer {
+        wallet: ctx.wallet_info.key(),
+        mint: Some(mint),
+        amount,
+        recipient,
+        reference,
+    });
+    Ok(())
+}
+
+fn approve(
+    ctx: &mut ActionCtx,
+    token_account_key: Pubkey,
+    delegate: Pubkey,
+    amount: u64,
+    decimals: u8,
+) -> Result<()> {
+    ctx.expect_len(4)?;
+    let (acct_info, mint_info, delegate_info, program_info) =
+        (ctx.account(0)?, ctx.account(1)?, ctx.account(2)?, ctx.account(3)?);
+    require!(
+        acct_info.key() == token_account_key && delegate_info.key() == delegate,
+        WalletError::InvalidActionAccount
+    );
+    let program = token_program(program_info)?;
+    let acct = token_account(acct_info, program.key)?;
+    require!(
+        acct.owner == ctx.wallet_info.key(),
+        WalletError::NotWalletTokenAccount
+    );
+    mint_account(mint_info, &acct.mint, program.key)?;
+
+    let bump = [ctx.wallet.bump];
+    let seeds: &[&[u8]] = &[WALLET_SEED, &ctx.wallet.id, &bump];
+    token_interface::approve_checked(
+        CpiContext::new_with_signer(
+            program.key(),
+            ApproveChecked {
+                to: acct_info.clone(),
+                mint: mint_info.clone(),
+                delegate: delegate_info.clone(),
+                authority: ctx.wallet_info.clone(),
+            },
+            &[seeds],
+        ),
+        amount,
+        decimals,
+    )
+}
+
+fn revoke(ctx: &mut ActionCtx, token_account_key: Pubkey) -> Result<()> {
+    ctx.expect_len(2)?;
+    let (acct_info, program_info) = (ctx.account(0)?, ctx.account(1)?);
+    require!(
+        acct_info.key() == token_account_key,
+        WalletError::InvalidActionAccount
+    );
+    let program = token_program(program_info)?;
+    let acct = token_account(acct_info, program.key)?;
+    require!(
+        acct.owner == ctx.wallet_info.key(),
+        WalletError::NotWalletTokenAccount
+    );
+
+    let bump = [ctx.wallet.bump];
+    let seeds: &[&[u8]] = &[WALLET_SEED, &ctx.wallet.id, &bump];
+    token_interface::revoke(CpiContext::new_with_signer(
+        program.key(),
+        Revoke {
+            source: acct_info.clone(),
+            authority: ctx.wallet_info.clone(),
+        },
+        &[seeds],
+    ))
+}
+
+// ---------------------------------------------------------------- passkeys
+
+pub fn validate_passkey(pubkey: &[u8; P256_COMPRESSED_LEN]) -> Result<()> {
+    require!(
+        pubkey[0] == 0x02 || pubkey[0] == 0x03,
+        WalletError::InvalidPasskey
+    );
+    Ok(())
+}
+
+fn add_passkey(ctx: &mut ActionCtx, passkey: Passkey) -> Result<()> {
+    ctx.expect_len(0)?;
+    validate_passkey(&passkey.pubkey)?;
+    require!(
+        !ctx.wallet.has_passkey(&passkey.pubkey),
+        WalletError::DuplicatePasskey
+    );
+    require!(
+        ctx.wallet.passkeys.len() < MAX_PASSKEYS,
+        WalletError::TooManyPasskeys
+    );
+    ctx.wallet.passkeys.push(passkey);
+    Ok(())
+}
+
+fn remove_passkey(ctx: &mut ActionCtx, pubkey: [u8; P256_COMPRESSED_LEN]) -> Result<()> {
+    ctx.expect_len(0)?;
+    let i = ctx
+        .wallet
+        .passkeys
+        .iter()
+        .position(|p| p.pubkey == pubkey)
+        .ok_or(WalletError::PasskeyNotFound)?;
+    require!(ctx.wallet.passkeys.len() > 1, WalletError::LastPasskey);
+    ctx.wallet.passkeys.remove(i);
+    Ok(())
+}
+
+// ---------------------------------------------------------------- agents
+
+fn validate_limits(limits: &AgentLimits, now: i64) -> Result<()> {
+    require!(
+        !limits.mints.is_empty() && limits.mints.len() <= MAX_AGENT_MINTS,
+        WalletError::InvalidAgentLimits
+    );
+    require!(
+        limits.recipients.len() <= MAX_AGENT_RECIPIENTS,
+        WalletError::InvalidAgentLimits
+    );
+    for (i, m) in limits.mints.iter().enumerate() {
+        require!(
+            m.max_per_payment > 0 && m.daily_cap > 0 && m.max_per_payment <= m.daily_cap,
+            WalletError::InvalidAgentLimits
+        );
+        require!(
+            limits.mints[..i].iter().all(|o| o.mint != m.mint),
+            WalletError::InvalidAgentLimits
+        );
+    }
+    for (i, r) in limits.recipients.iter().enumerate() {
+        require!(
+            !limits.recipients[..i].contains(r),
+            WalletError::InvalidAgentLimits
+        );
+    }
+    require!(limits.expires_at > now, WalletError::InvalidAgentExpiry);
+    Ok(())
+}
+
+fn agent_pda(wallet: &Pubkey, agent: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[AGENT_SEED, wallet.as_ref(), agent.as_ref()], &crate::ID)
+}
+
+fn add_agent(ctx: &mut ActionCtx, agent: Pubkey, limits: AgentLimits) -> Result<()> {
+    ctx.expect_len(1)?;
+    let now = Clock::get()?.unix_timestamp;
+    validate_limits(&limits, now)?;
+    let wallet_key = ctx.wallet_info.key();
+    require!(
+        agent != Pubkey::default() && agent != wallet_key,
+        WalletError::InvalidAgent
+    );
+    let info = ctx.account(0)?;
+    let (pda, bump) = agent_pda(&wallet_key, &agent);
+    require!(info.key() == pda, WalletError::InvalidActionAccount);
+
+    let space = 8 + AgentPolicy::INIT_SPACE;
+    create_pda(
+        ctx.payer,
+        info,
+        ctx.system_program,
+        space,
+        &[AGENT_SEED, wallet_key.as_ref(), agent.as_ref(), &[bump]],
+    )?;
+    let policy = AgentPolicy {
+        wallet: wallet_key,
+        agent,
+        expires_at: limits.expires_at,
+        revoked: false,
+        day_index: day_index(now),
+        mints: limits
+            .mints
+            .iter()
+            .map(|m| MintAllowance {
+                mint: m.mint,
+                max_per_payment: m.max_per_payment,
+                daily_cap: m.daily_cap,
+                spent_today: 0,
+            })
+            .collect(),
+        recipients: limits.recipients,
+        bump,
+    };
+    write_account(info, &policy)
+}
+
+fn policy_account<'info>(
+    ctx: &ActionCtx<'_, 'info>,
+    agent: &Pubkey,
+) -> Result<(&'info AccountInfo<'info>, AgentPolicy)> {
+    ctx.expect_len(1)?;
+    let info = ctx.account(0)?;
+    let wallet_key = ctx.wallet_info.key();
+    require!(
+        info.key() == agent_pda(&wallet_key, agent).0 && info.is_writable,
+        WalletError::InvalidActionAccount
+    );
+    let policy = Account::<AgentPolicy>::try_from(info)
+        .map_err(|_| error!(WalletError::InvalidActionAccount))?
+        .into_inner();
+    require!(
+        policy.wallet == wallet_key && policy.agent == *agent,
+        WalletError::InvalidActionAccount
+    );
+    require!(!policy.revoked, WalletError::AgentRevoked);
+    Ok((info, policy))
+}
+
+fn update_agent(ctx: &mut ActionCtx, agent: Pubkey, limits: AgentLimits) -> Result<()> {
+    let (info, mut policy) = policy_account(ctx, &agent)?;
+    let now = Clock::get()?.unix_timestamp;
+    validate_limits(&limits, now)?;
+    let today = day_index(now);
+    let same_day = policy.day_index == today;
+    // Keep today's spending for mints that stay, so a limit update can never
+    // reset the daily counter.
+    policy.mints = limits
+        .mints
+        .iter()
+        .map(|m| MintAllowance {
+            mint: m.mint,
+            max_per_payment: m.max_per_payment,
+            daily_cap: m.daily_cap,
+            spent_today: if same_day {
+                policy
+                    .mints
+                    .iter()
+                    .find(|o| o.mint == m.mint)
+                    .map_or(0, |o| o.spent_today)
+            } else {
+                0
+            },
+        })
+        .collect();
+    policy.day_index = today;
+    policy.recipients = limits.recipients;
+    policy.expires_at = limits.expires_at;
+    write_account(info, &policy)
+}
+
+fn revoke_agent(ctx: &mut ActionCtx, agent: Pubkey) -> Result<()> {
+    let (info, mut policy) = policy_account(ctx, &agent)?;
+    policy.revoked = true;
+    write_account(info, &policy)
+}
+
+// ---------------------------------------------------------------- aliases
+
+/// Lowercases ASCII and checks 3..=32 chars of [a-z0-9._-].
+pub fn normalize_handle(handle: &str) -> Result<String> {
+    let h = handle.to_ascii_lowercase();
+    require!(
+        (MIN_HANDLE_LEN..=MAX_HANDLE_LEN).contains(&h.len())
+            && h
+                .bytes()
+                .all(|c| matches!(c, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-')),
+        WalletError::InvalidHandle
+    );
+    Ok(h)
+}
+
+pub fn alias_seed(handle: &str) -> [u8; 32] {
+    hash(handle.as_bytes()).to_bytes()
+}
+
+fn register_alias(ctx: &mut ActionCtx, handle: String) -> Result<()> {
+    ctx.expect_len(1)?;
+    let handle = normalize_handle(&handle)?;
+    let seed = alias_seed(&handle);
+    let (pda, bump) = Pubkey::find_program_address(&[ALIAS_SEED, &seed], &crate::ID);
+    let info = ctx.account(0)?;
+    require!(info.key() == pda, WalletError::InvalidActionAccount);
+    require!(
+        info.owner != &crate::ID && info.data_is_empty(),
+        WalletError::AliasTaken
+    );
+    create_pda(
+        ctx.payer,
+        info,
+        ctx.system_program,
+        8 + Alias::INIT_SPACE,
+        &[ALIAS_SEED, &seed, &[bump]],
+    )?;
+    write_account(
+        info,
+        &Alias {
+            wallet: ctx.wallet_info.key(),
+            handle,
+            rent_payer: ctx.payer.key(),
+            bump,
+        },
+    )
+}
+
+fn release_alias(ctx: &mut ActionCtx, handle: String) -> Result<()> {
+    ctx.expect_len(2)?;
+    let handle = normalize_handle(&handle)?;
+    let (pda, _) = Pubkey::find_program_address(&[ALIAS_SEED, &alias_seed(&handle)], &crate::ID);
+    let (info, refund) = (ctx.account(0)?, ctx.account(1)?);
+    require!(
+        info.key() == pda && info.is_writable,
+        WalletError::InvalidActionAccount
+    );
+    let alias = Account::<Alias>::try_from(info)
+        .map_err(|_| error!(WalletError::InvalidActionAccount))?
+        .into_inner();
+    require!(
+        alias.wallet == ctx.wallet_info.key(),
+        WalletError::NotAliasOwner
+    );
+    require!(
+        refund.key() == alias.rent_payer && refund.is_writable,
+        WalletError::WrongRentPayer
+    );
+    close_account(info, refund)
+}

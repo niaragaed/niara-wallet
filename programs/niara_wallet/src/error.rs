@@ -1,0 +1,106 @@
+use anchor_lang::prelude::*;
+
+/// Error codes are part of the client contract: append, never reorder.
+#[error_code]
+pub enum WalletError {
+    #[msg("Invalid program data account")]
+    InvalidProgramData,
+    #[msg("Origins: 1 to 4 entries, each 1 to 96 bytes, no duplicates")]
+    InvalidOrigins,
+    #[msg("Passkey must be a 33-byte compressed P-256 key (0x02/0x03 prefix)")]
+    InvalidPasskey,
+    #[msg("Passkey already on this wallet")]
+    DuplicatePasskey,
+    #[msg("Wallet already has the maximum number of passkeys")]
+    TooManyPasskeys,
+    #[msg("Passkey not found on this wallet")]
+    PasskeyNotFound,
+    #[msg("A wallet must keep at least one passkey")]
+    LastPasskey,
+    #[msg("The owner path must be a top-level instruction")]
+    CpiNotAllowed,
+    #[msg("Exactly one secp256r1 precompile instruction is required")]
+    PrecompileCount,
+    #[msg("Exactly one execute instruction per transaction")]
+    ExecuteCount,
+    #[msg("Precompile instruction is malformed")]
+    PrecompileMalformed,
+    #[msg("Precompile must carry exactly one signature")]
+    PrecompileSignatureCount,
+    #[msg("Precompile data must be self-contained (instruction index u16::MAX)")]
+    PrecompileExternalData,
+    #[msg("Signing passkey is not registered on this wallet")]
+    UnknownPasskey,
+    #[msg("Signed message is not authenticatorData || sha256(clientDataJSON)")]
+    MessageMismatch,
+    #[msg("authenticatorData is too short")]
+    AuthenticatorDataTooShort,
+    #[msg("rpIdHash does not match the configured relying party")]
+    RpIdMismatch,
+    #[msg("User presence flag (UP) not set")]
+    UserNotPresent,
+    #[msg("User verification flag (UV) not set")]
+    UserNotVerified,
+    #[msg("clientDataJSON is malformed")]
+    ClientDataMalformed,
+    #[msg("clientDataJSON type is not webauthn.get")]
+    WrongClientDataType,
+    #[msg("clientDataJSON challenge does not match the signed payload")]
+    ChallengeMismatch,
+    #[msg("Origin is not in the allowed list")]
+    OriginNotAllowed,
+    #[msg("Cross-origin assertions are not accepted")]
+    CrossOrigin,
+    #[msg("Nonce does not match the wallet nonce")]
+    BadNonce,
+    #[msg("Signed request has expired")]
+    Expired,
+    #[msg("Arithmetic overflow")]
+    Overflow,
+    #[msg("Amount must be greater than zero")]
+    ZeroAmount,
+    #[msg("Wrong or missing account for this action")]
+    InvalidActionAccount,
+    #[msg("Unexpected extra accounts")]
+    UnexpectedAccounts,
+    #[msg("Wallet cannot pay itself")]
+    SelfTransfer,
+    #[msg("Transfer would leave the wallet below rent exemption")]
+    InsufficientFunds,
+    #[msg("Token account is not owned by this wallet")]
+    NotWalletTokenAccount,
+    #[msg("Token account mint mismatch")]
+    MintMismatch,
+    #[msg("Destination token account is not owned by the recipient")]
+    RecipientMismatch,
+    #[msg("Reference account must match the signed reference and be read-only")]
+    InvalidReference,
+    #[msg("Agent limits: 1 to 4 unique mints, 0 to 8 unique recipients, max per payment <= daily cap, both > 0")]
+    InvalidAgentLimits,
+    #[msg("Agent expiry must be in the future")]
+    InvalidAgentExpiry,
+    #[msg("Invalid agent key")]
+    InvalidAgent,
+    #[msg("Account already in use")]
+    AccountInUse,
+    #[msg("Agent has been revoked")]
+    AgentRevoked,
+    #[msg("Agent policy has expired")]
+    AgentExpired,
+    #[msg("Mint not allowed for this agent")]
+    MintNotAllowed,
+    #[msg("Recipient not on this agent's allowlist")]
+    RecipientNotAllowed,
+    #[msg("Amount exceeds the agent's per-payment maximum")]
+    OverPerPaymentMax,
+    #[msg("Amount exceeds the agent's daily cap")]
+    OverDailyCap,
+    #[msg("Handle: 3 to 32 characters from [a-z0-9._-]")]
+    InvalidHandle,
+    #[msg("Alias already taken")]
+    AliasTaken,
+    #[msg("Alias belongs to another wallet")]
+    NotAliasOwner,
+    #[msg("Wrong rent refund account")]
+    WrongRentPayer,
+}
