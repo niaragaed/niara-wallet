@@ -38,7 +38,7 @@ a hardware key...) and never leaves it.
 
 | Account | Seeds | Holds |
 |---|---|---|
-| `Config` | `["config"]` | admin, `rpIdHash`, allowed origins (up to 4). Created by the program's upgrade authority. |
+| `Config` | `["config"]` | admin, chain tag (e.g. `solana:devnet`, fixed at init), up to 4 (`rpIdHash`, origin) pairs. Created by the program's upgrade authority. |
 | `Wallet` | `["wallet", sha256(first passkey pubkey)]` | up to 4 passkeys (33-byte compressed P-256 key + sha256 of the credential id), `nonce`, bump. Holds SOL and owns its token accounts. |
 | `AgentPolicy` | `["agent", wallet, agent_pubkey]` | limits for one agent key (below). |
 | `Alias` | `["alias", sha256(lowercase handle)]` | wallet the handle points to, the handle, who paid the rent. |
@@ -66,15 +66,21 @@ checks, on-chain:
   as passed to `execute`;
 - `clientDataJSON.type == "webauthn.get"`, no cross-origin;
 - `clientDataJSON.challenge == base64url(sha256(payload))`, where
-  `payload = "niara-wallet:execute:v1" || program id || wallet || u32 len(action) || borsh(action) || u64 nonce || i64 expires_at`;
-- `origin` is in the config's allowed list; `rpIdHash` matches the config;
+  `payload = "niara-wallet:execute:v2" || u32 len(chain_tag) || chain_tag || program id || wallet || u32 len(action) || borsh(action) || u64 nonce || i64 expires_at`,
+  with the chain tag read from the config;
+- `origin` is one of the config's pairs, and the authenticatorData `rpIdHash`
+  is that same pair's hash (an origin cannot borrow another pair's rpId);
 - the UP (user present) and UV (user verified) flags are set;
 - `nonce == wallet.nonce` (then the nonce is incremented) and the request has
   not expired.
 
-The challenge binds the program, the wallet, the exact action, the nonce and
-the expiry, so a relayer cannot change anything it relays, and a signature
-can be used once, for one wallet.
+The challenge binds the cluster (chain tag), the program, the wallet, the
+exact action, the nonce and the expiry, so a relayer cannot change anything it
+relays, and a signature can be used once, for one wallet, on one cluster.
+
+Planned pairs on devnet: (`localhost`, `http://localhost:3000`) for
+development and (`niaraglobal.com`, `https://wallet.niaraglobal.com`) for the
+web app. `scripts/init-config.ts` sets them with the `solana:devnet` tag.
 
 ### Owner actions (typed; no arbitrary CPI)
 
@@ -130,9 +136,9 @@ paid it, and the handle is free to claim again.
 | **A device is stolen** | The thief also needs the device unlock / biometric (UV is required). Remove that device's passkey from another one with `RemovePasskey`. |
 | **Agent key leaked** | The attacker can spend only within that agent's policy (allowed mints, per-payment max, daily cap, allowlist, expiry) until the owner sends `RevokeAgent`. Keep caps small and expiries short. |
 | **Relayer is malicious** | It can refuse to relay or pay fees, nothing else. It cannot change the signed action, recipient, amount, nonce or expiry; every one is in the challenge. Anyone else can relay instead. |
-| **Phishing site** | The browser only signs for the passkey's rpId, and writes the real origin into clientDataJSON. The program accepts only the configured origins and rpIdHash. |
-| **Replay** | Nonce per wallet, expiry per request, exactly one precompile and one `execute` per transaction, challenge bound to program and wallet. |
-| **Config admin** | The admin (upgrade authority) can change the allowed origins and rpIdHash. That can lock users out of the web app (liveness), but cannot authorize anything: assertions still need the owner's passkey. The upgrade authority can upgrade the program, as with any upgradeable program; on devnet that is Niara. |
+| **Phishing site** | The browser only signs for the passkey's rpId, and writes the real origin into clientDataJSON. The program accepts only the configured (rpIdHash, origin) pairs, each origin with its own rpId. |
+| **Replay** | Nonce per wallet, expiry per request, exactly one precompile and one `execute` per transaction, challenge bound to chain tag, program and wallet. |
+| **Config admin** | The admin (upgrade authority) can replace the (rpIdHash, origin) pairs; the chain tag is fixed. That can lock users out of the web app (liveness), but cannot authorize anything: assertions still need the owner's passkey. The upgrade authority can upgrade the program, as with any upgradeable program; on devnet that is Niara. |
 | **Front-run `create_wallet`** | Anyone can create the wallet for a given passkey public key. The address and passkey are fixed by that key, so the worst case is a wrong `credential_id_hash` (a client hint only; discoverable credentials work without it). |
 
 ## What is testnet-only
@@ -141,9 +147,9 @@ Everything. Specifically:
 
 - The program is meant for **devnet** and has **not been audited**.
 - The upgrade authority (and so the config admin) is a single devnet key.
-- Cross-cluster replay is prevented only by different wallets or nonces: an
-  assertion has no cluster id. Before mainnet, the payload should include a
-  cluster tag (or the program id should differ per cluster).
+- The chain tag is a config value, not something the runtime proves: a
+  deployment is only as cluster-bound as the tag its upgrade authority set at
+  init. Use a distinct tag per cluster (`solana:devnet`, `solana:mainnet`, ...).
 - No compute-budget or address-lookup-table tuning; large `clientDataJSON`
   values (some Android authenticators) may need an ALT to fit in 1232 bytes.
 - No token extension handling beyond what `transfer_checked` does (for example,
@@ -162,7 +168,8 @@ client/                  TypeScript helpers (no Anchor runtime needed)
   src/webauthn.ts        precompile instruction, owner instruction pair, browser signing
   src/program.ts         PDAs, action encoding, payload hash, every instruction builder
   idl/niara_wallet.json  generated IDL (for Anchor-based apps)
-scripts/                 build and test wrappers (memory-capped)
+scripts/                 build and test wrappers (memory-capped), init-config.ts,
+                         payload_vectors.py
 ```
 
 ## Build and test
@@ -184,14 +191,15 @@ LiteSVM 0.15 with the `precompiles` feature runs the real secp256r1 precompile
 (agave-precompiles 4.1), so every test, including the WebAuthn ones, runs in
 LiteSVM; no local validator is needed.
 
-Current suite: 81 LiteSVM integration tests in 5 binaries
+Current suite: 86 LiteSVM integration tests in 5 binaries
 (`test_config_wallet`, `test_owner_auth`, `test_owner_actions`, `test_agent`,
-`test_alias`), 3 program unit tests (clientDataJSON parser, base64url), and 9
-client tests. The signed-payload hash is pinned by vectors shared between the
-Rust tests and the TypeScript client.
+`test_alias`), 3 program unit tests (clientDataJSON parser, base64url), and
+10 client tests. The signed-payload hash is pinned by vectors shared
+by the Rust tests, the TypeScript client and an independent Python script
+(`python3 scripts/payload_vectors.py`).
 
 ## Deploying to devnet
 
-Not deployed yet. The binary is 406,784 bytes; a devnet deploy locks about
-2.07 SOL of rent (about 4.2 SOL needed during the deploy, the buffer is
+Not deployed yet. The binary is 408,720 bytes; a devnet deploy locks about
+2.08 SOL of rent (about 4.2 SOL needed during the deploy, the buffer is
 refunded). Steps and exact commands: [docs/devnet-deploy.md](docs/devnet-deploy.md).

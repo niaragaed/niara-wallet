@@ -27,19 +27,20 @@ solana airdrop 2 --url devnet -k ~/.config/niara-wallet/devnet/deployer.json   #
 solana balance --url devnet -k ~/.config/niara-wallet/devnet/deployer.json
 ```
 
-### Cost (program binary 406,784 bytes, built 2026-11-27)
+### Cost (program binary 408,720 bytes, built 2026-11-27; devnet rent queried the same day)
 
 | Item | SOL | Kept? |
 |---|---|---|
-| ProgramData account (45 + 406,784 bytes) rent | 2.06734156 | locked while the program exists |
+| ProgramData account (45 + 408,720 bytes) rent | 2.07717644 | locked while the program exists |
 | Program account (36 bytes) rent | 0.00083312 | locked |
-| Write buffer (37 + 406,784 bytes) rent | 2.06730092 | temporary: refunded to the deployer when the deploy completes |
-| ~410 write transactions at 5,000 lamports | ~0.0021 | spent |
+| Write buffer (37 + 408,720 bytes) rent | 2.07713580 | temporary: refunded to the deployer when the deploy completes |
+| ~404 write transactions at 5,000 lamports | ~0.0020 | spent |
+| Config account (609 bytes) rent, at `init_config` | 0.00374396 | locked |
 | IDL account, optional (`anchor idl init`, about 9 KB) | ~0.046 (estimate) | locked |
 
 Have **about 4.2 SOL** on the deployer before starting (buffer and
-ProgramData exist at the same time). The **net cost is about 2.07 SOL**
-(about 2.12 SOL with the IDL account). `--max-len` defaults to the binary
+ProgramData exist at the same time). The **net cost is about 2.08 SOL**
+including the config (about 2.13 SOL with the IDL account). `--max-len` defaults to the binary
 size; an upgrade to a bigger binary needs `solana program extend` first.
 Recompute after a rebuild: `solana rent $((45 + $(stat -c %s target/deploy/niara_wallet.so)))`.
 
@@ -70,7 +71,26 @@ The `anchor` on PATH is 1.2.1; call the 1.2.2 binary explicitly:
 
 ## 4. Config
 
-`init_config` must be signed by the upgrade authority (the deployer). Use the
-client helper `initConfigIx({ admin, rpIdHash: sha256(rpId), origins })` with
-the web app's rpId (e.g. `wallet.niara.app`) and exact origins
-(e.g. `https://wallet.niara.app`, `http://localhost:5173` for development).
+`init_config` must be signed by the upgrade authority (the deployer). It sets
+the chain tag `solana:devnet` (fixed afterwards; every owner signature commits
+to it) and the two (rpId, origin) pairs:
+
+| rpId | origin | use |
+|---|---|---|
+| `localhost` | `http://localhost:3000` | development |
+| `niaraglobal.com` | `https://wallet.niaraglobal.com` | production web app |
+
+An assertion is accepted only if its origin is one of these and its rpIdHash
+is that same pair's. Check first, then send:
+
+```bash
+npm ci
+node scripts/init-config.ts ~/.config/niara-wallet/devnet/deployer.json --dry-run
+node scripts/init-config.ts ~/.config/niara-wallet/devnet/deployer.json
+```
+
+`--dry-run` prints the accounts and instruction data and sends nothing. The
+real run refuses anything but devnet (genesis hash check), an existing config,
+or a signer that is not the upgrade authority. Config rent is paid by the
+deployer (609 bytes, 0.00374396 SOL of rent). The pairs can later be replaced
+with `update_config` (admin only); the chain tag cannot.
