@@ -39,7 +39,7 @@ a hardware key...) and never leaves it.
 | Account | Seeds | Holds |
 |---|---|---|
 | `Config` | `["config"]` | admin, chain tag (e.g. `solana:devnet`, fixed at init), up to 4 (`rpIdHash`, origin) pairs. Created by the program's upgrade authority. |
-| `Wallet` | `["wallet", sha256(first passkey pubkey)]` | up to 4 passkeys (33-byte compressed P-256 key + sha256 of the credential id), `nonce`, bump, approval threshold, high-value amounts (SOL and up to 4 mints). Holds SOL and owns its token accounts. |
+| `Wallet` | `["wallet", sha256(first passkey pubkey)]` | up to 4 passkeys (33-byte compressed P-256 key + sha256 of the credential id), `nonce`, bump, approval threshold, daily single-device allowances (SOL and up to 4 mints) with today's spending. Holds SOL and owns its token accounts. |
 | `AgentPolicy` | `["agent", wallet, agent_pubkey]` | limits for one agent key (below). |
 | `Alias` | `["alias", sha256(lowercase handle)]` | wallet the handle points to, the handle, who paid the rent. |
 
@@ -76,16 +76,27 @@ checks, on-chain:
   not expired;
 - the number of distinct passkeys is at least what the action needs (below).
 
-**Approval threshold.** `SetPolicy(threshold, sol_high_value, high_values)`
-sets how many distinct passkeys *protected* actions need: `AddPasskey`,
-`RemovePasskey`, `AddAgent`, `UpdateAgentLimits`, `RevokeAgent`, `Approve`,
-`SetPolicy` itself, and any transfer at or above its mint's (or SOL's)
-high-value amount. Everything else needs one. The threshold is 1 to the
-number of passkeys; `RemovePasskey` refuses to go below it. New wallets start
-at threshold 1 with no high-value amounts. Wallets created before this
-version are read the same way and grown to the new size on their first owner
-action. Agent payments (`agent_transfer`) stay governed by the agent's own
-limits, which only a threshold approval can set.
+**Approval threshold and daily allowance.**
+`SetPolicy(threshold, sol_daily_allowance, allowances)` sets how many
+distinct passkeys (devices) the wallet needs, 1 to the number of passkeys:
+
+- *Protected* actions always need the threshold: `AddPasskey`,
+  `RemovePasskey`, `AddAgent`, `UpdateAgentLimits`, `Approve` and `SetPolicy`.
+- Transfers approved by fewer devices than the threshold may total, per
+  asset and UTC day, at most that asset's *daily allowance* (lamports for
+  SOL, base units for up to 4 mints; an asset without one has 0). The wallet
+  tracks that spending on-chain and resets it each day. A transfer that would
+  go over needs the threshold. Transfers approved by the threshold are not
+  limited and do not count.
+- Actions that only reduce risk (`RevokeAgent`, `Revoke`) and payment keys
+  need one device.
+
+Threshold 1 (the default for every new wallet) behaves as before: one device
+does everything and allowances do not apply. `RemovePasskey` refuses to go
+below the threshold. Wallets created before this version are read as
+threshold 1 with no allowances and are grown to the new size on their first
+owner action. Agent payments (`agent_transfer`) stay governed by the agent's
+own limits, which only a threshold approval can set.
 
 The challenge binds the cluster (chain tag), the program, the wallet, the
 exact action, the nonce and the expiry, so a relayer cannot change anything it
@@ -105,7 +116,7 @@ web app. `scripts/init-config.ts` sets them with the `solana:devnet` tag.
 | `AddPasskey` / `RemovePasskey` | up to 4 passkeys; the last one can never be removed |
 | `AddAgent` / `UpdateAgentLimits` / `RevokeAgent` | manage agent policies |
 | `RegisterAlias` / `ReleaseAlias` | claim or free a payment key |
-| `SetPolicy` | approval threshold and high-value amounts (protected) |
+| `SetPolicy` | approval threshold and daily single-device allowances (protected) |
 
 ### Agent path: `agent_transfer`
 
@@ -147,7 +158,8 @@ paid it, and the handle is free to claim again.
 | Risk | What happens |
 |---|---|
 | **All passkeys lost** | The wallet is lost. There is no admin override and no Niara recovery, by design. **The recovery path is synced passkeys** (iCloud Keychain, Google Password Manager, a password manager) **and a second device or security key** added with `AddPasskey`. Add one right after creating the wallet. |
-| **A device is stolen** | The thief also needs the device unlock / biometric (UV is required). Remove that device's passkey from another one with `RemovePasskey`. With a threshold of 2 or more, one device alone cannot add keys, change agents or the policy, or make a high-value payment. |
+| **A device is stolen** | The thief also needs the device unlock / biometric (UV is required). Remove that device's passkey from another one with `RemovePasskey`. With a threshold of 2 or more, that device alone can only send up to the daily allowance per asset (many small transfers included: spending is counted per UTC day on-chain), and cannot add devices, add or change agents, delegate tokens or change the policy. It can still revoke agents and delegates, which only reduces risk. |
+| **A device is lost and the threshold equals the device count** | Protected actions and transfers above the allowance are blocked for good (no override). The app warns about this and recommends a threshold below the device count, e.g. 2 of 3: phone, laptop and a security key. |
 | **Agent key leaked** | The attacker can spend only within that agent's policy (allowed mints, per-payment max, daily cap, allowlist, expiry) until the owner sends `RevokeAgent`. Keep caps small and expiries short. |
 | **Relayer is malicious** | It can refuse to relay or pay fees, nothing else. It cannot change the signed action, recipient, amount, nonce or expiry; every one is in the challenge. Anyone else can relay instead. |
 | **Phishing site** | The browser only signs for the passkey's rpId, and writes the real origin into clientDataJSON. The program accepts only the configured (rpIdHash, origin) pairs, each origin with its own rpId. |

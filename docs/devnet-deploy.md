@@ -95,21 +95,21 @@ or a signer that is not the upgrade authority. Config rent is paid by the
 deployer (609 bytes, 0.00374396 SOL of rent). The pairs can later be replaced
 with `update_config` (admin only); the chain tag cannot.
 
-## Upgrade: multi-device approval (binary of 2026-11-28)
+## Upgrade: multi-device approval and daily allowances (binary of 2026-11-28)
 
-The new binary is **435,272 bytes**; the deployed ProgramData holds **408,720**.
-Extend it by **26,552 bytes** first, then upgrade in place (same program id,
+The new binary is **438,448 bytes**; the deployed ProgramData holds **408,720**.
+Extend it by **29,728 bytes** first, then upgrade in place (same program id,
 same upgrade authority `J4MbfMByFjuKFShksbAAonro6s1cSZsJRYPtXY3HyD8K`).
 
 | Item | SOL | Kept? |
 |---|---|---|
-| `program extend` 26,552 bytes (ProgramData rent 2.07717644 -> 2.2120606) | 0.13488416 | locked |
-| Write buffer (37 + 435,272 bytes) rent | 2.21201996 | temporary: refunded when the upgrade completes |
-| ~430 write transactions at 5,000 lamports | ~0.0022 | spent |
+| `program extend` 29,728 bytes (ProgramData rent 2.07717644 -> 2.22819468) | 0.15101824 | locked |
+| Write buffer (37 + 438,448 bytes) rent | 2.22815404 | temporary: refunded when the upgrade completes |
+| ~435 write transactions at 5,000 lamports | ~0.0022 | spent |
 
-Have **about 2.36 SOL** on the deployer during the upgrade; the **net cost is
-about 0.137 SOL**. (On 2026-11-28 the deployer held 1.716 SOL: add at least
-0.65 SOL first.) Recompute after a rebuild:
+Have **about 2.39 SOL** on the deployer during the upgrade; the **net cost is
+about 0.153 SOL**. (On 2026-11-28 the deployer held 6.716 SOL.) Recompute
+after a rebuild:
 `solana rent $(( $(stat -c %s target/deploy/niara_wallet.so) - 408720 ))` and
 `solana rent $((37 + $(stat -c %s target/deploy/niara_wallet.so)))`.
 
@@ -118,13 +118,13 @@ D=~/.config/niara-wallet/devnet/deployer.json
 P=62hYjowYhyhzWNTxMeoNi4fzABn6LaS3qvGeCfitXYSA
 scripts/build.sh                                   # fresh .so and IDL
 solana balance --url devnet -k $D
-solana program extend $P 26552 --url devnet -k $D
+solana program extend $P 29728 --url devnet -k $D
 solana program deploy target/deploy/niara_wallet.so \
   --program-id $P \
   --keypair $D \
   --upgrade-authority $D \
   --url devnet
-solana program show $P --url devnet              # Data Length: 435272
+solana program show $P --url devnet              # Data Length: 438448
 # only if an IDL account was created with `anchor idl init`:
 ~/.avm/bin/anchor-1.2.2 idl upgrade $P --filepath target/idl/niara_wallet.json \
   --provider.cluster devnet --provider.wallet $D
@@ -133,11 +133,11 @@ solana program show $P --url devnet              # Data Length: 435272
 (The CLI also extends automatically during `program deploy` unless
 `--no-auto-extend` is passed; the explicit `extend` keeps the cost visible.)
 
-Order: upgrade the program first, then deploy the web app. The `execute`
+Order: upgrade the program first, then promote the web app. The `execute`
 instruction format changed (a list of clientDataJSON entries), so the old app
 cannot talk to the new program and the new app cannot talk to the old one.
 
 Existing wallets need no action. Each one is still 313 bytes and is read as
-threshold 1 with no high-value amounts. The first owner action grows it to
-487 bytes, and the relayer pays the extra rent (about 0.00088 SOL per
-wallet). The config account is unchanged.
+threshold 1 with no allowances. The first owner action grows it to 534
+bytes, and the relayer pays the extra rent (about 0.00112 SOL per wallet).
+The config account is unchanged.

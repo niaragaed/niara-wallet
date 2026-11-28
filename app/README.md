@@ -10,8 +10,9 @@ The production URL is https://wallet.niaraglobal.com. Locally it runs on http://
 | `/receive` | A static Solana Pay QR. **Charge** asks for an exact amount with a fresh reference, watches the chain and shows Paid with the explorer link. |
 | `/pay` | Scan a QR, paste a `solana:` link or type a payment key. Review, confirm with the passkey, send through the relayer. |
 | `/agents` | Add an agent by its public key, set its limits (per-payment max, daily cap, token, recipients, expiry), edit, revoke. |
-| `/approve?a=…` | An agent's signed request for something over its limits. Shows exactly what happens and who asked; the owner approves it with the passkey. Copy and "Send via WhatsApp" forward the request. |
-| `/settings` | Devices (passkeys) of the wallet: add one (a `/join` link for the new device), remove one. Approval policy: devices required (threshold) and high-value amounts for USDT and SOL. |
+| `/approve#a=…` | An agent's signed request for something over its limits. Shows exactly what happens and who asked; the owner approves it with the passkey. Copy and "Send via WhatsApp" forward the request. |
+| `/settings` | Devices (passkeys) of the wallet: add one (a `/join` link for the new device), remove one. Approval policy: devices required and the daily single-device allowance for USDT and SOL, explained in plain words; protected by the current threshold. |
+| `/setup` | Finishes a wallet created for 2 to 4 devices: add the other devices, type the daily single-device allowances, send `SetPolicy`. Until then the wallet is shown as a 1-device wallet. |
 | `/join#w=<wallet>` | Opened on a new device: creates its passkey and shows a `/cosign` link for a device already on the wallet to approve adding it. |
 | `/cosign#<request>` | Multi-device approval. Shows exactly what will happen and which devices already approved, re-checks every approval locally, then adds this device's passkey and either sends the transaction or hands the link (QR, copy, WhatsApp) to the next device. |
 | `POST /api/relay` | Fee relayer (see below). |
@@ -32,11 +33,13 @@ The production URL is https://wallet.niaraglobal.com. Locally it runs on http://
 
 The relayer can't move funds. Every owner action is a passkey signature that the program checks. That signature commits to the chain tag, program, wallet, action, nonce and expiry, so the relayer can't change any of them.
 
-Approval links use the format `/approve?a=<base64url(JSON)>`. The agent signs `niara-wallet:approval:v1 | wallet | agent | borsh(action) | expiresAt | note` with its own ed25519 key. An agent can ask only for a payment (token or SOL) or for a change to its own limits.
+Approval links use the format `/approve#a=<base64url(JSON)>`: the request is in the URL fragment, which no server sees. Links issued before as `/approve?a=…` are still read. The agent signs `niara-wallet:approval:v1 | wallet | agent | borsh(action) | expiresAt | note` with its own ed25519 key. An agent can ask only for a payment (token or SOL) or for a change to its own limits.
 
 ## Multi-device approval
 
-A wallet can have up to 4 devices (passkeys) and an approval threshold. Protected actions need that many distinct devices: adding or removing a device, adding, changing or revoking an agent, token delegation (`approve`), policy changes, and payments at or above the high-value amount of their token (or of SOL). Everything else needs one. The program enforces this; the app only follows it.
+At creation the user picks how many devices must approve protected actions and transfers above the daily allowance: 1 (preselected), 2, 3 or 4. With more than 1, the first passkey creates the wallet, then `/setup` guides adding the other devices through `/join` and asks for the daily single-device allowance per asset (typed by the user; no default). `SetPolicy` is sent last; until then the wallet is a 1-device wallet and the app says so. Settings changes both at any time.
+
+The rule the app shows: "Up to X USDT per day with one device; above that, N devices." Protected actions always need N devices: adding or removing a device, adding or changing an agent, token delegation (`approve`) and policy changes. Revoking an agent or a delegate needs one. When N equals the number of devices the app warns that losing one device blocks protected actions, and recommends N below the device count (e.g. 2 of 3: phone, laptop and a security key). The program enforces all of this; the app only follows it.
 
 When an action needs more devices, this device signs and shows an approval link `/cosign#<base64url(JSON)>`. The request is in the URL **fragment**, never the query, so no server sees it. It carries the wallet, the borsh-encoded action, nonce, expiry and the assertions so far. All devices sign the same payload. The next device decodes the link, checks every assertion locally (P-256 signature, challenge, origin, user verification, membership, no repeated device), signs, and sends all assertions in one transaction through the relayer. A link is valid for 30 minutes and only until any other owner action changes the wallet's nonce.
 
