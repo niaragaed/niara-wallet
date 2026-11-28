@@ -155,6 +155,15 @@ Everything. Specifically:
 - No token extension handling beyond what `transfer_checked` does (for example,
   Token-2022 transfer hooks are not supported).
 
+## Web app
+
+`app/` is the Next.js wallet at https://wallet.niaraglobal.com (devnet). It
+covers passkey onboarding, balances and activity, Solana Pay receive/charge and
+pay (QR, link or payment key), agents with on-chain limits, approval links for
+over-limit requests, a fee relayer that can only pay fees and rent, and a test
+USDT faucet. Environment variables, the relayer's rules and the tests are
+described in [app/README.md](app/README.md).
+
 ## Repository
 
 ```
@@ -168,8 +177,9 @@ client/                  TypeScript helpers (no Anchor runtime needed)
   src/webauthn.ts        precompile instruction, owner instruction pair, browser signing
   src/program.ts         PDAs, action encoding, payload hash, every instruction builder
   idl/niara_wallet.json  generated IDL (for Anchor-based apps)
+app/                     Next.js web app (devnet), see app/README.md
 scripts/                 build and test wrappers (memory-capped), init-config.ts,
-                         payload_vectors.py
+                         fund-faucet.ts, payload_vectors.py
 ```
 
 ## Build and test
