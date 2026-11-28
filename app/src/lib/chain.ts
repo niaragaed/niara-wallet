@@ -8,6 +8,7 @@ import { PUBLIC_RPC_URL, USDT_MINT } from "./config.ts";
 import {
   DISC,
   SIZE,
+  isWalletSize,
   decodeAgentPolicy,
   decodeAlias,
   decodeWallet,
@@ -15,9 +16,9 @@ import {
   type AliasAccount,
   type WalletAccount,
 } from "./accounts.ts";
-import { base58Encode, equalBytes } from "./bytes.ts";
+import { Reader, base58Encode, equalBytes } from "./bytes.ts";
 import { associatedTokenAddress, decodeMint, decodeTokenAccount, isTokenProgram } from "./spl.ts";
-import { PROGRAM_ID, aliasPda, normalizeHandle } from "./niara.ts";
+import { PROGRAM_ID, aliasPda, configPda, normalizeHandle } from "./niara.ts";
 import { toWire, type RelayResponse } from "./wire.ts";
 
 let conn: Connection | null = null;
@@ -34,6 +35,28 @@ export async function fetchWallet(wallet: PublicKey): Promise<WalletAccount | nu
   } catch {
     return null;
   }
+}
+
+let origins: Promise<string[]> | null = null;
+/** The config's relying party origins, in on-chain order (compact clientDataJSON uses their index). */
+export function configOrigins(): Promise<string[]> {
+  origins ??= connection()
+    .getAccountInfo(configPda())
+    .then((info) => {
+      if (!info || !info.owner.equals(PROGRAM_ID) || !equalBytes(info.data.subarray(0, 8), DISC.config)) throw new Error("config not found");
+      const r = new Reader(info.data);
+      r.bytes(8 + 32); // discriminator, admin
+      r.string(); // chain tag
+      return r.vec((r) => {
+        r.bytes(32);
+        return r.string();
+      });
+    })
+    .catch((e) => {
+      origins = null;
+      throw e;
+    });
+  return origins;
 }
 
 export interface TokenMeta {
@@ -119,7 +142,7 @@ export async function agentsOf(wallet: PublicKey): Promise<AgentEntry[]> {
 /** True if `key` is a niara_wallet Wallet account. */
 export async function isNiaraWallet(key: PublicKey): Promise<boolean> {
   const info = await connection().getAccountInfo(key);
-  return !!info && info.owner.equals(PROGRAM_ID) && info.data.length === SIZE.wallet && equalBytes(info.data.subarray(0, 8), DISC.wallet);
+  return !!info && info.owner.equals(PROGRAM_ID) && isWalletSize(info.data.length) && equalBytes(info.data.subarray(0, 8), DISC.wallet);
 }
 
 // ------------------------------------------------------------------ relayer

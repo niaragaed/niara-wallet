@@ -2,7 +2,7 @@
 
 Chrome (Playwright) with a virtual WebAuthn authenticator, driving the app on
 `http://localhost:3000`, the only local origin the program's config accepts.
-One spec (`wallet.spec.ts`) covers:
+`wallet.spec.ts` covers:
 
 - onboarding two wallets with passkeys, including a payment key each;
 - the faucet, and its once-a-day refusal;
@@ -15,6 +15,12 @@ One spec (`wallet.spec.ts`) covers:
 - activity parsed from the program's events;
 - finding the wallet again on a new device from the passkey alone;
 - the Portuguese UI.
+
+`multi-device.spec.ts` uses two virtual authenticators (two devices of one
+wallet): adding a second device through `/join` and `/cosign`, a 2-of-2
+policy with a USDT high-value amount, a high-value payment approved by both
+devices, a reused approval link refused, and low-value payments by either
+device alone.
 
 It can run against devnet or a local validator.
 

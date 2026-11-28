@@ -4,7 +4,8 @@
 //
 // Accepted instructions, nothing else:
 //   - ComputeBudget SetComputeUnitLimit / SetComputeUnitPrice (bounded, at most one each);
-//   - exactly one secp256r1 precompile (required by, and only with, execute);
+//   - exactly one secp256r1 precompile with 1..=4 inline signatures (one per
+//     approving passkey; required by, and only with, execute);
 //   - exactly one niara_wallet instruction: create_wallet or execute;
 //   - Associated Token Account CreateIdempotent whose owner is a niara_wallet
 //     wallet (an existing one, or the one created earlier in this transaction).
@@ -88,15 +89,22 @@ function checkComputeBudget(ix: TransactionInstruction, seen: Set<number>) {
   seen.add(tag!);
 }
 
+export const MAX_PRECOMPILE_SIGNATURES = 4;
+
 function checkPrecompile(ix: TransactionInstruction) {
   if (ix.keys.length !== 0) reject("bad-precompile", "secp256r1 takes no accounts");
   const d = ix.data;
-  // One signature, all data inline (instruction index u16::MAX); the program re-checks this.
-  if (d.length < 16 + 33 + 64 + 37 || d.length > 1100 || d[0] !== 1) {
-    reject("bad-precompile", "secp256r1 instruction must carry exactly one signature");
-  }
-  for (const at of [4, 8, 14]) {
-    if (d.readUInt16LE(at) !== 0xffff) reject("bad-precompile", "secp256r1 data must be inline");
+  // 1..=4 signatures (one per approving passkey), all data inline
+  // (instruction index u16::MAX); the program re-checks all of this.
+  const n = d[0] ?? 0;
+  if (n < 1 || n > MAX_PRECOMPILE_SIGNATURES) reject("bad-precompile", `secp256r1 instruction must carry 1 to ${MAX_PRECOMPILE_SIGNATURES} signatures`);
+  // Each signature needs its offsets, key and signature; messages (>= 69 bytes) may be shared.
+  if (d.length < 2 + n * (14 + 33 + 64) + 69 || d.length > 1100) reject("bad-precompile", "malformed secp256r1 instruction");
+  for (let i = 0; i < n; i++) {
+    const base = 2 + 14 * i; // signature, public key and message instruction indices
+    for (const field of [2, 6, 12]) {
+      if (d.readUInt16LE(base + field) !== 0xffff) reject("bad-precompile", "secp256r1 data must be inline");
+    }
   }
 }
 

@@ -10,7 +10,10 @@ The production URL is https://wallet.niaraglobal.com. Locally it runs on http://
 | `/receive` | A static Solana Pay QR. **Charge** asks for an exact amount with a fresh reference, watches the chain and shows Paid with the explorer link. |
 | `/pay` | Scan a QR, paste a `solana:` link or type a payment key. Review, confirm with the passkey, send through the relayer. |
 | `/agents` | Add an agent by its public key, set its limits (per-payment max, daily cap, token, recipients, expiry), edit, revoke. |
-| `/approve?a=…` | An agent's signed request for something over its limits. Shows exactly what happens and who asked; the owner approves it with the passkey. |
+| `/approve?a=…` | An agent's signed request for something over its limits. Shows exactly what happens and who asked; the owner approves it with the passkey. Copy and "Send via WhatsApp" forward the request. |
+| `/settings` | Devices (passkeys) of the wallet: add one (a `/join` link for the new device), remove one. Approval policy: devices required (threshold) and high-value amounts for USDT and SOL. |
+| `/join#w=<wallet>` | Opened on a new device: creates its passkey and shows a `/cosign` link for a device already on the wallet to approve adding it. |
+| `/cosign#<request>` | Multi-device approval. Shows exactly what will happen and which devices already approved, re-checks every approval locally, then adds this device's passkey and either sends the transaction or hands the link (QR, copy, WhatsApp) to the next device. |
 | `POST /api/relay` | Fee relayer (see below). |
 | `POST /api/faucet` | 100 test USDT per wallet per UTC day. |
 
@@ -19,7 +22,7 @@ The production URL is https://wallet.niaraglobal.com. Locally it runs on http://
 - Checks the RPC's genesis hash and refuses anything but devnet.
 - Rebuilds the transaction with itself as fee payer. It accepts only:
   - `ComputeBudget`;
-  - one secp256r1 precompile;
+  - one secp256r1 precompile with 1 to 4 inline signatures (one per approving device);
   - `create_wallet` or `execute`;
   - ATA `CreateIdempotent` for a niara_wallet wallet.
 - Only the relayer signs, and only as payer.
@@ -30,6 +33,14 @@ The production URL is https://wallet.niaraglobal.com. Locally it runs on http://
 The relayer can't move funds. Every owner action is a passkey signature that the program checks. That signature commits to the chain tag, program, wallet, action, nonce and expiry, so the relayer can't change any of them.
 
 Approval links use the format `/approve?a=<base64url(JSON)>`. The agent signs `niara-wallet:approval:v1 | wallet | agent | borsh(action) | expiresAt | note` with its own ed25519 key. An agent can ask only for a payment (token or SOL) or for a change to its own limits.
+
+## Multi-device approval
+
+A wallet can have up to 4 devices (passkeys) and an approval threshold. Protected actions need that many distinct devices: adding or removing a device, adding, changing or revoking an agent, token delegation (`approve`), policy changes, and payments at or above the high-value amount of their token (or of SOL). Everything else needs one. The program enforces this; the app only follows it.
+
+When an action needs more devices, this device signs and shows an approval link `/cosign#<base64url(JSON)>`. The request is in the URL **fragment**, never the query, so no server sees it. It carries the wallet, the borsh-encoded action, nonce, expiry and the assertions so far. All devices sign the same payload. The next device decodes the link, checks every assertion locally (P-256 signature, challenge, origin, user verification, membership, no repeated device), signs, and sends all assertions in one transaction through the relayer. A link is valid for 30 minutes and only until any other owner action changes the wallet's nonce.
+
+Transaction size: authenticatorData is not repeated, and clientDataJSON is sent in a compact form the program rebuilds. A 2-of-2 payment fits in every case measured, including Chrome's random extra clientDataJSON member and the recipient's token account created in the same transaction. With 3 or 4 approvals it fits only when the devices produce identical messages; otherwise the relayer refuses the transaction as too large.
 
 To make one: `node app/scripts/approval-link.ts <agent.json> --wallet <w> --to <r> --usdt 8 --note "…"`.
 

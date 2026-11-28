@@ -13,6 +13,7 @@ export const DISC = {
   agentTransfer: fromHex("c303708634250ae9"),
   walletCreated: fromHex("9fbdb11ec09de5b3"),
   ownerActionExecuted: fromHex("699a2bc9043f3e31"),
+  policyUpdated: fromHex("e17070435fecf5a1"),
   ixCreateWallet: fromHex("52ac8012a1cf583f"),
   ixExecute: fromHex("82ddf29a0dc1bd1d"),
   /** Anchor's EVENT_IX_TAG_LE: prefix of event-CPI instruction data. */
@@ -20,7 +21,14 @@ export const DISC = {
 } as const;
 
 /** Account sizes (8 + InitSpace): fixed, so they work as getProgramAccounts filters. */
-export const SIZE = { wallet: 313, agentPolicy: 578, alias: 109 } as const;
+export const SIZE = { wallet: 487, agentPolicy: 578, alias: 109 } as const;
+/** Wallets created before the approval policy; grown to SIZE.wallet by their first owner action. */
+export const LEGACY_WALLET_SIZE = 313;
+
+/** True for both wallet account sizes. */
+export function isWalletSize(len: number): boolean {
+  return len === SIZE.wallet || len === LEGACY_WALLET_SIZE;
+}
 
 function expectDisc(data: Uint8Array, disc: Uint8Array, name: string): Reader {
   if (data.length < 8 || !equalBytes(data.subarray(0, 8), disc)) throw new Error(`not a ${name} account`);
@@ -35,13 +43,35 @@ export interface WalletAccount {
   id: Uint8Array;
   passkeys: { pubkey: Uint8Array; credentialIdHash: Uint8Array }[];
   nonce: bigint;
+  /** Distinct passkeys a protected action needs. */
+  approvalThreshold: number;
+  /** SOL transfers of at least this many lamports need the threshold (null = none). */
+  solHighValue: bigint | null;
+  /** Token transfers at or above these amounts need the threshold. */
+  highValues: { mint: PublicKey; amount: bigint }[];
+  /** Still in the pre-policy layout (threshold 1, no high values). */
+  legacy: boolean;
 }
 
 export function decodeWallet(data: Uint8Array): WalletAccount {
   const r = expectDisc(data, DISC.wallet, "Wallet");
   const id = Uint8Array.from(r.bytes(32));
   const passkeys = r.vec((r) => ({ pubkey: Uint8Array.from(r.bytes(33)), credentialIdHash: Uint8Array.from(r.bytes(32)) }));
-  return { id, passkeys, nonce: r.u64() };
+  const nonce = r.u64();
+  r.u8(); // bump
+  if (data.length === LEGACY_WALLET_SIZE) {
+    // Bytes after `bump` may be leftovers of a removed passkey: never read them.
+    return { id, passkeys, nonce, approvalThreshold: 1, solHighValue: null, highValues: [], legacy: true };
+  }
+  const approvalThreshold = Math.max(1, r.u8());
+  const solHighValue = r.u8() === 1 ? r.u64() : null;
+  const highValues = r.vec((r) => ({ mint: pk(r), amount: r.u64() }));
+  return { id, passkeys, nonce, approvalThreshold, solHighValue, highValues, legacy: false };
+}
+
+/** The fields `requiredApprovals` (client) needs. */
+export function approvalPolicy(w: WalletAccount): { passkeys: number; approvalThreshold: number; solHighValue: bigint | null; highValues: { mint: PublicKey; amount: bigint }[] } {
+  return { passkeys: w.passkeys.length, approvalThreshold: w.approvalThreshold, solHighValue: w.solHighValue, highValues: w.highValues };
 }
 
 export interface AgentPolicyAccount {
@@ -107,9 +137,17 @@ export type ProgramEvent =
       spentToday: bigint;
     }
   | { name: "WalletCreated"; wallet: PublicKey; passkey: Uint8Array }
-  | { name: "OwnerActionExecuted"; wallet: PublicKey; nonce: bigint; kind: number };
+  | { name: "OwnerActionExecuted"; wallet: PublicKey; nonce: bigint; kind: number; approvals: number }
+  | {
+      name: "PolicyUpdated";
+      wallet: PublicKey;
+      approvalThreshold: number;
+      solHighValue: bigint | null;
+      highValues: { mint: PublicKey; amount: bigint }[];
+    };
 
 const optPk = (r: Reader) => (r.u8() === 1 ? pk(r) : null);
+const optU64 = (r: Reader) => (r.u8() === 1 ? r.u64() : null);
 
 /** Decodes `disc || borsh(event)`; null for events the app does not show. */
 export function decodeEvent(data: Uint8Array): ProgramEvent | null {
@@ -136,7 +174,21 @@ export function decodeEvent(data: Uint8Array): ProgramEvent | null {
     }
     if (equalBytes(d, DISC.walletCreated)) return { name: "WalletCreated", wallet: pk(r), passkey: Uint8Array.from(r.bytes(33)) };
     if (equalBytes(d, DISC.ownerActionExecuted)) {
-      return { name: "OwnerActionExecuted", wallet: pk(r), nonce: r.u64(), kind: r.u8() };
+      const wallet = pk(r);
+      const nonce = r.u64();
+      const kind = r.u8();
+      // Events from before multi-device approval end here (one approval).
+      const approvals = data.length > 8 + 32 + 8 + 1 ? r.u8() : 1;
+      return { name: "OwnerActionExecuted", wallet, nonce, kind, approvals };
+    }
+    if (equalBytes(d, DISC.policyUpdated)) {
+      return {
+        name: "PolicyUpdated",
+        wallet: pk(r),
+        approvalThreshold: r.u8(),
+        solHighValue: optU64(r),
+        highValues: r.vec((r) => ({ mint: pk(r), amount: r.u64() })),
+      };
     }
   } catch {
     return null;
@@ -157,6 +209,7 @@ export const ACTION_KINDS = [
   "revokeAgent",
   "registerAlias",
   "releaseAlias",
+  "setPolicy",
 ] as const;
 export type ActionKindName = (typeof ACTION_KINDS)[number];
 

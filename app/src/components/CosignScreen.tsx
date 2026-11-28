@@ -1,0 +1,252 @@
+"use client";
+
+// /cosign#<request>: a request started on another device of this wallet.
+// Shows exactly what will happen and who already approved, re-checks every
+// approval locally, then adds this device's approval and either sends the
+// transaction or hands the link to the next device.
+import { useEffect, useMemo, useState } from "react";
+import { ShieldCheck } from "lucide-react";
+import type { PublicKey } from "@solana/web3.js";
+import { SOL_DECIMALS, USDT_MINT, USDT_SYMBOL } from "@/lib/config";
+import { aliasesOf, fetchMint } from "@/lib/chain";
+import type { WalletAccount } from "@/lib/accounts";
+import { equalBytes, hex } from "@/lib/bytes";
+import { CosignError, decodeCosign, type CosignRequest } from "@/lib/cosign";
+import { errorText } from "@/lib/error-text";
+import { checkCosign, cosign } from "@/lib/owner";
+import { formatUnits } from "@/lib/units";
+import type { WalletAction } from "@/lib/niara";
+import type { Session } from "@/lib/session";
+import { useI18n } from "./providers";
+import { CosignPanel } from "./share";
+import { Button, Card, Mono, Notice, PageTitle, Row, TxLink, short } from "./ui";
+
+/** Decimals of every mint the action mentions (SOL is 9). */
+function mintsOf(a: WalletAction): PublicKey[] {
+  if (a.kind === "transferToken") return [a.mint];
+  if (a.kind === "addAgent" || a.kind === "updateAgentLimits") return a.limits.mints.map((m) => m.mint);
+  if (a.kind === "setPolicy") return a.highValues.map((h) => h.mint);
+  return [];
+}
+
+export function ActionDetails({ action, wallet }: { action: WalletAction; wallet: WalletAccount | null }) {
+  const { t, lang } = useI18n();
+  const [decimals, setDecimals] = useState<Map<string, number>>(new Map());
+  const [alias, setAlias] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    Promise.all(mintsOf(action).map(async (m) => [m.toBase58(), (await fetchMint(m)).decimals] as const))
+      .then((list) => live && setDecimals(new Map(list)))
+      .catch(() => {});
+    if (action.kind === "transferSol" || action.kind === "transferToken") {
+      aliasesOf(action.recipient)
+        .then((al) => live && setAlias(al[0]?.handle ?? null))
+        .catch(() => {});
+    }
+    return () => {
+      live = false;
+    };
+  }, [action]);
+
+  const symbol = (m: PublicKey) => (m.equals(USDT_MINT) ? USDT_SYMBOL : short(m.toBase58()));
+  const amount = (m: PublicKey, v: bigint) => {
+    const d = decimals.get(m.toBase58());
+    return d === undefined ? `${v} (base units) ${symbol(m)}` : `${formatUnits(v, d)} ${symbol(m)}`;
+  };
+  const deviceName = (pubkey: Uint8Array) => {
+    const i = wallet?.passkeys.findIndex((p) => equalBytes(p.pubkey, pubkey)) ?? -1;
+    return i >= 0 ? `${t.settings.device(i + 1)} (${short(hex(pubkey), 6)})` : short(hex(pubkey), 6);
+  };
+  const date = (sec: bigint) => new Date(Number(sec) * 1000).toLocaleString(lang === "pt" ? "pt-BR" : "en-US");
+
+  const a = action;
+  return (
+    <dl data-testid="cosign-action" data-kind={a.kind}>
+      <Row label={t.cosign.whatHappens}>
+        <span className="font-semibold" data-testid="cosign-action-label">
+          {t.cosign.actionLabels[a.kind]}
+        </span>
+      </Row>
+      {a.kind === "transferSol" || a.kind === "transferToken" ? (
+        <>
+          <Row label={t.common.amount}>
+            <Mono data-testid="cosign-amount">{a.kind === "transferSol" ? `${formatUnits(a.lamports, SOL_DECIMALS)} SOL` : amount(a.mint, a.amount)}</Mono>
+          </Row>
+          <Row label={t.common.recipient}>
+            {alias ? <span className="block font-mono">{alias}</span> : null}
+            <Mono className="text-xs" data-testid="cosign-recipient">
+              {a.recipient.toBase58()}
+            </Mono>
+          </Row>
+          {a.reference ? (
+            <Row label={t.common.reference}>
+              <Mono className="text-xs">{a.reference.toBase58()}</Mono>
+            </Row>
+          ) : null}
+        </>
+      ) : null}
+      {a.kind === "approve" ? (
+        <>
+          <Row label={t.cosign.tokenAccount}><Mono className="text-xs">{a.tokenAccount.toBase58()}</Mono></Row>
+          <Row label={t.cosign.delegate}><Mono className="text-xs">{a.delegate.toBase58()}</Mono></Row>
+          <Row label={t.common.amount}><Mono>{a.amount.toString()} (base units)</Mono></Row>
+        </>
+      ) : null}
+      {a.kind === "revoke" ? <Row label={t.cosign.tokenAccount}><Mono className="text-xs">{a.tokenAccount.toBase58()}</Mono></Row> : null}
+      {a.kind === "addPasskey" ? (
+        <Row label={t.cosign.newDevice}>
+          <Mono className="text-xs" data-testid="cosign-device-key">{hex(a.passkey.pubkey)}</Mono>
+        </Row>
+      ) : null}
+      {a.kind === "removePasskey" ? <Row label={t.cosign.deviceKey}><Mono className="text-xs">{deviceName(a.pubkey)}</Mono></Row> : null}
+      {a.kind === "addAgent" || a.kind === "updateAgentLimits" || a.kind === "revokeAgent" ? (
+        <Row label={t.cosign.agent}><Mono className="text-xs">{a.agent.toBase58()}</Mono></Row>
+      ) : null}
+      {a.kind === "addAgent" || a.kind === "updateAgentLimits" ? (
+        <Row label={t.cosign.limits}>
+          {a.limits.mints.map((m) => (
+            <span key={m.mint.toBase58()} className="block">
+              {t.agents.perPayment}: <Mono>{amount(m.mint, m.maxPerPayment)}</Mono> · {t.agents.dailyCap}: <Mono>{amount(m.mint, m.dailyCap)}</Mono>
+            </span>
+          ))}
+          <span className="block text-xs text-text-muted">
+            {t.agents.recipients}: {a.limits.recipients.length ? a.limits.recipients.map((r) => short(r.toBase58())).join(", ") : t.agents.anyRecipient} ·{" "}
+            {t.agents.expiresAt(date(a.limits.expiresAt))}
+          </span>
+        </Row>
+      ) : null}
+      {a.kind === "registerAlias" || a.kind === "releaseAlias" ? <Row label={t.cosign.handle}><Mono>{a.handle}</Mono></Row> : null}
+      {a.kind === "setPolicy" ? (
+        <>
+          <Row label={t.cosign.threshold}>
+            <Mono data-testid="cosign-threshold">{t.settings.thresholdOf(a.threshold, wallet?.passkeys.length ?? a.threshold)}</Mono>
+          </Row>
+          <Row label={t.cosign.highValues}>
+            {a.solHighValue === null && a.highValues.length === 0 ? t.cosign.noHighValues : null}
+            {a.solHighValue !== null ? <span className="block"><Mono>{formatUnits(a.solHighValue, SOL_DECIMALS)} SOL</Mono></span> : null}
+            {a.highValues.map((h) => (
+              <span key={h.mint.toBase58()} className="block"><Mono>{amount(h.mint, h.amount)}</Mono></span>
+            ))}
+          </Row>
+        </>
+      ) : null}
+    </dl>
+  );
+}
+
+export function CosignScreen({ session, fragment }: { session: Session; fragment: string }) {
+  const { t, lang } = useI18n();
+  const [openedAt] = useState(() => Math.floor(Date.now() / 1000));
+  const [checked, setChecked] = useState<{ wallet: WalletAccount; required: number } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<{ signature: string } | { request: CosignRequest; required: number } | null>(null);
+
+  const { req, linkError } = useMemo((): { req: CosignRequest | null; linkError: string | null } => {
+    try {
+      const r = decodeCosign(fragment);
+      if (!r.wallet.equals(session.wallet)) return { req: null, linkError: t.cosign.wrongWallet };
+      return { req: r, linkError: null };
+    } catch (e) {
+      return { req: null, linkError: fragment.replace(/^#/, "") ? (e instanceof Error ? e.message : t.cosign.noLink) : t.cosign.noLink };
+    }
+  }, [fragment, session.wallet, t]);
+
+  useEffect(() => {
+    if (!req) return;
+    let live = true;
+    checkCosign(req, openedAt)
+      .then((c) => live && setChecked(c))
+      .catch((e) => live && setError(e instanceof CosignError ? e.message : errorText(e, t)));
+    return () => {
+      live = false;
+    };
+  }, [req, openedAt, t]);
+
+  async function approve() {
+    if (!req) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setResult(await cosign(session, req, Math.floor(Date.now() / 1000)));
+    } catch (e) {
+      setError(errorText(e, t));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (linkError) {
+    return (
+      <div className="mx-auto max-w-xl">
+        <PageTitle>{t.cosign.title}</PageTitle>
+        <Notice kind="error">
+          <span data-testid="cosign-error">{linkError}</span>
+        </Notice>
+      </div>
+    );
+  }
+  if (!req) return <p className="text-sm">{t.common.loading}</p>;
+
+  const mine = req.approvals.some((a) => equalBytes(a.pubkey, session.passkeyPubkey));
+  const deviceLabel = (pubkey: Uint8Array) => {
+    const i = checked?.wallet.passkeys.findIndex((p) => equalBytes(p.pubkey, pubkey)) ?? -1;
+    const name = i >= 0 ? t.settings.device(i + 1) : t.cosign.unknownDevice;
+    const me = equalBytes(pubkey, session.passkeyPubkey) ? ` · ${t.settings.thisDevice}` : "";
+    return `${name} (${short(hex(pubkey), 6)})${me}`;
+  };
+
+  return (
+    <div className="mx-auto max-w-xl space-y-6">
+      <PageTitle sub={t.cosign.intro}>{t.cosign.title}</PageTitle>
+      <Card>
+        <ActionDetails action={req.action} wallet={checked?.wallet ?? null} />
+        <dl>
+          <Row label={t.cosign.approvedBy}>
+            <span data-testid="cosign-approved-by" data-count={req.approvals.length}>
+              {req.approvals.length === 0
+                ? t.cosign.nobody
+                : req.approvals.map((a) => (
+                    <span key={hex(a.pubkey)} className="block font-mono text-xs">
+                      {deviceLabel(a.pubkey)}
+                    </span>
+                  ))}
+            </span>
+          </Row>
+          {checked ? (
+            <Row label={t.settings.threshold}>
+              <span data-testid="cosign-progress">{t.cosign.needs(req.approvals.length, checked.required)}</span>
+            </Row>
+          ) : null}
+          {req.note ? <Row label={t.cosign.note}>“{req.note}”</Row> : null}
+          <Row label={t.cosign.expires}>{new Date(Number(req.expiresAt) * 1000).toLocaleString(lang === "pt" ? "pt-BR" : "en-US")}</Row>
+        </dl>
+
+        <div className="mt-5 space-y-3">
+          {error ? (
+            <Notice kind="error">
+              <span data-testid="cosign-error">{error}</span>
+            </Notice>
+          ) : null}
+          {result && "signature" in result ? (
+            <Notice kind="success">
+              <span data-testid="cosign-sent">{t.cosign.sent}</span> · <TxLink signature={result.signature} />
+            </Notice>
+          ) : result ? (
+            <>
+              <Notice kind="success">{t.cosign.approvedHere}</Notice>
+              <CosignPanel pending={result} />
+            </>
+          ) : mine && checked ? (
+            <CosignPanel pending={{ request: req, required: checked.required }} />
+          ) : (
+            <Button onClick={approve} busy={busy} disabled={!checked || !!error} data-testid="cosign-approve">
+              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+              {busy ? t.common.signing : t.cosign.approveButton}
+            </Button>
+          )}
+        </div>
+      </Card>
+    </div>
+  );
+}

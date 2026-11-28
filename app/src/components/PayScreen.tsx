@@ -8,12 +8,13 @@ import { aliasesOf, fetchBalances, fetchMint, resolveAlias, connection, type Tok
 import { errorText } from "@/lib/error-text";
 import { associatedTokenAddress, decodeTokenAccount } from "@/lib/spl";
 import { normalizeHandle, type WalletAction } from "@/lib/niara";
-import { runOwnerAction, tokenTransferPlan } from "@/lib/owner";
+import { NeedsApproval, runOwnerAction, tokenTransferPlan } from "@/lib/owner";
 import { parseSolanaPayUrl, SolanaPayError, type TransferRequest } from "@/lib/solana-pay";
 import { formatUnits, toBaseUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
 import { useI18n } from "./providers";
 import { QrScanner } from "./qr";
+import { CosignPanel } from "./share";
 import { Button, Card, Input, Mono, Notice, PageTitle, Row, TxLink, short } from "./ui";
 
 type Tab = "scan" | "paste" | "alias";
@@ -44,6 +45,7 @@ export function PayScreen({ session }: { session: Session }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sent, setSent] = useState<string | null>(null);
+  const [pending, setPending] = useState<NeedsApproval | null>(null);
   const [cameraFailed, setCameraFailed] = useState(false);
 
   const openRequest = useCallback(
@@ -142,6 +144,7 @@ export function PayScreen({ session }: { session: Session }) {
     if (!draft || amount === null || amount <= 0n) return;
     setBusy(true);
     setError(null);
+    setPending(null);
     try {
       const reference = draft.request.references[0] ?? null;
       const recipient: PublicKey = draft.request.recipient;
@@ -162,7 +165,8 @@ export function PayScreen({ session }: { session: Session }) {
       }
       setSent(sig);
     } catch (e) {
-      setError(errorText(e, t));
+      if (e instanceof NeedsApproval) setPending(e);
+      else setError(errorText(e, t));
     } finally {
       setBusy(false);
     }
@@ -324,6 +328,8 @@ export function PayScreen({ session }: { session: Session }) {
               <Notice kind="success">
                 <span data-testid="pay-sent">{t.pay.paid}</span> · <TxLink signature={sent} />
               </Notice>
+            ) : pending ? (
+              <CosignPanel pending={pending} />
             ) : (
               <div className="flex flex-wrap gap-2">
                 <Button onClick={pay} busy={busy} disabled={amount === null || amount <= 0n || insufficient} data-testid="pay-confirm">
@@ -334,12 +340,13 @@ export function PayScreen({ session }: { session: Session }) {
                 </Button>
               </div>
             )}
-            {sent ? (
+            {sent || pending ? (
               <Button
                 variant="secondary"
                 onClick={() => {
                   setDraft(null);
                   setSent(null);
+                  setPending(null);
                   setLink("");
                 }}
               >

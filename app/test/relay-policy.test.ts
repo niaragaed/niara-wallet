@@ -15,11 +15,13 @@ const ctx: PolicyContext = {
   isNiaraWallet: async (k) => k.equals(existingWallet),
 };
 
-function precompile() {
+function precompile(n = 1) {
   const sig = new Uint8Array(64);
   sig[31] = 1; // r = 1
   sig[63] = 1; // s = 1 (low-S)
-  return secp256r1Instruction(passkey, sig, new Uint8Array(37 + 32));
+  return secp256r1Instruction(
+    Array.from({ length: n }, (_, i) => ({ pubkey: Uint8Array.from([2, ...new Uint8Array(32).fill(i + 7)]), signature: sig, message: new Uint8Array(37 + 32).fill(i) })),
+  );
 }
 
 async function execute(action: WalletAction, wallet = existingWallet, payer = relayer) {
@@ -29,7 +31,7 @@ async function execute(action: WalletAction, wallet = existingWallet, payer = re
     action,
     nonce: 0n,
     expiresAt: 0n,
-    assertion: { authenticatorData: new Uint8Array(37), clientDataJSON: new Uint8Array(10) },
+    clientData: [{ raw: new Uint8Array(10) }],
     accounts: { source: Keypair.generate().publicKey, destination: Keypair.generate().publicKey, tokenProgram: TOKEN_2022_PROGRAM_ID },
   });
 }
@@ -39,6 +41,27 @@ const sol: WalletAction = { kind: "transferSol", recipient: Keypair.generate().p
 async function rejects(ixs: TransactionInstruction[], code: string) {
   await assert.rejects(planRelay(ixs, ctx), (e: unknown) => e instanceof RelayRejected && e.code === code);
 }
+
+test("the multi-signature precompile (2 to 4 approvals) is accepted, inline only", async () => {
+  for (const n of [2, 3, 4]) await planRelay([precompile(n), await execute(sol)], ctx);
+  const five = precompile(4);
+  five.data[0] = 5;
+  await rejects([five, await execute(sol)], "bad-precompile");
+  const zero = precompile(1);
+  zero.data[0] = 0;
+  await rejects([zero, await execute(sol)], "bad-precompile");
+  // The second signature's message points at another instruction.
+  const external = precompile(2);
+  external.data.writeUInt16LE(0, 2 + 14 + 12);
+  await rejects([external, await execute(sol)], "bad-precompile");
+  // Claims two signatures but carries the data of one.
+  const short = precompile(1);
+  short.data[0] = 2;
+  await rejects([short, await execute(sol)], "bad-precompile");
+  const policy = await planRelay([precompile(2), await execute({ kind: "setPolicy", threshold: 2, solHighValue: null, highValues: [] })], ctx);
+  assert.equal(policy.action, "setPolicy");
+  assert.equal(policy.rentPaying, false);
+});
 
 test("create_wallet + its token account is accepted", async () => {
   const cw = await createWalletIx({ payer: relayer, passkey: { pubkey: passkey, credentialIdHash: new Uint8Array(32) } });

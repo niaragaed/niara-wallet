@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Keypair } from "@solana/web3.js";
-import { DISC, decodeEvent, decodeWallet } from "../src/lib/accounts.ts";
+import { DISC, SIZE, decodeEvent, decodeWallet, isWalletSize } from "../src/lib/accounts.ts";
 import { hex } from "../src/lib/bytes.ts";
 import { markerAddress } from "../src/lib/server/markers.ts";
 
@@ -21,6 +21,7 @@ test("discriminators match the IDL and Anchor's rule", () => {
   assert.equal(hex(DISC.agentTransfer), byName(idl.events, "AgentTransfer"));
   assert.equal(hex(DISC.walletCreated), byName(idl.events, "WalletCreated"));
   assert.equal(hex(DISC.ownerActionExecuted), byName(idl.events, "OwnerActionExecuted"));
+  assert.equal(hex(DISC.policyUpdated), byName(idl.events, "PolicyUpdated"));
   assert.equal(hex(DISC.ixCreateWallet), byName(idl.instructions, "create_wallet"));
   assert.equal(hex(DISC.ixExecute), byName(idl.instructions, "execute"));
   // EVENT_IX_TAG = 0x1d9acb512ea545e4, little-endian.
@@ -34,9 +35,33 @@ test("decodes a Wallet account and an OwnerTransfer event", () => {
   new DataView(data.buffer).setUint32(40, 1, true);
   data.set(new Uint8Array(33).fill(2), 44);
   new DataView(data.buffer).setBigUint64(44 + 65, 7n, true);
+  // Bytes after `bump` of a legacy wallet are never read (leftovers of a removed passkey).
+  data.fill(0xab, 44 + 65 + 8 + 1);
   const w = decodeWallet(data);
   assert.equal(w.passkeys.length, 1);
   assert.equal(w.nonce, 7n);
+  assert.deepEqual([w.legacy, w.approvalThreshold, w.solHighValue, w.highValues.length], [true, 1, null, 0]);
+
+  // Current layout: threshold, Option<u64> SOL high value, Vec<HighValue>.
+  const cur = new Uint8Array(SIZE.wallet);
+  cur.set(data.subarray(0, 44 + 65 + 8 + 1), 0);
+  let o = 44 + 65 + 8 + 1;
+  cur[o++] = 2;
+  cur[o++] = 1;
+  new DataView(cur.buffer).setBigUint64(o, 1_000_000_000n, true);
+  o += 8;
+  new DataView(cur.buffer).setUint32(o, 1, true);
+  o += 4;
+  const mint = Keypair.generate().publicKey;
+  cur.set(mint.toBytes(), o);
+  new DataView(cur.buffer).setBigUint64(o + 32, 500n, true);
+  const c = decodeWallet(cur);
+  assert.equal(c.legacy, false);
+  assert.equal(c.approvalThreshold, 2);
+  assert.equal(c.solHighValue, 1_000_000_000n);
+  assert.ok(c.highValues[0]!.mint.equals(mint));
+  assert.equal(c.highValues[0]!.amount, 500n);
+  assert.ok(isWalletSize(313) && isWalletSize(SIZE.wallet) && !isWalletSize(314));
 
   const a = Keypair.generate().publicKey;
   const b = Keypair.generate().publicKey;

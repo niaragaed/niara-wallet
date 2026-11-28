@@ -8,10 +8,11 @@ import { agentsOf, fetchMint, resolveAlias, type AgentEntry } from "@/lib/chain"
 import { spentToday } from "@/lib/accounts";
 import { errorText } from "@/lib/error-text";
 import { normalizeHandle, type AgentLimits } from "@/lib/niara";
-import { runOwnerAction } from "@/lib/owner";
+import { NeedsApproval, runOwnerAction } from "@/lib/owner";
 import { formatUnits, toBaseUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
 import { useI18n } from "./providers";
+import { CosignPanel } from "./share";
 import { Button, Card, Field, Input, Mono, Notice, PageTitle, TextArea, TxLink, short } from "./ui";
 
 /** The program allows 8; the app offers 4 so the owner transaction stays under 1232 bytes. */
@@ -57,6 +58,7 @@ export function AgentsScreen({ session }: { session: Session }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<{ text: string; sig: string } | null>(null);
+  const [pending, setPending] = useState<NeedsApproval | null>(null);
   /** When the list was read (statuses and today's spending are relative to it). */
   const [now, setNow] = useState(0);
 
@@ -125,6 +127,7 @@ export function AgentsScreen({ session }: { session: Session }) {
     if (!form) return;
     setError(null);
     setDone(null);
+    setPending(null);
     const agent = parseKey(form.agent);
     if (!agent) return setError(t.agents.invalidKey);
     if (!form.editing && !PublicKey.isOnCurve(agent.toBytes())) return setError(t.agents.offCurve);
@@ -175,7 +178,10 @@ export function AgentsScreen({ session }: { session: Session }) {
       setForm(null);
       await load();
     } catch (e) {
-      setError(errorText(e, t));
+      if (e instanceof NeedsApproval) {
+        setPending(e);
+        setForm(null);
+      } else setError(errorText(e, t));
     } finally {
       setBusy(null);
     }
@@ -186,12 +192,14 @@ export function AgentsScreen({ session }: { session: Session }) {
     setBusy(agent.toBase58());
     setError(null);
     setDone(null);
+    setPending(null);
     try {
       const sig = await runOwnerAction(session, { kind: "revokeAgent", agent });
       setDone({ text: t.agents.revoked, sig });
       await load();
     } catch (e) {
-      setError(errorText(e, t));
+      if (e instanceof NeedsApproval) setPending(e);
+      else setError(errorText(e, t));
     } finally {
       setBusy(null);
     }
@@ -200,6 +208,7 @@ export function AgentsScreen({ session }: { session: Session }) {
   return (
     <div className="space-y-6">
       <PageTitle sub={t.agents.intro}>{t.agents.title}</PageTitle>
+      {pending ? <CosignPanel pending={pending} /> : null}
       <Notice>{t.agents.keyNote}</Notice>
       {error ? <Notice kind="error">{error}</Notice> : null}
       {done ? (

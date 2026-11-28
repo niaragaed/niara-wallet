@@ -5,11 +5,11 @@ import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import jsQR from "jsqr";
 
-export function QrCode({ value, size = 240, label }: { value: string; size?: number; label: string }) {
+export function QrCode({ value, size = 240, label, ecl = "M" }: { value: string; size?: number; label: string; ecl?: "L" | "M" }) {
   const [src, setSrc] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    QRCode.toString(value, { type: "svg", errorCorrectionLevel: "M", margin: 2, color: { dark: "#05070e", light: "#ffffff" } })
+    QRCode.toString(value, { type: "svg", errorCorrectionLevel: ecl, margin: 2, color: { dark: "#05070e", light: "#ffffff" } })
       .then((svg) => {
         if (live) setSrc(`data:image/svg+xml;base64,${btoa(svg)}`);
       })
@@ -17,7 +17,7 @@ export function QrCode({ value, size = 240, label }: { value: string; size?: num
     return () => {
       live = false;
     };
-  }, [value]);
+  }, [value, ecl]);
   return (
     <div className="inline-block rounded-md bg-white p-2" style={{ width: size + 16, height: size + 16 }}>
       {src ? (

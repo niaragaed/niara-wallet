@@ -2,8 +2,10 @@
 // the exact action (challenge = execute payload hash), and send
 // [precompile, execute] through the relayer. The relayer only pays the fee.
 import { PublicKey, type TransactionInstruction } from "@solana/web3.js";
-import { connection, fetchMint, fetchWallet, isNiaraWallet, relay, relayerPubkey, type TokenMeta } from "./chain.ts";
+import { configOrigins, connection, fetchMint, fetchWallet, isNiaraWallet, relay, relayerPubkey, type TokenMeta } from "./chain.ts";
+import { approvalPolicy, type WalletAccount } from "./accounts.ts";
 import { equalBytes } from "./bytes.ts";
+import { COSIGN_TTL_SEC, CosignError, verifyCosign, type CosignRequest } from "./cosign.ts";
 import { getAssertion } from "./passkey.ts";
 import type { Session } from "./session.ts";
 import { associatedTokenAddress, createAtaIdempotentIx } from "./spl.ts";
@@ -11,6 +13,7 @@ import {
   DEVNET_CHAIN_TAG,
   executePayloadHash,
   ownerInstructions,
+  requiredApprovals,
   type ActionAccounts,
   type WalletAction,
 } from "./niara.ts";
@@ -26,30 +29,136 @@ export class OwnerActionError extends Error {
   }
 }
 
+/**
+ * Thrown by runOwnerAction when the wallet needs more passkeys than this
+ * device: `request` already holds this device's approval and goes to the
+ * next device as a /cosign link.
+ */
+export class NeedsApproval extends Error {
+  readonly request: CosignRequest;
+  readonly required: number;
+  constructor(request: CosignRequest, required: number) {
+    super(`This action needs approval from ${required} devices`);
+    this.request = request;
+    this.required = required;
+  }
+}
+
+async function loadWallet(session: Session): Promise<WalletAccount> {
+  const wallet = await fetchWallet(session.wallet);
+  if (!wallet) throw new OwnerActionError("no-wallet", "Wallet not found on devnet");
+  if (!wallet.passkeys.some((p) => equalBytes(p.pubkey, session.passkeyPubkey))) {
+    throw new OwnerActionError("unknown-passkey", "This passkey is not registered on the wallet");
+  }
+  return wallet;
+}
+
+/** How many devices `action` needs on this wallet right now. */
+export async function approvalsNeeded(walletKey: PublicKey, action: WalletAction): Promise<number> {
+  const wallet = await fetchWallet(walletKey);
+  return wallet ? requiredApprovals(approvalPolicy(wallet), action) : 1;
+}
+
+async function signWith(session: Session, req: Pick<CosignRequest, "wallet" | "action" | "nonce" | "expiresAt">) {
+  const challenge = await executePayloadHash(DEVNET_CHAIN_TAG, req.wallet, req.action, req.nonce, req.expiresAt);
+  const assertion = await getAssertion(session.rpId, challenge, session.credentialId);
+  return { pubkey: session.passkeyPubkey, assertion };
+}
+
+/** Sends a request that has enough approvals: [before..., precompile, execute]. */
+async function submit(req: CosignRequest, before: TransactionInstruction[]): Promise<string> {
+  const [payer, origins] = await Promise.all([relayerPubkey(), configOrigins().catch(() => [] as string[])]);
+  const [pre, exec] = await ownerInstructions({
+    payer,
+    wallet: req.wallet,
+    action: req.action,
+    nonce: req.nonce,
+    expiresAt: req.expiresAt,
+    approvals: req.approvals.map((a) => ({ passkeyPubkey: a.pubkey, assertion: a.assertion })),
+    origins,
+    accounts: req.accounts,
+  });
+  return relay([...before, pre, exec]);
+}
+
+/**
+ * Signs `action` with this device's passkey and sends it. If the wallet's
+ * policy needs more devices, throws NeedsApproval with this device's
+ * approval inside (nothing is sent).
+ */
 export async function runOwnerAction(
   session: Session,
   action: WalletAction,
   opts: { accounts?: ActionAccounts; before?: TransactionInstruction[] } = {},
 ): Promise<string> {
-  const [payer, wallet] = await Promise.all([relayerPubkey(), fetchWallet(session.wallet)]);
-  if (!wallet) throw new OwnerActionError("no-wallet", "Wallet not found on devnet");
-  if (!wallet.passkeys.some((p) => equalBytes(p.pubkey, session.passkeyPubkey))) {
-    throw new OwnerActionError("unknown-passkey", "This passkey is not registered on the wallet");
-  }
-  const expiresAt = BigInt(Math.floor(Date.now() / 1000) + OWNER_REQUEST_TTL_SEC);
-  const challenge = await executePayloadHash(DEVNET_CHAIN_TAG, session.wallet, action, wallet.nonce, expiresAt);
-  const assertion = await getAssertion(session.rpId, challenge, session.credentialId);
-  const [pre, exec] = await ownerInstructions({
-    payer,
+  const wallet = await loadWallet(session);
+  const required = requiredApprovals(approvalPolicy(wallet), action);
+  const ttl = required > 1 ? COSIGN_TTL_SEC : OWNER_REQUEST_TTL_SEC;
+  const base = {
     wallet: session.wallet,
     action,
     nonce: wallet.nonce,
-    expiresAt,
-    passkeyPubkey: session.passkeyPubkey,
-    assertion,
-    accounts: opts.accounts,
-  });
-  return relay([...(opts.before ?? []), pre, exec]);
+    expiresAt: BigInt(Math.floor(Date.now() / 1000) + ttl),
+    accounts: opts.accounts ?? {},
+    note: "",
+  };
+  const req: CosignRequest = { ...base, approvals: [await signWith(session, base)] };
+  if (required > 1) throw new NeedsApproval(req, required);
+  return submit(req, opts.before ?? []);
+}
+
+/**
+ * A request with no approval yet, for an action this device cannot sign
+ * (a new device asking to be added).
+ */
+export async function proposeAction(walletKey: PublicKey, action: WalletAction, note: string): Promise<CosignRequest> {
+  const wallet = await fetchWallet(walletKey);
+  if (!wallet) throw new OwnerActionError("no-wallet", "Wallet not found on devnet");
+  return {
+    wallet: walletKey,
+    action,
+    nonce: wallet.nonce,
+    expiresAt: BigInt(Math.floor(Date.now() / 1000) + COSIGN_TTL_SEC),
+    accounts: {},
+    approvals: [],
+    note,
+  };
+}
+
+/** Checks a /cosign request against the chain (throws CosignError) and says how many approvals it needs. */
+export async function checkCosign(req: CosignRequest, nowSec: number): Promise<{ wallet: WalletAccount; required: number }> {
+  const wallet = await fetchWallet(req.wallet);
+  if (!wallet) throw new CosignError("wallet not found on devnet");
+  const origins = await configOrigins().catch(() => undefined);
+  await verifyCosign(req, wallet, { chainTag: DEVNET_CHAIN_TAG, nowSec, origins });
+  return { wallet, required: requiredApprovals(approvalPolicy(wallet), req.action) };
+}
+
+/**
+ * Adds this device's approval to `req`. Sends the transaction when the
+ * approvals are enough, otherwise returns the request for the next device.
+ */
+export async function cosign(
+  session: Session,
+  req: CosignRequest,
+  nowSec: number,
+): Promise<{ signature: string } | { request: CosignRequest; required: number }> {
+  if (!session.wallet.equals(req.wallet)) throw new CosignError("this request is for another wallet");
+  const { required } = await checkCosign(req, nowSec);
+  await loadWallet(session);
+  if (req.approvals.some((a) => equalBytes(a.pubkey, session.passkeyPubkey))) {
+    throw new CosignError("this device has already approved; open the link on another device");
+  }
+  const next: CosignRequest = { ...req, approvals: [...req.approvals, await signWith(session, req)] };
+  if (next.approvals.length < required) return { request: next, required };
+  let before: TransactionInstruction[] = [];
+  const a = req.action;
+  if (a.kind === "transferToken") {
+    const plan = await tokenTransferPlan(req.wallet, a.recipient, a.mint);
+    next.accounts = plan.accounts;
+    before = plan.before;
+  }
+  return { signature: await submit(next, before) };
 }
 
 /**

@@ -3,7 +3,7 @@ import "server-only";
 import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import { DEVNET_GENESIS_HASH } from "../config.ts";
 import { parseSecretKey } from "./secret-key.ts";
-import { DISC, SIZE } from "../accounts.ts";
+import { DISC, isWalletSize } from "../accounts.ts";
 import { equalBytes } from "../bytes.ts";
 import { PROGRAM_ID } from "../niara.ts";
 
@@ -66,7 +66,7 @@ export async function isNiaraWallet(key: PublicKey): Promise<boolean> {
   return (
     info !== null &&
     info.owner.equals(PROGRAM_ID) &&
-    info.data.length === SIZE.wallet &&
+    isWalletSize(info.data.length) &&
     equalBytes(info.data.subarray(0, 8), DISC.wallet)
   );
 }

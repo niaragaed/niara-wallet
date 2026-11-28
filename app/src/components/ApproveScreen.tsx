@@ -8,11 +8,12 @@ import { decodeAgentPolicy } from "@/lib/accounts";
 import { ApprovalError, decodeProposal, type Proposal } from "@/lib/approval";
 import { errorText } from "@/lib/error-text";
 import { PROGRAM_ID, agentPda } from "@/lib/niara";
-import { runOwnerAction, tokenTransferPlan } from "@/lib/owner";
+import { NeedsApproval, runOwnerAction, tokenTransferPlan } from "@/lib/owner";
 import { formatUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
 import type { PublicKey } from "@solana/web3.js";
 import { useI18n } from "./providers";
+import { CosignPanel, ShareLink } from "./share";
 import { Button, Card, Mono, Notice, PageTitle, Row, TxLink, short } from "./ui";
 
 type AgentStatus = "registered" | "revoked" | "expired" | "unknown";
@@ -27,6 +28,7 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{ kind: "approved"; sig: string } | { kind: "declined" } | null>(null);
+  const [pending, setPending] = useState<NeedsApproval | null>(null);
 
   const { proposal, linkError } = useMemo((): { proposal: Proposal | null; linkError: string | null } => {
     if (!encoded) return { proposal: null, linkError: t.approve.noLink };
@@ -88,7 +90,11 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
       }
       setResult({ kind: "approved", sig });
     } catch (e) {
-      setError(errorText(e, t));
+      if (e instanceof NeedsApproval) {
+        // Carry the agent's note so the next device sees who asked.
+        e.request.note = `${t.approve.askedBy}: ${proposal.agent.toBase58()}${proposal.note ? ` — ${proposal.note}` : ""}`.slice(0, 140);
+        setPending(e);
+      } else setError(errorText(e, t));
     } finally {
       setBusy(false);
     }
@@ -197,6 +203,8 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
             </Notice>
           ) : result?.kind === "declined" ? (
             <Notice>{t.approve.declined}</Notice>
+          ) : pending ? (
+            <CosignPanel pending={pending} />
           ) : (
             <div className="flex flex-wrap gap-2">
               <Button onClick={approve} busy={busy} disabled={agentStatus === null || decimals === null} data-testid="approve-confirm">
@@ -210,6 +218,12 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
           )}
         </div>
       </Card>
+
+      {!result && !pending ? (
+        <Card title={t.approve.shareRequest}>
+          <ShareLink url={window.location.href} message={t.approve.title} qr={false} testId="approve-share" />
+        </Card>
+      ) : null}
     </div>
   );
 }
