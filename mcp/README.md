@@ -2,7 +2,7 @@
 
 MCP server for the Niara Wallet on Solana devnet (testnet only). It lets an AI client pay from a wallet with an agent key and the limits the owner set on-chain.
 
-Setup, client configuration (Claude Desktop, Claude Code, Gemini CLI), the tools and the planned hosted connector are in the [root README](../README.md#ai-agent-connector-mcp).
+Setup, client configuration (Claude Desktop, Claude Code, Gemini CLI), the tools and the planned hosted connector are in the [technical reference](../docs/technical-reference.md#ai-agent-connector-mcp).
 
 ## Layout
 
