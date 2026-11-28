@@ -181,8 +181,14 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
     "--note",
     "Hosting invoice over my limit",
   ]);
-  const link = new URL(approveUrl).searchParams.get("a")!;
+  // The request travels in the URL fragment (never sent to a server).
+  expect(new URL(approveUrl).search).toBe("");
+  const link = new URLSearchParams(new URL(approveUrl).hash.slice(1)).get("a")!;
+  // Links issued before, in the query (/approve?a=...), are still readable.
   await a.goto(`/approve?a=${link}`);
+  await expect(a.getByTestId("approve-headline")).toHaveText(`Pay 8 USDT to ${aliasB}`);
+  await a.goto("/");
+  await a.goto(`/approve#a=${link}`);
   await expect(a.getByTestId("approve-headline")).toHaveText(`Pay 8 USDT to ${aliasB}`);
   await expect(a.getByTestId("approve-agent")).toHaveText(agent.publicKey.toBase58());
   await expect(a.getByTestId("approve-agent-status")).toHaveAttribute("data-status", "registered");
@@ -190,7 +196,8 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await expect(a.getByTestId("approve-done")).toBeVisible();
   expect(await usdt(walletB)).toBe(126);
   // A tampered link is refused before anything is signed.
-  await a.goto(`/approve?a=${link.slice(0, -4)}AAAA`);
+  await a.goto("/");
+  await a.goto(`/approve#a=${link.slice(0, -4)}AAAA`);
   await expect(a.getByTestId("approve-error")).toBeVisible();
 
   // Revoke: the agent can no longer pay.

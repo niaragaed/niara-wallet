@@ -348,7 +348,7 @@ export class NiaraAgent {
           };
     const expiresAt = BigInt(Math.floor(Date.now() / 1000) + APPROVAL_TTL_SECONDS);
     const a = encodeProposal({ wallet: p.wallet, agent: this.agentKey, action, expiresAt, note: p.note }, this.keypair.secretKey);
-    const link = `${this.settings.appUrl}/approve?a=${a}`;
+    const link = `${this.settings.appUrl}/approve#a=${a}`;
     // The owner's own policy decides how many of their devices must approve.
     const owner = await fetchWalletAccount(this.connection, p.wallet);
     const approvalsRequired = owner ? requiredApprovals(approvalPolicy(owner), action) : 1;

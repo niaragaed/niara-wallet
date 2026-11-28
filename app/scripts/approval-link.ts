@@ -1,4 +1,4 @@
-// For agents: builds an approval link (/approve?a=...) asking the wallet owner
+// For agents: builds an approval link (/approve#a=...) asking the wallet owner
 // to approve a test USDT payment the agent's limits do not allow. The agent
 // signs the request with its own key, locally; the owner then signs the
 // payment with the passkey in the app.
@@ -49,4 +49,4 @@ const a = encodeProposal(
   },
   agent.secretKey,
 );
-console.log(`${(opts.base ?? "http://localhost:3000").replace(/\/$/, "")}/approve?a=${a}`);
+console.log(`${(opts.base ?? "http://localhost:3000").replace(/\/$/, "")}/approve#a=${a}`);

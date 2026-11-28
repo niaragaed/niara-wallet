@@ -32,6 +32,9 @@ import {
   type TestWallet,
 } from "./helpers.ts";
 
+/** The `a` request of an /approve#a=... link. */
+const fragmentParam = (url: string) => new URLSearchParams(new URL(url).hash.slice(1)).get("a")!;
+
 const CLI = path.resolve(import.meta.dirname, "../../src/cli.ts");
 const authorityPath = process.env.NIARA_TEST_MINT_AUTHORITY;
 if (!authorityPath) throw new Error("set NIARA_TEST_MINT_AUTHORITY (run through `npm run test:integration`)");
@@ -165,7 +168,8 @@ test("over the per-payment limit: no transfer, an approval link instead", async 
   // The link is the agent's signed request for exactly this payment.
   const link = new URL(r.data.approvalLink);
   assert.equal(link.origin + link.pathname, "http://localhost:3000/approve");
-  const proposal = decodeProposal(link.searchParams.get("a")!, Math.floor(Date.now() / 1000));
+  assert.equal(link.search, "", "the request travels in the fragment only");
+  const proposal = decodeProposal(fragmentParam(link.href), Math.floor(Date.now() / 1000));
   assert.ok(proposal.wallet.equals(wallet.address) && proposal.agent.equals(agent));
   assert.equal(proposal.note, "invoice 42");
   assert.ok(proposal.action.kind === "transferToken");
@@ -197,7 +201,7 @@ test("SOL always needs the owner: an approval link for a SOL transfer", async ()
   const before = BigInt(await c.getBalance(wallet.address));
   const r = await call("pay", { target: outsider.publicKey.toBase58(), amount: "0.1", mint: "SOL" });
   assert.equal(r.data.status, "approval_required");
-  const proposal = decodeProposal(new URL(r.data.approvalLink).searchParams.get("a")!, Math.floor(Date.now() / 1000));
+  const proposal = decodeProposal(fragmentParam(r.data.approvalLink), Math.floor(Date.now() / 1000));
   assert.ok(proposal.action.kind === "transferSol" && proposal.action.lamports === 100_000_000n);
   assert.equal(BigInt(await c.getBalance(wallet.address)), before);
 });
@@ -261,34 +265,34 @@ test("recent_activity lists the agent's payments", async () => {
   assert.ok(types.includes("received"), r.text);
 });
 
-test("2-of-2 owner wallet: pay says how many approvals the owner needs", async () => {
-  // A second device, then threshold 2 with a 20 USDT high-value amount.
+test("2-of-2 owner wallet with a daily allowance: pay says how many approvals the owner needs", async () => {
+  // A second device, then threshold 2 with a 15 USDT daily single-device allowance.
   const second = new SoftPasskey();
   await ownerExecute(c, payer, wallet, { kind: "addPasskey", passkey: { pubkey: second.pubkey, credentialIdHash: new Uint8Array(32).fill(4) } });
-  await ownerExecute(c, payer, wallet, { kind: "setPolicy", threshold: 2, solHighValue: null, highValues: [{ mint: USDT_MINT, amount: USDT(20) }] });
+  await ownerExecute(c, payer, wallet, { kind: "setPolicy", threshold: 2, solDailyAllowance: 0n, allowances: [{ mint: USDT_MINT, amount: USDT(15) }] });
   wallet.cosigners = [second];
 
-  // Over the agent's limit but below the owner's high value: one device.
+  // Over the agent's limit but within the owner's daily single-device allowance: one device.
   const low = await call("pay", { target: outsider.publicKey.toBase58(), amount: "11" });
   assert.equal(low.data.status, "approval_required");
   assert.equal(low.data.approvalsRequired, 1);
   assert.match(low.text, /requires 1 approval/);
 
-  // At the high value: two devices, and the text says so.
+  // Over the owner's allowance: two devices, and the text says so.
   const before = await usdtBalance(c, wallet.address);
   const high = await call("pay", { target: outsider.publicKey.toBase58(), amount: "20", note: "server rack" });
   assert.equal(high.data.status, "approval_required");
   assert.equal(high.data.approvalsRequired, 2);
   assert.match(high.text, /requires 2 approvals \(2 of its 2 devices\)/);
   assert.match(high.text, /second link/);
-  assert.match(high.data.approvalLink, /^http:\/\/localhost:3000\/approve\?a=/);
+  assert.match(high.data.approvalLink, /^http:\/\/localhost:3000\/approve#a=/);
   const wa = new URL(high.data.whatsappLink);
   assert.equal(wa.origin + wa.pathname, "https://wa.me/");
   assert.ok(wa.searchParams.get("text")!.includes(high.data.approvalLink));
   assert.equal(await usdtBalance(c, wallet.address), before);
 
   // Both devices approve the agent's request: the payment goes through.
-  const proposal = decodeProposal(new URL(high.data.approvalLink).searchParams.get("a")!, Math.floor(Date.now() / 1000));
+  const proposal = decodeProposal(fragmentParam(high.data.approvalLink), Math.floor(Date.now() / 1000));
   await ownerExecute(c, payer, wallet, proposal.action, {
     source: ata(wallet.address),
     destination: ata(outsider.publicKey),

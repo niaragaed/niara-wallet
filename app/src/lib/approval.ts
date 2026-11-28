@@ -1,7 +1,8 @@
 // Approval links: how an agent asks the owner for something its policy does not
 // allow (for example a payment over its per-payment max).
 //
-//   /approve?a=<base64url(JSON proposal)>
+//   /approve#a=<base64url(JSON proposal)>   (fragment: never sent to a server;
+//   links issued before as /approve?a=... are still read)
 //
 // The proposal is signed by the agent's own ed25519 key, so the page can show
 // which agent asked. The signature covers
