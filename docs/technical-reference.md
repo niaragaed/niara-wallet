@@ -333,11 +333,12 @@ LiteSVM 0.15 with the `precompiles` feature runs the real secp256r1 precompile
 (agave-precompiles 4.1), so every test, including the WebAuthn ones, runs in
 LiteSVM; no local validator is needed.
 
-Current suite: 86 LiteSVM integration tests in 5 binaries
-(`test_config_wallet`, `test_owner_auth`, `test_owner_actions`, `test_agent`,
-`test_alias`), 3 program unit tests (clientDataJSON parser, base64url), and
-10 client tests. The signed-payload hash is pinned by vectors shared
-by the Rust tests, the TypeScript client and an independent Python script
+Test files: `test_config_wallet`, `test_owner_auth`, `test_owner_actions`,
+`test_multi_approval`, `test_agent` and `test_alias` (run one with
+`bash scripts/test.sh <name>`, all with `bash scripts/test.sh all`), program unit
+tests in `programs/niara_wallet/src` and client tests (`npm test` in the root).
+The signed-payload hash is pinned by vectors shared by the Rust tests, the
+TypeScript client and an independent Python script
 (`python3 scripts/payload_vectors.py`).
 
 ## Deploying to devnet

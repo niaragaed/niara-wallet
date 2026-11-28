@@ -188,4 +188,4 @@ scripts/                 build and test wrappers, init-config.ts, fund-faucet.ts
 docs/                    technical-reference.md (program, threat model, connector), devnet-deploy.md
 ```
 
-Test counts, by `#[test]` attributes in the source: 110 LiteSVM integration tests in 6 files under `programs/niara_wallet/tests/` and 4 program unit tests. The signed-payload hash is pinned by vectors shared by the Rust tests, the TypeScript client and an independent Python script (`python3 scripts/payload_vectors.py`).
+To run the tests, see [Run it locally](#run-it-locally): `bash scripts/test.sh all` for the program, `npm test` in the repository root, `app/` and `mcp/` for the TypeScript tests. The signed-payload hash is pinned by vectors shared by the Rust tests, the TypeScript client and an independent Python script (`python3 scripts/payload_vectors.py`).
