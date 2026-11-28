@@ -17,6 +17,8 @@ import { checkCosign, cosign } from "@/lib/owner";
 import { formatUnits } from "@/lib/units";
 import type { WalletAction } from "@/lib/niara";
 import type { Session } from "@/lib/session";
+import Link from "next/link";
+import { usePendingSetup } from "@/lib/setup";
 import { useI18n } from "./providers";
 import { CosignPanel } from "./share";
 import { Button, Card, Mono, Notice, PageTitle, Row, TxLink, short } from "./ui";
@@ -25,7 +27,7 @@ import { Button, Card, Mono, Notice, PageTitle, Row, TxLink, short } from "./ui"
 function mintsOf(a: WalletAction): PublicKey[] {
   if (a.kind === "transferToken") return [a.mint];
   if (a.kind === "addAgent" || a.kind === "updateAgentLimits") return a.limits.mints.map((m) => m.mint);
-  if (a.kind === "setPolicy") return a.highValues.map((h) => h.mint);
+  if (a.kind === "setPolicy") return a.allowances.map((h) => h.mint);
   return [];
 }
 
@@ -121,12 +123,12 @@ export function ActionDetails({ action, wallet }: { action: WalletAction; wallet
           <Row label={t.cosign.threshold}>
             <Mono data-testid="cosign-threshold">{t.settings.thresholdOf(a.threshold, wallet?.passkeys.length ?? a.threshold)}</Mono>
           </Row>
-          <Row label={t.cosign.highValues}>
-            {a.solHighValue === null && a.highValues.length === 0 ? t.cosign.noHighValues : null}
-            {a.solHighValue !== null ? <span className="block"><Mono>{formatUnits(a.solHighValue, SOL_DECIMALS)} SOL</Mono></span> : null}
-            {a.highValues.map((h) => (
+          <Row label={t.cosign.allowances}>
+            <span className="block"><Mono>{formatUnits(a.solDailyAllowance, SOL_DECIMALS)} SOL</Mono></span>
+            {a.allowances.map((h) => (
               <span key={h.mint.toBase58()} className="block"><Mono>{amount(h.mint, h.amount)}</Mono></span>
             ))}
+            <span className="block text-xs text-text-muted">{t.cosign.allowancesNote}</span>
           </Row>
         </>
       ) : null}
@@ -141,6 +143,7 @@ export function CosignScreen({ session, fragment }: { session: Session; fragment
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{ signature: string } | { request: CosignRequest; required: number } | null>(null);
+  const setupPending = usePendingSetup(session.wallet) !== null;
 
   const { req, linkError } = useMemo((): { req: CosignRequest | null; linkError: string | null } => {
     try {
@@ -229,9 +232,16 @@ export function CosignScreen({ session, fragment }: { session: Session; fragment
             </Notice>
           ) : null}
           {result && "signature" in result ? (
-            <Notice kind="success">
-              <span data-testid="cosign-sent">{t.cosign.sent}</span> · <TxLink signature={result.signature} />
-            </Notice>
+            <>
+              <Notice kind="success">
+                <span data-testid="cosign-sent">{t.cosign.sent}</span> · <TxLink signature={result.signature} />
+              </Notice>
+              {setupPending ? (
+                <Link href="/setup" data-testid="cosign-back-setup">
+                  <Button variant="secondary">{t.setup.continue}</Button>
+                </Link>
+              ) : null}
+            </>
           ) : result ? (
             <>
               <Notice kind="success">{t.cosign.approvedHere}</Notice>

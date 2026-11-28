@@ -12,6 +12,7 @@ import type { AliasAccount } from "@/lib/accounts";
 import type { PublicKey } from "@solana/web3.js";
 import type { Session } from "@/lib/session";
 import { useI18n } from "./providers";
+import { SetupBanner } from "./policy";
 import { Button, Card, CopyButton, Mono, Notice, TxLink, short } from "./ui";
 
 export function tokenLabel(mint: PublicKey | null): { symbol: string; decimals: number | null } {
@@ -137,6 +138,7 @@ export function HomeScreen({ session }: { session: Session }) {
 
   return (
     <div className="space-y-6">
+      <SetupBanner wallet={session.wallet} />
       {error ? <Notice kind="error">{error}</Notice> : null}
       <div className="grid gap-6 md:grid-cols-2">
         <Card title={t.home.balances}>

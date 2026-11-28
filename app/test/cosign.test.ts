@@ -39,8 +39,8 @@ const actions: WalletAction[] = [
   { kind: "revokeAgent", agent: mint },
   { kind: "registerAlias", handle: "maria" },
   { kind: "releaseAlias", handle: "maria" },
-  { kind: "setPolicy", threshold: 2, solHighValue: 7n, highValues: [{ mint, amount: 3n }] },
-  { kind: "setPolicy", threshold: 1, solHighValue: null, highValues: [] },
+  { kind: "setPolicy", threshold: 2, solDailyAllowance: 7n, allowances: [{ mint, amount: 3n }] },
+  { kind: "setPolicy", threshold: 1, solDailyAllowance: 0n, allowances: [] },
 ];
 
 test("every action survives the borsh round trip", () => {

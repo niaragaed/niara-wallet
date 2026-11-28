@@ -40,27 +40,34 @@ test("decodes a Wallet account and an OwnerTransfer event", () => {
   const w = decodeWallet(data);
   assert.equal(w.passkeys.length, 1);
   assert.equal(w.nonce, 7n);
-  assert.deepEqual([w.legacy, w.approvalThreshold, w.solHighValue, w.highValues.length], [true, 1, null, 0]);
+  assert.deepEqual([w.legacy, w.approvalThreshold, w.solDailyAllowance, w.allowances.length], [true, 1, 0n, 0]);
 
-  // Current layout: threshold, Option<u64> SOL high value, Vec<HighValue>.
+  // Current layout: threshold u8, day i64, SOL allowance u64 + spent u64, Vec<(mint, amount, spent)>.
   const cur = new Uint8Array(SIZE.wallet);
   cur.set(data.subarray(0, 44 + 65 + 8 + 1), 0);
+  const v = new DataView(cur.buffer);
   let o = 44 + 65 + 8 + 1;
   cur[o++] = 2;
-  cur[o++] = 1;
-  new DataView(cur.buffer).setBigUint64(o, 1_000_000_000n, true);
+  v.setBigInt64(o, 20_000n, true);
   o += 8;
-  new DataView(cur.buffer).setUint32(o, 1, true);
+  v.setBigUint64(o, 1_000_000_000n, true);
+  o += 8;
+  v.setBigUint64(o, 7n, true);
+  o += 8;
+  v.setUint32(o, 1, true);
   o += 4;
   const mint = Keypair.generate().publicKey;
   cur.set(mint.toBytes(), o);
-  new DataView(cur.buffer).setBigUint64(o + 32, 500n, true);
+  v.setBigUint64(o + 32, 500n, true);
+  v.setBigUint64(o + 40, 30n, true);
   const c = decodeWallet(cur);
   assert.equal(c.legacy, false);
   assert.equal(c.approvalThreshold, 2);
-  assert.equal(c.solHighValue, 1_000_000_000n);
-  assert.ok(c.highValues[0]!.mint.equals(mint));
-  assert.equal(c.highValues[0]!.amount, 500n);
+  assert.equal(c.dayIndex, 20_000n);
+  assert.equal(c.solDailyAllowance, 1_000_000_000n);
+  assert.equal(c.solSpentToday, 7n);
+  assert.ok(c.allowances[0]!.mint.equals(mint));
+  assert.deepEqual([c.allowances[0]!.amount, c.allowances[0]!.spentToday], [500n, 30n]);
   assert.ok(isWalletSize(313) && isWalletSize(SIZE.wallet) && !isWalletSize(314));
 
   const a = Keypair.generate().publicKey;

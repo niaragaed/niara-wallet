@@ -58,7 +58,7 @@ test("the multi-signature precompile (2 to 4 approvals) is accepted, inline only
   const short = precompile(1);
   short.data[0] = 2;
   await rejects([short, await execute(sol)], "bad-precompile");
-  const policy = await planRelay([precompile(2), await execute({ kind: "setPolicy", threshold: 2, solHighValue: null, highValues: [] })], ctx);
+  const policy = await planRelay([precompile(2), await execute({ kind: "setPolicy", threshold: 2, solDailyAllowance: 0n, allowances: [] })], ctx);
   assert.equal(policy.action, "setPolicy");
   assert.equal(policy.rentPaying, false);
 });

@@ -3,6 +3,7 @@
 // IDL in test/accounts.test.ts.
 import { PublicKey } from "@solana/web3.js";
 import { Reader, equalBytes, fromHex } from "./bytes.ts";
+import type { ApprovalPolicy } from "../../../client/src/program.ts";
 
 export const DISC = {
   wallet: fromHex("18593b8b519ae85f"),
@@ -21,7 +22,7 @@ export const DISC = {
 } as const;
 
 /** Account sizes (8 + InitSpace): fixed, so they work as getProgramAccounts filters. */
-export const SIZE = { wallet: 487, agentPolicy: 578, alias: 109 } as const;
+export const SIZE = { wallet: 534, agentPolicy: 578, alias: 109 } as const;
 /** Wallets created before the approval policy; grown to SIZE.wallet by their first owner action. */
 export const LEGACY_WALLET_SIZE = 313;
 
@@ -45,10 +46,13 @@ export interface WalletAccount {
   nonce: bigint;
   /** Distinct passkeys a protected action needs. */
   approvalThreshold: number;
-  /** SOL transfers of at least this many lamports need the threshold (null = none). */
-  solHighValue: bigint | null;
-  /** Token transfers at or above these amounts need the threshold. */
-  highValues: { mint: PublicKey; amount: bigint }[];
+  /** UTC day (unix / 86400) the spent counters refer to. */
+  dayIndex: bigint;
+  /** Lamports per UTC day that fewer than `approvalThreshold` devices may send (0 = none). */
+  solDailyAllowance: bigint;
+  solSpentToday: bigint;
+  /** Same per token; a mint not listed has allowance 0. */
+  allowances: { mint: PublicKey; amount: bigint; spentToday: bigint }[];
   /** Still in the pre-policy layout (threshold 1, no high values). */
   legacy: boolean;
 }
@@ -61,17 +65,26 @@ export function decodeWallet(data: Uint8Array): WalletAccount {
   r.u8(); // bump
   if (data.length === LEGACY_WALLET_SIZE) {
     // Bytes after `bump` may be leftovers of a removed passkey: never read them.
-    return { id, passkeys, nonce, approvalThreshold: 1, solHighValue: null, highValues: [], legacy: true };
+    return { id, passkeys, nonce, approvalThreshold: 1, dayIndex: 0n, solDailyAllowance: 0n, solSpentToday: 0n, allowances: [], legacy: true };
   }
   const approvalThreshold = Math.max(1, r.u8());
-  const solHighValue = r.u8() === 1 ? r.u64() : null;
-  const highValues = r.vec((r) => ({ mint: pk(r), amount: r.u64() }));
-  return { id, passkeys, nonce, approvalThreshold, solHighValue, highValues, legacy: false };
+  const dayIndex = r.i64();
+  const solDailyAllowance = r.u64();
+  const solSpentToday = r.u64();
+  const allowances = r.vec((r) => ({ mint: pk(r), amount: r.u64(), spentToday: r.u64() }));
+  return { id, passkeys, nonce, approvalThreshold, dayIndex, solDailyAllowance, solSpentToday, allowances, legacy: false };
 }
 
 /** The fields `requiredApprovals` (client) needs. */
-export function approvalPolicy(w: WalletAccount): { passkeys: number; approvalThreshold: number; solHighValue: bigint | null; highValues: { mint: PublicKey; amount: bigint }[] } {
-  return { passkeys: w.passkeys.length, approvalThreshold: w.approvalThreshold, solHighValue: w.solHighValue, highValues: w.highValues };
+export function approvalPolicy(w: WalletAccount): ApprovalPolicy {
+  return {
+    passkeys: w.passkeys.length,
+    approvalThreshold: w.approvalThreshold,
+    dayIndex: w.dayIndex,
+    solDailyAllowance: w.solDailyAllowance,
+    solSpentToday: w.solSpentToday,
+    allowances: w.allowances,
+  };
 }
 
 export interface AgentPolicyAccount {
@@ -142,12 +155,11 @@ export type ProgramEvent =
       name: "PolicyUpdated";
       wallet: PublicKey;
       approvalThreshold: number;
-      solHighValue: bigint | null;
-      highValues: { mint: PublicKey; amount: bigint }[];
+      solDailyAllowance: bigint;
+      allowances: { mint: PublicKey; amount: bigint }[];
     };
 
 const optPk = (r: Reader) => (r.u8() === 1 ? pk(r) : null);
-const optU64 = (r: Reader) => (r.u8() === 1 ? r.u64() : null);
 
 /** Decodes `disc || borsh(event)`; null for events the app does not show. */
 export function decodeEvent(data: Uint8Array): ProgramEvent | null {
@@ -186,8 +198,8 @@ export function decodeEvent(data: Uint8Array): ProgramEvent | null {
         name: "PolicyUpdated",
         wallet: pk(r),
         approvalThreshold: r.u8(),
-        solHighValue: optU64(r),
-        highValues: r.vec((r) => ({ mint: pk(r), amount: r.u64() })),
+        solDailyAllowance: r.u64(),
+        allowances: r.vec((r) => ({ mint: pk(r), amount: r.u64() })),
       };
     }
   } catch {

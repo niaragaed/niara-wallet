@@ -100,8 +100,8 @@ export function decodeAction(bytes: Uint8Array): WalletAction {
       break;
     case 11: {
       const threshold = r.u8();
-      const solHighValue = r.u8() === 1 ? r.u64() : null;
-      a = { kind: "setPolicy", threshold, solHighValue, highValues: r.vec((r) => ({ mint: pk(r), amount: r.u64() })) };
+      const solDailyAllowance = r.u64();
+      a = { kind: "setPolicy", threshold, solDailyAllowance, allowances: r.vec((r) => ({ mint: pk(r), amount: r.u64() })) };
       break;
     }
     default:

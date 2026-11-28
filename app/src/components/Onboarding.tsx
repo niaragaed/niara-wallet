@@ -12,6 +12,8 @@ import { runOwnerAction } from "@/lib/owner";
 import type { Session } from "@/lib/session";
 import { createAtaIdempotentIx } from "@/lib/spl";
 import { useI18n, useSession } from "./providers";
+import { useRouter } from "next/navigation";
+import { saveSetup } from "@/lib/setup";
 import { Button, Card, Field, Input, Mono, Notice, TxLink } from "./ui";
 
 type Step = "intro" | "passkey" | "wallet" | "alias" | "done";
@@ -55,6 +57,15 @@ export function Onboarding() {
   const [walletSig, setWalletSig] = useState<string | null>(null);
   const [alias, setAlias] = useState("");
   const [aliasSig, setAliasSig] = useState<string | null>(null);
+  /** Devices that will approve protected actions (1 = this one only). */
+  const [devices, setDevices] = useState(1);
+  const router = useRouter();
+
+  /** Leaves onboarding: home, or the multi-device setup if more than 1 device was chosen. */
+  function finish(s: Session) {
+    setSession(s);
+    if (devices > 1) router.push("/setup");
+  }
 
   const canUsePasskeys = host.rpId !== null && host.supported;
 
@@ -75,6 +86,7 @@ export function Onboarding() {
       // Kept pending until the payment key step is done or skipped. If the tab
       // closes now, "I already have a wallet" finds it again from the passkey.
       setPending({ wallet, passkeyPubkey: pk.pubkey, credentialId: pk.credentialId, rpId: host.rpId });
+      if (devices > 1) saveSetup(wallet, devices);
       setWalletSig(sig);
       setStep("alias");
     } catch (e) {
@@ -197,6 +209,21 @@ export function Onboarding() {
             <Field label={t.onboarding.nameLabel} hint={t.onboarding.passkeyHelp}>
               <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t.onboarding.namePlaceholder} maxLength={64} />
             </Field>
+            <Field label={t.onboarding.devicesLabel} hint={t.onboarding.devicesHelp}>
+              <select
+                value={devices}
+                onChange={(e) => setDevices(Number(e.target.value))}
+                disabled={busy}
+                className="w-full rounded-md border border-border bg-bg-base px-3 py-2.5 text-text-primary"
+                data-testid="devices-select"
+              >
+                {[1, 2, 3, 4].map((n) => (
+                  <option key={n} value={n}>
+                    {t.onboarding.devicesOption(n)}
+                  </option>
+                ))}
+              </select>
+            </Field>
             {step === "wallet" ? <Notice>{t.onboarding.creatingWallet}</Notice> : null}
             <p className="flex items-start gap-2 text-xs text-text-muted">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
@@ -245,7 +272,7 @@ export function Onboarding() {
               <Button onClick={registerAlias} busy={busy} disabled={alias.trim().length < 3} data-testid="alias-register">
                 {busy ? t.common.signing : t.onboarding.aliasRegister}
               </Button>
-              <Button variant="ghost" onClick={() => setSession(pending)} disabled={busy} data-testid="alias-skip">
+              <Button variant="ghost" onClick={() => finish(pending)} disabled={busy} data-testid="alias-skip">
                 {t.onboarding.aliasSkip}
               </Button>
             </div>
@@ -261,8 +288,9 @@ export function Onboarding() {
                 {t.home.paymentKey}: <Mono>{normalizeHandle(alias.trim())}</Mono> · <TxLink signature={aliasSig} />
               </Notice>
             ) : null}
-            <Button onClick={() => setSession(pending)} data-testid="go-home">
-              {t.onboarding.goHome}
+            {devices > 1 ? <Notice kind="warning">{t.setup.stillOneDeviceText(devices)}</Notice> : null}
+            <Button onClick={() => finish(pending)} data-testid="go-home">
+              {devices > 1 ? t.setup.continue : t.onboarding.goHome}
             </Button>
           </div>
         </Card>
