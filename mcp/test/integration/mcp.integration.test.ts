@@ -349,6 +349,29 @@ test("check_payment does not count a transaction that uses the reference without
   assert.match(r.text, /none credited the wallet/);
 });
 
+test("a charge paid twice is reported as paid more than once, with both payments and the total", async () => {
+  const d = (await call("create_charge", { amount: "4" })).data;
+  const ref = new PublicKey(d.reference);
+  await payWithReference(c, outsider, wallet.address, USDT(4), ref);
+  const once = await call("check_payment", { reference: d.reference });
+  assert.equal(once.data.found, true);
+  assert.notEqual(once.data.paidMoreThanOnce, true);
+  await payWithReference(c, outsider, wallet.address, USDT(4), ref);
+  const r = await call("check_payment", { reference: d.reference });
+  assert.equal(r.data.found, true, r.text);
+  assert.equal(r.data.paidMoreThanOnce, true);
+  assert.equal(r.data.paymentCount, 2);
+  assert.equal(r.data.total, "8 USDT");
+  assert.equal(r.data.payments.length, 2);
+  assert.equal(new Set(r.data.payments.map((x: any) => x.signature)).size, 2);
+  for (const x of r.data.payments) {
+    assert.equal(x.amount, "4");
+    assert.equal(x.from, outsider.publicKey.toBase58());
+    assert.ok(r.text.includes(x.signature));
+  }
+  assert.match(r.text, /PAID MORE THAN ONCE[\s\S]*Total received: 8 USDT/);
+});
+
 test("an underpaid charge is reported as such", async () => {
   const d = (await call("create_charge", { amount: "8" })).data;
   await payWithReference(c, outsider, wallet.address, USDT(2), new PublicKey(d.reference));
