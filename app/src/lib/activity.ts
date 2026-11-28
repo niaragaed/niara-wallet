@@ -1,0 +1,143 @@
+// Wallet activity, parsed from niara_wallet events (owner transfers are logged
+// with `emit!`, agent transfers through event CPI) plus plain incoming token
+// and SOL transfers (balance changes) that carry no program event.
+import { PublicKey, type VersionedTransactionResponse } from "@solana/web3.js";
+import { connection } from "./chain.ts";
+import { ACTION_KINDS, DISC, decodeEvent, type ProgramEvent } from "./accounts.ts";
+import { base58Decode, equalBytes, fromBase64 } from "./bytes.ts";
+import { PROGRAM_ID } from "./niara.ts";
+
+export type ActivityItem = {
+  signature: string;
+  time: number | null;
+  ok: boolean;
+} & (
+  | { type: "sent"; mint: PublicKey | null; amount: bigint; counterparty: PublicKey; reference: PublicKey | null }
+  | { type: "received"; mint: PublicKey | null; amount: bigint; counterparty: PublicKey | null; reference: PublicKey | null; agent?: PublicKey }
+  | { type: "agent"; mint: PublicKey; amount: bigint; counterparty: PublicKey; reference: PublicKey; agent: PublicKey }
+  | { type: "action"; kind: (typeof ACTION_KINDS)[number] }
+  | { type: "created" }
+);
+
+/** Events emitted by niara_wallet in this transaction (logs and event CPIs). */
+export function programEvents(tx: VersionedTransactionResponse): ProgramEvent[] {
+  const out: ProgramEvent[] = [];
+  const self = PROGRAM_ID.toBase58();
+  const stack: string[] = [];
+  for (const line of tx.meta?.logMessages ?? []) {
+    const invoke = /^Program (\w+) invoke \[\d+\]$/.exec(line);
+    if (invoke) {
+      stack.push(invoke[1]!);
+      continue;
+    }
+    if (/^Program \w+ (success|failed)/.test(line)) {
+      stack.pop();
+      continue;
+    }
+    if (line.startsWith("Program data: ") && stack[stack.length - 1] === self) {
+      try {
+        const ev = decodeEvent(fromBase64(line.slice("Program data: ".length)));
+        if (ev) out.push(ev);
+      } catch {
+        // not one of ours
+      }
+    }
+  }
+  const keys = accountKeys(tx);
+  for (const inner of tx.meta?.innerInstructions ?? []) {
+    for (const ix of inner.instructions) {
+      if (!keys[ix.programIdIndex]?.equals(PROGRAM_ID)) continue;
+      const data = base58Decode(ix.data);
+      if (data.length > 16 && equalBytes(data.subarray(0, 8), DISC.eventIxTag)) {
+        const ev = decodeEvent(data.subarray(8));
+        if (ev) out.push(ev);
+      }
+    }
+  }
+  return out;
+}
+
+function accountKeys(tx: VersionedTransactionResponse): PublicKey[] {
+  const msg = tx.transaction.message;
+  const loaded = tx.meta?.loadedAddresses;
+  return [...msg.staticAccountKeys, ...(loaded?.writable ?? []), ...(loaded?.readonly ?? [])];
+}
+
+function describe(tx: VersionedTransactionResponse, signature: string, wallet: PublicKey, tokenAccount: PublicKey): ActivityItem[] {
+  const base = { signature, time: tx.blockTime ?? null, ok: !tx.meta?.err };
+  const items: ActivityItem[] = [];
+  for (const ev of programEvents(tx)) {
+    if (ev.name === "WalletCreated" && ev.wallet.equals(wallet)) items.push({ ...base, type: "created" });
+    if (ev.name === "OwnerTransfer") {
+      if (ev.wallet.equals(wallet)) {
+        items.push({ ...base, type: "sent", mint: ev.mint, amount: ev.amount, counterparty: ev.recipient, reference: ev.reference });
+      } else if (ev.recipient.equals(wallet)) {
+        items.push({ ...base, type: "received", mint: ev.mint, amount: ev.amount, counterparty: ev.wallet, reference: ev.reference });
+      }
+    }
+    if (ev.name === "AgentTransfer") {
+      if (ev.wallet.equals(wallet)) {
+        items.push({ ...base, type: "agent", mint: ev.mint, amount: ev.amount, counterparty: ev.recipient, reference: ev.reference, agent: ev.agent });
+      } else if (ev.recipient.equals(wallet)) {
+        items.push({ ...base, type: "received", mint: ev.mint, amount: ev.amount, counterparty: ev.wallet, reference: ev.reference, agent: ev.agent });
+      }
+    }
+    if (ev.name === "OwnerActionExecuted" && ev.wallet.equals(wallet)) {
+      const kind = ACTION_KINDS[ev.kind];
+      if (kind && kind !== "transferSol" && kind !== "transferToken") items.push({ ...base, type: "action", kind });
+    }
+  }
+  if (items.some((i) => i.type === "sent" || i.type === "received" || i.type === "agent")) return items;
+
+  // No transfer event: an incoming transfer from outside the program (faucet,
+  // another wallet app). Use the balance change of the wallet's accounts.
+  const keys = accountKeys(tx);
+  const ataIndex = keys.findIndex((k) => k.equals(tokenAccount));
+  if (ataIndex >= 0) {
+    const pre = tx.meta?.preTokenBalances?.find((b) => b.accountIndex === ataIndex);
+    const post = tx.meta?.postTokenBalances?.find((b) => b.accountIndex === ataIndex);
+    const delta = BigInt(post?.uiTokenAmount.amount ?? "0") - BigInt(pre?.uiTokenAmount.amount ?? "0");
+    if (delta > 0n && post) {
+      const sender = tx.meta?.preTokenBalances?.find((b) => {
+        const after = tx.meta?.postTokenBalances?.find((p) => p.accountIndex === b.accountIndex);
+        return b.mint === post.mint && BigInt(b.uiTokenAmount.amount) > BigInt(after?.uiTokenAmount.amount ?? "0");
+      });
+      items.push({
+        ...base,
+        type: "received",
+        mint: new PublicKey(post.mint),
+        amount: delta,
+        counterparty: sender?.owner ? new PublicKey(sender.owner) : null,
+        reference: null,
+      });
+    }
+  }
+  const wIndex = keys.findIndex((k) => k.equals(wallet));
+  if (wIndex >= 0 && tx.meta) {
+    const delta = BigInt(tx.meta.postBalances[wIndex] ?? 0) - BigInt(tx.meta.preBalances[wIndex] ?? 0);
+    if (delta > 0n && !items.some((i) => i.type === "created")) {
+      items.push({ ...base, type: "received", mint: null, amount: delta, counterparty: keys[0] ?? null, reference: null });
+    }
+  }
+  return items;
+}
+
+export async function fetchActivity(wallet: PublicKey, tokenAccount: PublicKey, limit = 15): Promise<ActivityItem[]> {
+  const c = connection();
+  const [a, b] = await Promise.all([
+    c.getSignaturesForAddress(wallet, { limit }),
+    c.getSignaturesForAddress(tokenAccount, { limit }).catch(() => []),
+  ]);
+  const seen = new Set<string>();
+  const sigs = [...a, ...b]
+    .filter((s) => (seen.has(s.signature) ? false : (seen.add(s.signature), true)))
+    .sort((x, y) => (y.slot ?? 0) - (x.slot ?? 0))
+    .slice(0, limit);
+  const out: ActivityItem[] = [];
+  for (const s of sigs) {
+    const tx = await c.getTransaction(s.signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
+    if (!tx || tx.meta?.err) continue;
+    out.push(...describe(tx, s.signature, wallet, tokenAccount));
+  }
+  return out;
+}

@@ -1,0 +1,271 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { Fingerprint, KeyRound, ShieldCheck } from "lucide-react";
+import { CONFIGURED_ORIGINS, USDT_MINT, rpIdForHost } from "@/lib/config";
+import { fetchWallet, relay, relayerPubkey, resolveAlias, usdtMeta } from "@/lib/chain";
+import { equalBytes } from "@/lib/bytes";
+import { errorText } from "@/lib/error-text";
+import { createWalletIx, normalizeHandle, walletPda } from "@/lib/niara";
+import { createPasskey, getAssertion, recoverPasskeyCandidates } from "@/lib/passkey";
+import { runOwnerAction } from "@/lib/owner";
+import { saveSession, type Session } from "@/lib/session";
+import { createAtaIdempotentIx } from "@/lib/spl";
+import { useI18n, useSession } from "./providers";
+import { Button, Card, Field, Input, Mono, Notice, TxLink } from "./ui";
+
+type Step = "intro" | "passkey" | "wallet" | "alias" | "done";
+
+function useHost(): { rpId: string | null; origin: string; supported: boolean } {
+  const [h, setH] = useState({ rpId: null as string | null, origin: "", supported: true });
+  useEffect(() => {
+    const origin = window.location.origin;
+    setH({
+      rpId: rpIdForHost(window.location.hostname),
+      origin,
+      supported: (CONFIGURED_ORIGINS as readonly string[]).includes(origin),
+    });
+  }, []);
+  return h;
+}
+
+export function HostWarning() {
+  const { t } = useI18n();
+  const host = useHost();
+  if (!host.origin || host.supported) return null;
+  return (
+    <Notice kind="warning">
+      <strong>{t.host.unsupportedTitle}.</strong> {t.host.unsupportedText(host.origin)}
+    </Notice>
+  );
+}
+
+export function Onboarding() {
+  const { t } = useI18n();
+  const { setSession } = useSession();
+  const host = useHost();
+  const [step, setStep] = useState<Step>("intro");
+  const [mode, setMode] = useState<"create" | "signin" | null>(null);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState<Session | null>(null);
+  const [walletSig, setWalletSig] = useState<string | null>(null);
+  const [alias, setAlias] = useState("");
+  const [aliasSig, setAliasSig] = useState<string | null>(null);
+
+  const canUsePasskeys = host.rpId !== null && host.supported;
+
+  async function create() {
+    if (!host.rpId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setStep("passkey");
+      const pk = await createPasskey(host.rpId, name.trim() || t.onboarding.namePlaceholder);
+      setStep("wallet");
+      const wallet = await walletPda(pk.pubkey);
+      const [payer, usdt] = await Promise.all([relayerPubkey(), usdtMeta()]);
+      const sig = await relay([
+        await createWalletIx({ payer, passkey: { pubkey: pk.pubkey, credentialIdHash: pk.credentialIdHash } }),
+        createAtaIdempotentIx({ payer, owner: wallet, mint: USDT_MINT, tokenProgram: usdt.tokenProgram }),
+      ]);
+      const session: Session = { wallet, passkeyPubkey: pk.pubkey, credentialId: pk.credentialId, rpId: host.rpId };
+      // Saved right away, so a closed tab does not lose the wallet on this device.
+      saveSession(session);
+      setPending(session);
+      setWalletSig(sig);
+      setStep("alias");
+    } catch (e) {
+      setError(errorText(e, t));
+      setStep(pending ? "alias" : "intro");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function registerAlias() {
+    if (!pending) return;
+    setError(null);
+    let handle: string;
+    try {
+      handle = normalizeHandle(alias.trim());
+    } catch {
+      setError(t.onboarding.aliasInvalid);
+      return;
+    }
+    setBusy(true);
+    try {
+      if (await resolveAlias(handle)) {
+        setError(t.onboarding.aliasTaken);
+        return;
+      }
+      setAliasSig(await runOwnerAction(pending, { kind: "registerAlias", handle }));
+      setStep("done");
+    } catch (e) {
+      setError(errorText(e, t));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function signIn() {
+    if (!host.rpId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const assertion = await getAssertion(host.rpId, crypto.getRandomValues(new Uint8Array(32)));
+      for (const candidate of await recoverPasskeyCandidates(assertion)) {
+        const wallet = await walletPda(candidate);
+        const account = await fetchWallet(wallet);
+        if (account?.passkeys.some((p) => equalBytes(p.pubkey, candidate))) {
+          setSession({ wallet, passkeyPubkey: candidate, credentialId: assertion.credentialId, rpId: host.rpId });
+          return;
+        }
+      }
+      setError(t.onboarding.signInNotFound);
+    } catch (e) {
+      setError(errorText(e, t));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const steps: { key: Step; label: string }[] = [
+    { key: "passkey", label: t.onboarding.stepPasskey },
+    { key: "wallet", label: t.onboarding.stepWallet },
+    { key: "alias", label: t.onboarding.stepAlias },
+    { key: "done", label: t.onboarding.stepDone },
+  ];
+  const order: Step[] = ["intro", "passkey", "wallet", "alias", "done"];
+
+  return (
+    <div className="mx-auto max-w-xl space-y-6">
+      <div className="space-y-3 text-center">
+        <h1 className="text-3xl font-semibold sm:text-4xl">{t.onboarding.title}</h1>
+        <p className="text-text-secondary">{t.onboarding.subtitle}</p>
+      </div>
+
+      <HostWarning />
+
+      {mode === "create" ? (
+        <ol className="grid grid-cols-4 gap-2 text-xs" aria-label="progress">
+          {steps.map((s) => {
+            const reached = order.indexOf(step) >= order.indexOf(s.key);
+            return (
+              <li key={s.key} className={`border-t-2 pt-2 ${reached ? "border-accent-blue text-text-primary" : "border-border text-text-muted"}`}>
+                {s.label}
+              </li>
+            );
+          })}
+        </ol>
+      ) : null}
+
+      {error ? <Notice kind="error">{error}</Notice> : null}
+
+      {mode === null ? (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Button onClick={() => setMode("create")} disabled={!canUsePasskeys} data-testid="start-create">
+            <Fingerprint className="h-4 w-4" aria-hidden="true" />
+            {t.onboarding.create}
+          </Button>
+          <Button variant="secondary" onClick={() => setMode("signin")} disabled={!canUsePasskeys} data-testid="start-signin">
+            <KeyRound className="h-4 w-4" aria-hidden="true" />
+            {t.onboarding.existing}
+          </Button>
+        </div>
+      ) : null}
+
+      {mode === "signin" ? (
+        <Card title={t.onboarding.signInTitle}>
+          <p className="mb-4 text-sm text-text-secondary">{t.onboarding.signInText}</p>
+          <div className="flex gap-2">
+            <Button onClick={signIn} busy={busy} data-testid="signin">
+              {t.onboarding.signIn}
+            </Button>
+            <Button variant="ghost" onClick={() => setMode(null)}>
+              {t.common.back}
+            </Button>
+          </div>
+        </Card>
+      ) : null}
+
+      {mode === "create" && (step === "intro" || step === "passkey" || step === "wallet") ? (
+        <Card title={t.onboarding.stepPasskey}>
+          <div className="space-y-4">
+            <Field label={t.onboarding.nameLabel} hint={t.onboarding.passkeyHelp}>
+              <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t.onboarding.namePlaceholder} maxLength={64} />
+            </Field>
+            {step === "wallet" ? <Notice>{t.onboarding.creatingWallet}</Notice> : null}
+            <p className="flex items-start gap-2 text-xs text-text-muted">
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              {t.onboarding.relayerNote}
+            </p>
+            <div className="flex gap-2">
+              <Button onClick={create} busy={busy} data-testid="create-wallet">
+                {busy ? (step === "passkey" ? t.common.signing : t.common.sending) : t.onboarding.create}
+              </Button>
+              {!busy ? (
+                <Button variant="ghost" onClick={() => setMode(null)}>
+                  {t.common.back}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        </Card>
+      ) : null}
+
+      {mode === "create" && step === "alias" && pending ? (
+        <Card title={t.onboarding.aliasTitle}>
+          <div className="space-y-4">
+            <Notice kind="success">
+              {t.onboarding.walletCreated}: <Mono>{pending.wallet.toBase58()}</Mono>
+              {walletSig ? (
+                <>
+                  {" · "}
+                  <TxLink signature={walletSig} />
+                </>
+              ) : null}
+            </Notice>
+            <p className="text-sm text-text-secondary">{t.onboarding.aliasText}</p>
+            <Field label={t.home.paymentKey}>
+              <Input
+                value={alias}
+                onChange={(e) => setAlias(e.target.value)}
+                placeholder={t.onboarding.aliasPlaceholder}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                maxLength={32}
+                data-testid="alias-input"
+              />
+            </Field>
+            <div className="flex flex-wrap gap-2">
+              <Button onClick={registerAlias} busy={busy} disabled={alias.trim().length < 3} data-testid="alias-register">
+                {busy ? t.common.signing : t.onboarding.aliasRegister}
+              </Button>
+              <Button variant="ghost" onClick={() => setSession(pending)} disabled={busy} data-testid="alias-skip">
+                {t.onboarding.aliasSkip}
+              </Button>
+            </div>
+          </div>
+        </Card>
+      ) : null}
+
+      {mode === "create" && step === "done" && pending ? (
+        <Card title={t.onboarding.stepDone}>
+          <div className="space-y-4">
+            {aliasSig ? (
+              <Notice kind="success">
+                {t.home.paymentKey}: <Mono>{normalizeHandle(alias.trim())}</Mono> · <TxLink signature={aliasSig} />
+              </Notice>
+            ) : null}
+            <Button onClick={() => setSession(pending)} data-testid="go-home">
+              {t.onboarding.goHome}
+            </Button>
+          </div>
+        </Card>
+      ) : null}
+    </div>
+  );
+}
