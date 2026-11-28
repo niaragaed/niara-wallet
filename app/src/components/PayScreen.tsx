@@ -14,7 +14,7 @@ import { formatUnits, toBaseUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
 import { useI18n } from "./providers";
 import { QrScanner } from "./qr";
-import { Button, Card, Field, Input, Mono, Notice, PageTitle, Row, TxLink, short } from "./ui";
+import { Button, Card, Input, Mono, Notice, PageTitle, Row, TxLink, short } from "./ui";
 
 type Tab = "scan" | "paste" | "alias";
 

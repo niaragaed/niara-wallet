@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Bot, ShieldAlert } from "lucide-react";
 import { SOL_DECIMALS, USDT_MINT, USDT_SYMBOL } from "@/lib/config";
 import { aliasesOf, connection, fetchMint } from "@/lib/chain";
@@ -19,8 +19,8 @@ type AgentStatus = "registered" | "revoked" | "expired" | "unknown";
 
 export function ApproveScreen({ session, encoded }: { session: Session; encoded: string | null }) {
   const { t, lang } = useI18n();
-  const [proposal, setProposal] = useState<Proposal | null>(null);
-  const [linkError, setLinkError] = useState<string | null>(null);
+  // Read once when the page opens; the link's expiry is checked against it.
+  const [openedAt] = useState(() => Math.floor(Date.now() / 1000));
   const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null);
   const [decimals, setDecimals] = useState<number | null>(null);
   const [recipientAlias, setRecipientAlias] = useState<string | null>(null);
@@ -28,22 +28,16 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{ kind: "approved"; sig: string } | { kind: "declined" } | null>(null);
 
-  useEffect(() => {
-    if (!encoded) {
-      setLinkError(t.approve.noLink);
-      return;
-    }
+  const { proposal, linkError } = useMemo((): { proposal: Proposal | null; linkError: string | null } => {
+    if (!encoded) return { proposal: null, linkError: t.approve.noLink };
     try {
-      const p = decodeProposal(encoded, Math.floor(Date.now() / 1000));
-      if (!p.wallet.equals(session.wallet)) {
-        setLinkError(t.approve.wrongWallet);
-        return;
-      }
-      setProposal(p);
+      const p = decodeProposal(encoded, openedAt);
+      if (!p.wallet.equals(session.wallet)) return { proposal: null, linkError: t.approve.wrongWallet };
+      return { proposal: p, linkError: null };
     } catch (e) {
-      setLinkError(e instanceof ApprovalError ? e.message : t.approve.noLink);
+      return { proposal: null, linkError: e instanceof ApprovalError ? e.message : t.approve.noLink };
     }
-  }, [encoded, session.wallet, t]);
+  }, [encoded, openedAt, session.wallet, t]);
 
   useEffect(() => {
     if (!proposal) return;

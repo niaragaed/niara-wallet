@@ -84,22 +84,39 @@ export function HomeScreen({ session }: { session: Session }) {
   const [faucetBusy, setFaucetBusy] = useState(false);
   const [faucetMsg, setFaucetMsg] = useState<{ kind: "success" | "error"; text: string; sig?: string } | null>(null);
 
+  const fetchHome = useCallback(async () => {
+    const b = await fetchBalances(session.wallet);
+    const [a, act] = await Promise.all([aliasesOf(session.wallet).catch(() => []), fetchActivity(session.wallet, b.usdtAccount)]);
+    return { b, a, act };
+  }, [session.wallet]);
+
   const load = useCallback(async () => {
     setError(null);
     try {
-      const b = await fetchBalances(session.wallet);
-      setBalances(b);
-      const [a, act] = await Promise.all([aliasesOf(session.wallet).catch(() => []), fetchActivity(session.wallet, b.usdtAccount)]);
-      setAliases(a);
-      setActivity(act);
+      const d = await fetchHome();
+      setBalances(d.b);
+      setAliases(d.a);
+      setActivity(d.act);
     } catch (e) {
       setError(errorText(e, t));
     }
-  }, [session.wallet, t]);
+  }, [fetchHome, t]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    let live = true;
+    fetchHome().then(
+      (d) => {
+        if (!live) return;
+        setBalances(d.b);
+        setAliases(d.a);
+        setActivity(d.act);
+      },
+      (e) => live && setError(errorText(e, t)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [fetchHome, t]);
 
   async function faucet() {
     setFaucetBusy(true);

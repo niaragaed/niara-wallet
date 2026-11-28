@@ -20,10 +20,18 @@ interface Stored {
   rpId: string;
 }
 
-export function loadSession(): Session | null {
+/** The stored JSON ("" when there is none or storage is unavailable). */
+export function readSessionRaw(): string {
   try {
-    const raw = localStorage.getItem(KEY);
-    if (!raw) return null;
+    return localStorage.getItem(KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function parseSession(raw: string): Session | null {
+  if (!raw) return null;
+  try {
     const s = JSON.parse(raw) as Stored;
     return {
       wallet: new PublicKey(s.wallet),
@@ -34,6 +42,10 @@ export function loadSession(): Session | null {
   } catch {
     return null;
   }
+}
+
+export function loadSession(): Session | null {
+  return parseSession(readSessionRaw());
 }
 
 export function saveSession(s: Session): void {

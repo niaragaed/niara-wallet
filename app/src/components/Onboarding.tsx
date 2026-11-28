@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import { Fingerprint, KeyRound, ShieldCheck } from "lucide-react";
 import { CONFIGURED_ORIGINS, USDT_MINT, rpIdForHost } from "@/lib/config";
 import { fetchWallet, relay, relayerPubkey, resolveAlias, usdtMeta } from "@/lib/chain";
@@ -9,24 +9,26 @@ import { errorText } from "@/lib/error-text";
 import { createWalletIx, normalizeHandle, walletPda } from "@/lib/niara";
 import { createPasskey, getAssertion, recoverPasskeyCandidates } from "@/lib/passkey";
 import { runOwnerAction } from "@/lib/owner";
-import { saveSession, type Session } from "@/lib/session";
+import type { Session } from "@/lib/session";
 import { createAtaIdempotentIx } from "@/lib/spl";
 import { useI18n, useSession } from "./providers";
 import { Button, Card, Field, Input, Mono, Notice, TxLink } from "./ui";
 
 type Step = "intro" | "passkey" | "wallet" | "alias" | "done";
 
+const noSubscribe = () => () => {};
+
+/** The page's origin and the WebAuthn rpId it maps to ("" on the server). */
 function useHost(): { rpId: string | null; origin: string; supported: boolean } {
-  const [h, setH] = useState({ rpId: null as string | null, origin: "", supported: true });
-  useEffect(() => {
-    const origin = window.location.origin;
-    setH({
-      rpId: rpIdForHost(window.location.hostname),
+  const origin = useSyncExternalStore(noSubscribe, () => window.location.origin, () => "");
+  return useMemo(() => {
+    if (!origin) return { rpId: null, origin, supported: true };
+    return {
+      rpId: rpIdForHost(new URL(origin).hostname),
       origin,
       supported: (CONFIGURED_ORIGINS as readonly string[]).includes(origin),
-    });
-  }, []);
-  return h;
+    };
+  }, [origin]);
 }
 
 export function HostWarning() {
@@ -70,10 +72,9 @@ export function Onboarding() {
         await createWalletIx({ payer, passkey: { pubkey: pk.pubkey, credentialIdHash: pk.credentialIdHash } }),
         createAtaIdempotentIx({ payer, owner: wallet, mint: USDT_MINT, tokenProgram: usdt.tokenProgram }),
       ]);
-      const session: Session = { wallet, passkeyPubkey: pk.pubkey, credentialId: pk.credentialId, rpId: host.rpId };
-      // Saved right away, so a closed tab does not lose the wallet on this device.
-      saveSession(session);
-      setPending(session);
+      // Kept pending until the payment key step is done or skipped. If the tab
+      // closes now, "I already have a wallet" finds it again from the passkey.
+      setPending({ wallet, passkeyPubkey: pk.pubkey, credentialId: pk.credentialId, rpId: host.rpId });
       setWalletSig(sig);
       setStep("alias");
     } catch (e) {

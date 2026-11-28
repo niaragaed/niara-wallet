@@ -57,28 +57,47 @@ export function AgentsScreen({ session }: { session: Session }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<{ text: string; sig: string } | null>(null);
-  const now = Math.floor(Date.now() / 1000);
+  /** When the list was read (statuses and today's spending are relative to it). */
+  const [now, setNow] = useState(0);
+
+  const fetchAgents = useCallback(async () => {
+    const list = await agentsOf(session.wallet);
+    const d = new Map<string, number>();
+    for (const a of list) {
+      for (const m of a.policy.mints) {
+        const k = m.mint.toBase58();
+        if (!d.has(k)) d.set(k, (await fetchMint(m.mint).catch(() => ({ decimals: 0 }))).decimals);
+      }
+    }
+    return { list: list.sort((x, y) => Number(y.policy.expiresAt - x.policy.expiresAt)), decimals: d, now: Math.floor(Date.now() / 1000) };
+  }, [session.wallet]);
 
   const load = useCallback(async () => {
     try {
-      const list = await agentsOf(session.wallet);
-      const d = new Map<string, number>();
-      for (const a of list) {
-        for (const m of a.policy.mints) {
-          const k = m.mint.toBase58();
-          if (!d.has(k)) d.set(k, (await fetchMint(m.mint).catch(() => ({ decimals: 0 }))).decimals);
-        }
-      }
-      setDecimals(d);
-      setAgents(list.sort((x, y) => Number(y.policy.expiresAt - x.policy.expiresAt)));
+      const r = await fetchAgents();
+      setDecimals(r.decimals);
+      setAgents(r.list);
+      setNow(r.now);
     } catch (e) {
       setError(errorText(e, t));
     }
-  }, [session.wallet, t]);
+  }, [fetchAgents, t]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    let live = true;
+    fetchAgents().then(
+      (r) => {
+        if (!live) return;
+        setDecimals(r.decimals);
+        setAgents(r.list);
+        setNow(r.now);
+      },
+      (e) => live && setError(errorText(e, t)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [fetchAgents, t]);
 
   const symbol = (mint: PublicKey) => (mint.equals(USDT_MINT) ? USDT_SYMBOL : short(mint.toBase58()));
   const fmt = (mint: PublicKey, v: bigint) => `${formatUnits(v, decimals.get(mint.toBase58()) ?? 0)} ${symbol(mint)}`;
@@ -146,7 +165,7 @@ export function AgentsScreen({ session }: { session: Session }) {
       const limits: AgentLimits = {
         mints: [{ mint, maxPerPayment, dailyCap }],
         recipients,
-        expiresAt: BigInt(now + form.days * 86_400),
+        expiresAt: BigInt(Math.floor(Date.now() / 1000) + form.days * 86_400),
       };
       const sig = await runOwnerAction(
         session,
