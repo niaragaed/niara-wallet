@@ -1,0 +1,283 @@
+// End to end on a local validator: the real MCP server over stdio (as Claude Desktop would run it), a real
+// agent key it generated, and the real niara_wallet program with an owner passkey that sets the limits.
+//
+//   npm run test:integration        (starts the validator; see integration/run-local.sh)
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { Connection, Keypair, PublicKey } from "@solana/web3.js";
+import { decodeProposal } from "../../../app/src/lib/approval.ts";
+import { USDT_MINT } from "../../../app/src/lib/config.ts";
+import { parseSolanaPayUrl } from "../../../app/src/lib/solana-pay.ts";
+import {
+  RPC,
+  USDT,
+  addAgent,
+  airdrop,
+  ata,
+  createWallet,
+  loadKeypair,
+  mintUsdt,
+  ownerExecute,
+  payWithReference,
+  policyOf,
+  revokeAgent,
+  usdtBalance,
+  type TestWallet,
+} from "./helpers.ts";
+
+const CLI = path.resolve(import.meta.dirname, "../../src/cli.ts");
+const authorityPath = process.env.NIARA_TEST_MINT_AUTHORITY;
+if (!authorityPath) throw new Error("set NIARA_TEST_MINT_AUTHORITY (run through `npm run test:integration`)");
+
+const c = new Connection(RPC, "confirmed");
+const home = mkdtempSync(path.join(tmpdir(), "niara-agent-it-"));
+const env = {
+  ...(process.env as Record<string, string>),
+  NIARA_AGENT_HOME: home,
+  NIARA_RPC_URL: RPC,
+  NIARA_ALLOW_LOCAL_VALIDATOR: "1",
+  NIARA_APP_URL: "http://localhost:3000",
+};
+delete (env as Record<string, string | undefined>).NIARA_WALLET; // found on-chain from the agent key
+
+const payer = Keypair.generate();
+const outsider = Keypair.generate(); // an ordinary wallet that receives payments and pays charges
+let wallet: TestWallet;
+let agent: PublicKey;
+let client: Client;
+
+type Result = { isError?: boolean; text: string; data: Record<string, any> };
+async function call(name: string, args: Record<string, unknown> = {}): Promise<Result> {
+  const res = (await client.callTool({ name, arguments: args })) as {
+    isError?: boolean;
+    content: { type: string; text?: string }[];
+    structuredContent?: Record<string, any>;
+  };
+  const text = res.content.filter((p) => p.type === "text").map((p) => p.text).join("\n");
+  return { isError: res.isError, text, data: res.structuredContent ?? {} };
+}
+
+before(async () => {
+  const authority = loadKeypair(authorityPath);
+  await airdrop(c, payer.publicKey, 20);
+  await airdrop(c, outsider.publicKey, 2);
+
+  // The agent key is created by the server's own CLI, exactly as an owner would do it.
+  agent = new PublicKey(execFileSync("node", [CLI, "pubkey"], { env, stdio: ["ignore", "pipe", "ignore"] }).toString().trim());
+  await airdrop(c, agent, 1);
+
+  wallet = await createWallet(c, payer);
+  await airdrop(c, wallet.address, 1);
+  await mintUsdt(c, payer, authority, wallet.address, USDT(1000));
+  await mintUsdt(c, payer, authority, outsider.publicKey, USDT(100));
+  await addAgent(c, payer, wallet, agent, {
+    mints: [{ mint: USDT_MINT, maxPerPayment: USDT(10), dailyCap: USDT(25) }],
+    recipients: [],
+    expiresAt: BigInt(Math.floor(Date.now() / 1000) + 86_400),
+  });
+
+  client = new Client({ name: "niara-it", version: "0" });
+  await client.connect(new StdioClientTransport({ command: "node", args: [CLI], env, stderr: "ignore" }));
+});
+
+after(async () => {
+  await client?.close();
+  rmSync(home, { recursive: true, force: true });
+});
+
+test("the agent key is in a 0600 file and `pubkey` shows only the public key", () => {
+  const file = path.join(home, "key.json");
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  const out = execFileSync("node", [CLI, "pubkey"], { env, stdio: ["ignore", "pipe", "pipe"] });
+  assert.equal(out.toString().trim(), agent.toBase58());
+});
+
+test("the server lists the five tools", async () => {
+  const names = (await client.listTools()).tools.map((t) => t.name).sort();
+  assert.deepEqual(names, ["check_payment", "create_charge", "pay", "recent_activity", "wallet_status"]);
+});
+
+test("wallet_status shows the policy, balances and the wallet found from the agent key", async () => {
+  const r = await call("wallet_status");
+  assert.ok(!r.isError, r.text);
+  assert.equal(r.data.wallet, wallet.address.toBase58());
+  assert.equal(r.data.policy.registered, true);
+  assert.equal(r.data.policy.revoked, false);
+  const usdt = r.data.policy.mints[0];
+  assert.deepEqual([usdt.maxPerPayment, usdt.dailyCap, usdt.spentToday, usdt.leftToday], ["10", "25", "0", "25"]);
+  assert.ok(r.data.balances.some((b: any) => b.asset === "USDT" && b.amount === "1,000"));
+});
+
+test("within limits: pays, and the money moves", async () => {
+  const before = { wallet: await usdtBalance(c, wallet.address), outsider: await usdtBalance(c, outsider.publicKey) };
+  const r = await call("pay", { target: outsider.publicKey.toBase58(), amount: "4", note: "test" });
+  assert.ok(!r.isError, r.text);
+  assert.equal(r.data.status, "sent");
+  assert.match(r.data.explorer, /^https:\/\/explorer\.solana\.com\/tx\//);
+  assert.equal(await usdtBalance(c, wallet.address), before.wallet - USDT(4));
+  assert.equal(await usdtBalance(c, outsider.publicKey), before.outsider + USDT(4));
+  const policy = await policyOf(c, wallet.address, agent);
+  assert.equal(policy!.mints[0]!.spentToday, USDT(4));
+});
+
+test("within limits, with a Solana Pay link: the reference is on the transaction", async () => {
+  const reference = Keypair.generate().publicKey;
+  const url = `solana:${outsider.publicKey.toBase58()}?amount=1.5&spl-token=${USDT_MINT.toBase58()}&reference=${reference.toBase58()}`;
+  const r = await call("pay", { target: url, amount: "1.5" });
+  assert.ok(!r.isError, r.text);
+  assert.equal(r.data.status, "sent");
+  assert.equal(r.data.reference, reference.toBase58());
+  const seen = await c.getSignaturesForAddress(reference);
+  assert.deepEqual(seen.map((s) => s.signature), [r.data.signature]);
+});
+
+test("a link whose amount disagrees with the argument is refused before anything is sent", async () => {
+  const before = await usdtBalance(c, wallet.address);
+  const url = `solana:${outsider.publicKey.toBase58()}?amount=2&spl-token=${USDT_MINT.toBase58()}`;
+  const r = await call("pay", { target: url, amount: "9" });
+  assert.equal(r.isError, true);
+  assert.match(r.text, /link asks for 2/);
+  assert.equal(await usdtBalance(c, wallet.address), before);
+});
+
+test("over the per-payment limit: no transfer, an approval link instead", async () => {
+  const before = { wallet: await usdtBalance(c, wallet.address), outsider: await usdtBalance(c, outsider.publicKey) };
+  const spentBefore = (await policyOf(c, wallet.address, agent))!.mints[0]!.spentToday;
+  const r = await call("pay", { target: outsider.publicKey.toBase58(), amount: "11", note: "invoice 42" });
+  assert.ok(!r.isError, r.text);
+  assert.equal(r.data.status, "approval_required");
+  assert.deepEqual(r.data.reasons, ["over-per-payment"]);
+  assert.match(r.text, /NOT SENT/);
+  assert.match(r.text, /Do not split/);
+
+  // Nothing moved, and the policy counter did not change.
+  assert.equal(await usdtBalance(c, wallet.address), before.wallet);
+  assert.equal(await usdtBalance(c, outsider.publicKey), before.outsider);
+  assert.equal((await policyOf(c, wallet.address, agent))!.mints[0]!.spentToday, spentBefore);
+
+  // The link is the agent's signed request for exactly this payment.
+  const link = new URL(r.data.approvalLink);
+  assert.equal(link.origin + link.pathname, "http://localhost:3000/approve");
+  const proposal = decodeProposal(link.searchParams.get("a")!, Math.floor(Date.now() / 1000));
+  assert.ok(proposal.wallet.equals(wallet.address) && proposal.agent.equals(agent));
+  assert.equal(proposal.note, "invoice 42");
+  assert.ok(proposal.action.kind === "transferToken");
+  assert.ok(proposal.action.mint.equals(USDT_MINT) && proposal.action.recipient.equals(outsider.publicKey));
+  assert.equal(proposal.action.amount, USDT(11));
+
+  // The owner approves it with the passkey (what the app does on /approve): now the money moves.
+  await ownerExecute(c, payer, wallet, proposal.action, {
+    source: ata(wallet.address),
+    destination: ata(outsider.publicKey),
+    tokenProgram: new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"),
+  });
+  assert.equal(await usdtBalance(c, wallet.address), before.wallet - USDT(11));
+  assert.equal(await usdtBalance(c, outsider.publicKey), before.outsider + USDT(11));
+});
+
+test("over the daily cap: an approval link, and never a split into smaller payments", async () => {
+  // Spent today so far: 4 + 1.5 = 5.5 of 25. A 10 payment fits; the next two do not both fit.
+  assert.equal((await call("pay", { target: outsider.publicKey.toBase58(), amount: "10" })).data.status, "sent");
+  assert.equal((await call("pay", { target: outsider.publicKey.toBase58(), amount: "9" })).data.status, "sent");
+  const before = await usdtBalance(c, wallet.address);
+  const r = await call("pay", { target: outsider.publicKey.toBase58(), amount: "5" });
+  assert.equal(r.data.status, "approval_required");
+  assert.deepEqual(r.data.reasons, ["over-daily-cap"]);
+  assert.equal(await usdtBalance(c, wallet.address), before);
+});
+
+test("SOL always needs the owner: an approval link for a SOL transfer", async () => {
+  const before = BigInt(await c.getBalance(wallet.address));
+  const r = await call("pay", { target: outsider.publicKey.toBase58(), amount: "0.1", mint: "SOL" });
+  assert.equal(r.data.status, "approval_required");
+  const proposal = decodeProposal(new URL(r.data.approvalLink).searchParams.get("a")!, Math.floor(Date.now() / 1000));
+  assert.ok(proposal.action.kind === "transferSol" && proposal.action.lamports === 100_000_000n);
+  assert.equal(BigInt(await c.getBalance(wallet.address)), before);
+});
+
+test("create_charge returns a Solana Pay link to the owner's wallet and a QR image; check_payment sees the payment", async () => {
+  const res = (await client.callTool({ name: "create_charge", arguments: { amount: "12.5", note: "coffee" } })) as {
+    content: { type: string; data?: string; mimeType?: string; text?: string }[];
+    structuredContent: Record<string, any>;
+  };
+  const d = res.structuredContent;
+  const req = parseSolanaPayUrl(d.url);
+  assert.ok(req.recipient.equals(wallet.address));
+  assert.equal(req.amount, "12.5");
+  assert.ok(req.splToken!.equals(USDT_MINT));
+  assert.equal(req.references.length, 1);
+  assert.equal(req.references[0]!.toBase58(), d.reference);
+  assert.equal(req.message, "coffee");
+  assert.match(d.qrPngDataUrl, /^data:image\/png;base64,/);
+  const image = res.content.find((p) => p.type === "image")!;
+  assert.equal(image.mimeType, "image/png");
+  assert.equal(Buffer.from(image.data!, "base64").subarray(1, 4).toString(), "PNG");
+
+  const unpaid = await call("check_payment", { reference: d.reference });
+  assert.equal(unpaid.data.found, false);
+
+  await payWithReference(c, outsider, wallet.address, USDT(12.5), req.references[0]!);
+  const paid = await call("check_payment", { reference: d.reference });
+  assert.equal(paid.data.found, true, paid.text);
+  assert.equal(paid.data.amount, "12.5");
+  assert.equal(paid.data.asset, "USDT");
+  assert.equal(paid.data.from, outsider.publicKey.toBase58());
+  assert.equal(paid.data.matchesCharge, true);
+  assert.match(paid.data.signature, /^[1-9A-HJ-NP-Za-km-z]{80,90}$/);
+});
+
+test("check_payment does not count a transaction that uses the reference without paying the wallet", async () => {
+  const d = (await call("create_charge", { amount: "3" })).data;
+  const bystander = Keypair.generate();
+  await mintUsdt(c, payer, loadKeypair(authorityPath!), bystander.publicKey, 1n); // gives the bystander a USDT account
+  await payWithReference(c, outsider, bystander.publicKey, USDT(3), new PublicKey(d.reference));
+  assert.equal((await c.getSignaturesForAddress(new PublicKey(d.reference))).length, 1);
+  const r = await call("check_payment", { reference: d.reference });
+  assert.equal(r.data.found, false);
+  assert.match(r.text, /none credited the wallet/);
+});
+
+test("an underpaid charge is reported as such", async () => {
+  const d = (await call("create_charge", { amount: "8" })).data;
+  await payWithReference(c, outsider, wallet.address, USDT(2), new PublicKey(d.reference));
+  const r = await call("check_payment", { reference: d.reference });
+  assert.equal(r.data.found, true);
+  assert.equal(r.data.matchesCharge, false);
+  assert.match(r.text, /UNDERPAID/);
+});
+
+test("recent_activity lists the agent's payments", async () => {
+  const r = await call("recent_activity", { limit: 20 });
+  assert.ok(!r.isError, r.text);
+  const types = r.data.activity.map((a: any) => a.type);
+  assert.ok(types.includes("agent"), r.text);
+  assert.ok(types.includes("received"), r.text);
+});
+
+test("revoked agent: refused, nothing moves, and no approval link", async () => {
+  await revokeAgent(c, payer, wallet, agent);
+  const before = { wallet: await usdtBalance(c, wallet.address), outsider: await usdtBalance(c, outsider.publicKey) };
+
+  const within = await call("pay", { target: outsider.publicKey.toBase58(), amount: "1" });
+  assert.equal(within.isError, true);
+  assert.equal(within.data.status, "refused");
+  assert.equal(within.data.reason, "revoked");
+  assert.match(within.text, /revoked/i);
+
+  const over = await call("pay", { target: outsider.publicKey.toBase58(), amount: "500" });
+  assert.equal(over.isError, true);
+  assert.equal(over.data.reason, "revoked");
+  assert.equal(over.data.approvalLink, undefined);
+
+  assert.equal(await usdtBalance(c, wallet.address), before.wallet);
+  assert.equal(await usdtBalance(c, outsider.publicKey), before.outsider);
+
+  const status = await call("wallet_status");
+  assert.equal(status.data.policy.revoked, true);
+});
