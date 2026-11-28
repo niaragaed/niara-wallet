@@ -96,7 +96,7 @@ test("required approvals follow the program's rules", () => {
   ] as WalletAction[]) {
     assert.equal(requiredApprovals(p, a, now), 2, a.kind);
   }
-  for (const a of [{ kind: "revoke", tokenAccount: key(3) }, { kind: "registerAlias", handle: "maria" }] as WalletAction[]) {
+  for (const a of [{ kind: "revoke", tokenAccount: key(3) }, { kind: "revokeAgent", agent: key(3) }, { kind: "registerAlias", handle: "maria" }] as WalletAction[]) {
     assert.equal(requiredApprovals(p, a, now), 1, a.kind);
   }
   // Threshold 1: everything needs one.

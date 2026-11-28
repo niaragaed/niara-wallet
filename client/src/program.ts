@@ -212,7 +212,7 @@ export interface ApprovalPolicy {
 }
 
 /** Actions that always need the approval threshold (mirrors WalletAction::required_approvals). */
-const PROTECTED_KINDS: readonly WalletAction["kind"][] = ["approve", "addPasskey", "removePasskey", "addAgent", "updateAgentLimits", "revokeAgent", "setPolicy"];
+const PROTECTED_KINDS: readonly WalletAction["kind"][] = ["approve", "addPasskey", "removePasskey", "addAgent", "updateAgentLimits", "setPolicy"];
 
 /** Today's single-approval allowance and what is left of it, for SOL (`mint` null) or a token. */
 export function allowanceLeft(p: ApprovalPolicy, mint: PublicKey | null, nowSec: number): { allowance: bigint; spent: bigint; left: bigint } {

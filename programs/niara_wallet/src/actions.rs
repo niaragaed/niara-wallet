@@ -103,7 +103,8 @@ impl WalletAction {
     /// threshold: passkey changes, adding or changing an agent, token
     /// delegation and policy changes. A transfer needs the threshold when it
     /// does not fit in today's single-approval allowance of its asset.
-    /// Revoking a delegate and payment keys need one. With threshold 1 everything needs one.
+    /// Actions that only reduce risk (revoking an agent or a delegate) and
+    /// payment keys need one. With threshold 1 everything needs one.
     pub fn required_approvals(&self, wallet: &Wallet) -> u8 {
         let threshold = wallet.threshold();
         let protected = match self {
@@ -116,9 +117,9 @@ impl WalletAction {
             | WalletAction::RemovePasskey { .. }
             | WalletAction::AddAgent { .. }
             | WalletAction::UpdateAgentLimits { .. }
-            | WalletAction::RevokeAgent { .. }
             | WalletAction::SetPolicy { .. } => true,
             WalletAction::Revoke { .. }
+            | WalletAction::RevokeAgent { .. }
             | WalletAction::RegisterAlias { .. }
             | WalletAction::ReleaseAlias { .. } => false,
         };

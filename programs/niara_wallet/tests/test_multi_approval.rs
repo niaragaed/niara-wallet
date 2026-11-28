@@ -291,7 +291,6 @@ fn protected_actions_need_two() {
         (WalletAction::RemovePasskey { pubkey: c.pubkey }, vec![]),
         (WalletAction::AddAgent { agent, limits: limits.clone() }, vec![w(policy)]),
         (WalletAction::UpdateAgentLimits { agent, limits }, vec![w(policy)]),
-        (WalletAction::RevokeAgent { agent }, vec![w(policy)]),
         (
             WalletAction::Approve { token_account: f.source, delegate: agent, amount: 5, decimals: 6 },
             vec![w(f.source), r(f.mint), r(agent), r(spl_token_id())],
@@ -309,8 +308,10 @@ fn protected_actions_need_two() {
         anchor_lang::solana_program::program_option::COption::Some(agent)
     );
 
+    // Only reducing risk needs one device: revoking the agent and the delegate.
+    assert_ok(f.by(&["b"], WalletAction::RevokeAgent { agent }, vec![w(policy)]));
     assert!(f.env.policy(&policy).revoked);
-    // Unprotected: revoking a delegation and alias changes need one.
+    // Alias changes need one too.
     let src = f.source;
     assert_ok(f.by(&["b"], WalletAction::Revoke { token_account: src }, vec![w(src), r(spl_token_id())]));
     let alias = alias_pda("two.devices");
