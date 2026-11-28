@@ -41,17 +41,9 @@ import { qrBlock } from "./qr.ts";
 import type { Settings } from "./settings.ts";
 import { buildIntent, normalizeAmount, parseAsset, TargetError, type Asset } from "./target.ts";
 
-/** Something the model or the user can act on (not a bug). */
-export class ConnectorError extends Error {}
+import { ConnectorError, type ToolOutput } from "./errors.ts";
 
-export interface ToolOutput {
-  text: string;
-  data: Record<string, unknown>;
-  isError?: boolean;
-  image?: { dataBase64: string; mimeType: string };
-  /** A text QR of the result's link, sent as its own text block (not in `data`). */
-  qrText?: string;
-}
+export { ConnectorError, type ToolOutput };
 
 export const APPROVAL_TTL_SECONDS = 3600;
 /** Below this the agent probably cannot pay a fee (and an ATA for a new recipient costs about 0.002 SOL). */
@@ -78,15 +70,18 @@ export class NiaraAgent {
   readonly connection: Connection;
   /** Used for the app's /api/short (injectable for tests). */
   private readonly fetchImpl: typeof fetch;
-  private walletCache: PublicKey | null = null;
-  private checked = false;
+  /** Progress messages (stderr in the CLI: stdout belongs to the MCP protocol). */
+  private readonly log: (message: string) => void;
+  /** The wallet lookup, started by the first tool call and shared by every later one. */
+  private walletLookup: Promise<PublicKey> | null = null;
   private readonly charges = new Map<string, Charge>();
 
-  constructor(p: { settings: Settings; keypair: Keypair; connection: Connection; fetch?: typeof fetch }) {
+  constructor(p: { settings: Settings; keypair: Keypair; connection: Connection; fetch?: typeof fetch; log?: (message: string) => void }) {
     this.settings = p.settings;
     this.keypair = p.keypair;
     this.connection = p.connection;
     this.fetchImpl = p.fetch ?? fetch;
+    this.log = p.log ?? (() => {});
   }
 
   get agentKey(): PublicKey {
@@ -95,16 +90,24 @@ export class NiaraAgent {
 
   // ------------------------------------------------------------------ setup
 
-  private async ready(): Promise<void> {
-    if (this.checked) return;
-    await assertDevnet(this.connection, this.settings);
-    this.checked = true;
+  /**
+   * The wallet this agent acts for: NIARA_WALLET (address or payment key) or the one wallet that lists
+   * this key. Looked up on the first tool call (never at startup), then cached; a failed lookup is
+   * retried by the next call.
+   */
+  private wallet(): Promise<PublicKey> {
+    this.walletLookup ??= this.findWallet().catch((e: unknown) => {
+      this.walletLookup = null;
+      this.log(`wallet lookup failed: ${e instanceof ConnectorError ? e.message : "see the tool result"}`);
+      throw e;
+    });
+    return this.walletLookup;
   }
 
-  /** The wallet this agent acts for: NIARA_WALLET (address or payment key) or the one wallet that lists this key. */
-  private async wallet(): Promise<PublicKey> {
-    await this.ready();
-    if (this.walletCache) return this.walletCache;
+  private async findWallet(): Promise<PublicKey> {
+    const started = Date.now();
+    this.log(`checking the cluster (rpc ${new URL(this.settings.rpcUrl).host})`);
+    await assertDevnet(this.connection, this.settings);
     const c = this.connection;
     const configured = this.settings.wallet;
     let wallet: PublicKey;
@@ -116,6 +119,7 @@ export class NiaraAgent {
       } catch {
         // not an address: try it as a payment key
       }
+      this.log(`looking up NIARA_WALLET ${configured}`);
       if (asKey) {
         if (!(await isNiaraWallet(c, asKey))) throw new ConnectorError(`NIARA_WALLET ${configured} is not a Niara Wallet on this cluster`);
         wallet = asKey;
@@ -131,6 +135,7 @@ export class NiaraAgent {
         wallet = alias.wallet;
       }
     } else {
+      this.log(`NIARA_WALLET is not set: searching the wallets for agent key ${this.agentKey.toBase58()} (set NIARA_WALLET to skip this)`);
       const found = await walletsOfAgent(c, this.agentKey);
       if (found.length === 0) {
         throw new ConnectorError(
@@ -142,7 +147,7 @@ export class NiaraAgent {
       }
       wallet = found[0]!;
     }
-    this.walletCache = wallet;
+    this.log(`wallet ${wallet.toBase58()} (found in ${Date.now() - started} ms)`);
     return wallet;
   }
 

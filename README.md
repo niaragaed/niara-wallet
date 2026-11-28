@@ -222,7 +222,9 @@ The tool descriptions tell the model to confirm the amount and recipient with th
 
 3. In the Niara Wallet app, open **Agents**, add that public key and set its limits (per payment, per day, token, recipients, expiry).
 4. **Fund the agent key with about 0.02 devnet SOL.** The agent pays its own network fees (about 0.000005 SOL each) and, when a recipient has no account for the token yet, the rent to create it (about 0.002 SOL). The owner's wallet is not charged for either.
-5. Add the server to your client (below). Nothing else needs configuring when the agent key is registered on one wallet: the wallet is found on-chain. If it is on several, set `NIARA_WALLET` (an address or a payment key).
+5. Add the server to your client (below), with **`NIARA_WALLET` set to the owner's payment key or wallet address (recommended)**. Without it the wallet is found on-chain from the agent key, which works when the key is registered on exactly one wallet but costs a scan of the program's accounts on the first tool call (slow on the public devnet RPC). With it, that call reads one account.
+
+The server answers the client's `initialize` at once: nothing touches the network at startup. It loads the agent after the handshake and looks up the wallet on the first tool call, then keeps it for the session (a failed lookup is retried on the next call). Progress goes to stderr (`niara-agent: …`), which Claude Desktop writes to its MCP server log.
 
 Replace `/path/to/niara-wallet` with the real path.
 
@@ -248,7 +250,7 @@ Edit `claude_desktop_config.json` (macOS: `~/Library/Application Support/Claude/
 claude mcp add niara-agent --scope user --env NIARA_WALLET=maria -- node /path/to/niara-wallet/mcp/src/cli.ts
 ```
 
-`--env NIARA_WALLET=...` is optional (see step 5). Check it with `claude mcp list`.
+`--env NIARA_WALLET=...` is recommended (see step 5). Check it with `claude mcp list`.
 
 ### Gemini CLI
 
@@ -272,7 +274,7 @@ Do not set `"trust": true`: it would skip the client's confirmation before each 
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `NIARA_WALLET` | found from the agent key | Wallet address or payment key the agent acts for. |
+| `NIARA_WALLET` | found from the agent key | Wallet address or payment key the agent acts for. Recommended: it saves a scan of the program's accounts on the first tool call. |
 | `NIARA_RPC_URL` | `https://api.devnet.solana.com` | Devnet RPC. The connector refuses any other cluster. |
 | `NIARA_APP_URL` | `https://wallet.niaraglobal.com` | Where approval links point (https, or localhost for development). |
 | `NIARA_AGENT_HOME` | `~/.niara-agent` | Folder of `key.json`. |
@@ -285,7 +287,7 @@ ChatGPT and Grok connect to MCP servers over the internet, not to a program on y
 
 ```bash
 cd mcp
-npm test                  # unit tests: target parsing, policy pre-check, key file
+npm test                  # unit tests: target parsing, policy pre-check, key file, text QR, startup without network
 npm run test:integration  # starts a local validator: pays within limits, over limit returns a link and moves nothing, revoked is refused
 ```
 

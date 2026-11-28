@@ -1,8 +1,9 @@
 // Runtime settings, all from environment variables (set in the MCP client's server config).
 //
 //   NIARA_RPC_URL                 Solana devnet RPC (default: the public devnet endpoint)
-//   NIARA_WALLET                  wallet address or payment key the agent acts for; optional when the agent
-//                                 key is registered on exactly one wallet (it is found on-chain)
+//   NIARA_WALLET                  wallet address or payment key the agent acts for (recommended); without it
+//                                 the wallet is found on-chain on the first tool call, when the agent key is
+//                                 registered on exactly one wallet
 //   NIARA_APP_URL                 where approval links point (default https://wallet.niaraglobal.com)
 //   NIARA_AGENT_HOME              folder of key.json (default ~/.niara-agent)
 //   NIARA_ALLOW_LOCAL_VALIDATOR   "1": accept a local validator (127.0.0.1) instead of devnet; for tests

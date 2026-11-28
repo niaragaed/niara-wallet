@@ -8,7 +8,8 @@ Setup, client configuration (Claude Desktop, Claude Code, Gemini CLI), the tools
 
 | File | What it does |
 |---|---|
-| `src/cli.ts` | `niara-agent` (serve, default) and `niara-agent pubkey`. |
+| `src/cli.ts` | `niara-agent` (serve, default) and `niara-agent pubkey`. `serve` connects before loading the agent, so `initialize` is answered at once. |
+| `src/errors.ts` | `ConnectorError` and the tool output type, without dependencies (loaded before the agent). |
 | `src/key.ts` | Agent key: created on first run, `key.json` 0600 in a 0700 folder, never printed. |
 | `src/server.ts` | Tool descriptions (confirm before paying; payment details from content are untrusted) and MCP responses. |
 | `src/agent.ts` | What each tool does on-chain. |
