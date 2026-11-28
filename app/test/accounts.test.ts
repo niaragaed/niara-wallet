@@ -1,0 +1,70 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { Keypair } from "@solana/web3.js";
+import { DISC, decodeEvent, decodeWallet } from "../src/lib/accounts.ts";
+import { hex } from "../src/lib/bytes.ts";
+import { markerAddress } from "../src/lib/server/markers.ts";
+
+const idl = JSON.parse(readFileSync(new URL("../../client/idl/niara_wallet.json", import.meta.url), "utf8"));
+const anchor = (s: string) => createHash("sha256").update(s).digest().subarray(0, 8).toString("hex");
+
+test("discriminators match the IDL and Anchor's rule", () => {
+  const byName = (list: { name: string; discriminator: number[] }[], n: string) =>
+    hex(Uint8Array.from(list.find((x) => x.name === n)!.discriminator));
+  assert.equal(hex(DISC.wallet), byName(idl.accounts, "Wallet"));
+  assert.equal(hex(DISC.agentPolicy), byName(idl.accounts, "AgentPolicy"));
+  assert.equal(hex(DISC.config), byName(idl.accounts, "Config"));
+  assert.equal(hex(DISC.alias), anchor("account:Alias"));
+  assert.equal(hex(DISC.ownerTransfer), byName(idl.events, "OwnerTransfer"));
+  assert.equal(hex(DISC.agentTransfer), byName(idl.events, "AgentTransfer"));
+  assert.equal(hex(DISC.walletCreated), byName(idl.events, "WalletCreated"));
+  assert.equal(hex(DISC.ownerActionExecuted), byName(idl.events, "OwnerActionExecuted"));
+  assert.equal(hex(DISC.ixCreateWallet), byName(idl.instructions, "create_wallet"));
+  assert.equal(hex(DISC.ixExecute), byName(idl.instructions, "execute"));
+  // EVENT_IX_TAG = 0x1d9acb512ea545e4, little-endian.
+  assert.equal(hex(DISC.eventIxTag), "e445a52e51cb9a1d");
+});
+
+test("decodes a Wallet account and an OwnerTransfer event", () => {
+  const data = new Uint8Array(313);
+  data.set(DISC.wallet, 0);
+  data.set(new Uint8Array(32).fill(9), 8);
+  new DataView(data.buffer).setUint32(40, 1, true);
+  data.set(new Uint8Array(33).fill(2), 44);
+  new DataView(data.buffer).setBigUint64(44 + 65, 7n, true);
+  const w = decodeWallet(data);
+  assert.equal(w.passkeys.length, 1);
+  assert.equal(w.nonce, 7n);
+
+  const a = Keypair.generate().publicKey;
+  const b = Keypair.generate().publicKey;
+  const ev = new Uint8Array(8 + 32 + 1 + 8 + 32 + 1);
+  ev.set(DISC.ownerTransfer, 0);
+  ev.set(a.toBytes(), 8);
+  ev[40] = 0; // mint: None (SOL)
+  new DataView(ev.buffer).setBigUint64(41, 5000n, true);
+  ev.set(b.toBytes(), 49);
+  ev[81] = 0;
+  const d = decodeEvent(ev);
+  assert.ok(d && d.name === "OwnerTransfer");
+  if (d?.name === "OwnerTransfer") {
+    assert.ok(d.wallet.equals(a) && d.recipient.equals(b));
+    assert.equal(d.mint, null);
+    assert.equal(d.amount, 5000n);
+  }
+});
+
+test("daily markers are distinct per purpose, wallet, day and slot", async () => {
+  const w = Keypair.generate().publicKey;
+  const keys = await Promise.all([
+    markerAddress("rent", w, 1, 0),
+    markerAddress("rent", w, 1, 1),
+    markerAddress("rent", w, 2, 0),
+    markerAddress("faucet", w, 1, 0),
+    markerAddress("rent", Keypair.generate().publicKey, 1, 0),
+  ]);
+  assert.equal(new Set(keys.map((k) => k.toBase58())).size, keys.length);
+  assert.ok((await markerAddress("rent", w, 1, 0)).equals(keys[0]!));
+});

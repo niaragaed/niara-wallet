@@ -1,0 +1,135 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { Keypair, PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
+import { planRelay, RelayRejected, type PolicyContext } from "../src/lib/server/relay-policy.ts";
+import { createAtaIdempotentIx } from "../src/lib/spl.ts";
+import { COMPUTE_BUDGET_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, USDT_MINT } from "../src/lib/config.ts";
+import { createWalletIx, executeIx, secp256r1Instruction, walletPda, type WalletAction } from "../src/lib/niara.ts";
+
+const relayer = Keypair.generate().publicKey;
+const passkey = Uint8Array.from([2, ...new Uint8Array(32).fill(7)]);
+const existingWallet = Keypair.generate().publicKey;
+
+const ctx: PolicyContext = {
+  relayer,
+  isNiaraWallet: async (k) => k.equals(existingWallet),
+};
+
+function precompile() {
+  const sig = new Uint8Array(64);
+  sig[31] = 1; // r = 1
+  sig[63] = 1; // s = 1 (low-S)
+  return secp256r1Instruction(passkey, sig, new Uint8Array(37 + 32));
+}
+
+async function execute(action: WalletAction, wallet = existingWallet, payer = relayer) {
+  return executeIx({
+    payer,
+    wallet,
+    action,
+    nonce: 0n,
+    expiresAt: 0n,
+    assertion: { authenticatorData: new Uint8Array(37), clientDataJSON: new Uint8Array(10) },
+    accounts: { source: Keypair.generate().publicKey, destination: Keypair.generate().publicKey, tokenProgram: TOKEN_2022_PROGRAM_ID },
+  });
+}
+
+const sol: WalletAction = { kind: "transferSol", recipient: Keypair.generate().publicKey, lamports: 1n };
+
+async function rejects(ixs: TransactionInstruction[], code: string) {
+  await assert.rejects(planRelay(ixs, ctx), (e: unknown) => e instanceof RelayRejected && e.code === code);
+}
+
+test("create_wallet + its token account is accepted", async () => {
+  const cw = await createWalletIx({ payer: relayer, passkey: { pubkey: passkey, credentialIdHash: new Uint8Array(32) } });
+  const wallet = await walletPda(passkey);
+  const ata = createAtaIdempotentIx({ payer: relayer, owner: wallet, mint: USDT_MINT, tokenProgram: TOKEN_2022_PROGRAM_ID });
+  const plan = await planRelay([cw, ata], ctx);
+  assert.equal(plan.kind, "create_wallet");
+  assert.ok(plan.wallet.equals(wallet));
+  assert.equal(plan.rentPaying, false);
+  // The token account must come after the wallet it belongs to.
+  await rejects([ata, cw], "bad-ata");
+});
+
+test("execute with exactly one precompile is accepted; rent-paying actions are flagged", async () => {
+  const plan = await planRelay([precompile(), await execute(sol)], ctx);
+  assert.equal(plan.kind, "execute");
+  assert.equal(plan.action, "transferSol");
+  assert.equal(plan.rentPaying, false);
+  const alias = await planRelay([precompile(), await execute({ kind: "registerAlias", handle: "maria" })], ctx);
+  assert.equal(alias.rentPaying, true);
+  const agent = await planRelay(
+    [
+      precompile(),
+      await execute({ kind: "addAgent", agent: Keypair.generate().publicKey, limits: { mints: [], recipients: [], expiresAt: 0n } }),
+    ],
+    ctx,
+  );
+  assert.equal(agent.rentPaying, true);
+});
+
+test("compute budget is accepted within bounds only", async () => {
+  const limit = (units: number) => {
+    const d = Buffer.alloc(5);
+    d[0] = 2;
+    d.writeUInt32LE(units, 1);
+    return new TransactionInstruction({ programId: COMPUTE_BUDGET_PROGRAM_ID, keys: [], data: d });
+  };
+  await planRelay([limit(300_000), precompile(), await execute(sol)], ctx);
+  await rejects([limit(2_000_000), precompile(), await execute(sol)], "bad-compute-budget");
+  await rejects([limit(1), limit(2), precompile(), await execute(sol)], "bad-compute-budget");
+});
+
+test("anything else is refused", async () => {
+  const exec = await execute(sol);
+  // A plain System transfer from the relayer (the classic drain).
+  await rejects([SystemProgram.transfer({ fromPubkey: relayer, toPubkey: Keypair.generate().publicKey, lamports: 1 })], "program-not-allowed");
+  // Unknown program.
+  await rejects([new TransactionInstruction({ programId: Keypair.generate().publicKey, keys: [], data: Buffer.alloc(0) }), precompile(), exec], "program-not-allowed");
+  // Missing or doubled precompile.
+  await rejects([exec], "bad-precompile");
+  await rejects([precompile(), precompile(), exec], "bad-precompile");
+  // Two niara instructions.
+  await rejects([precompile(), exec, await execute(sol)], "too-many-wallet-instructions");
+  // Someone else as payer.
+  await rejects([precompile(), await execute(sol, existingWallet, Keypair.generate().publicKey)], "bad-payer");
+  // Not a niara wallet.
+  await rejects([precompile(), await execute(sol, Keypair.generate().publicKey)], "not-a-wallet");
+  // Only create_wallet / execute.
+  const other = new TransactionInstruction({ programId: exec.programId, keys: exec.keys, data: Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]) });
+  await rejects([precompile(), other], "instruction-not-allowed");
+  // No wallet instruction at all.
+  await rejects([precompile()], "no-wallet-instruction");
+});
+
+test("an extra signer anywhere is refused", async () => {
+  const exec = await execute(sol);
+  const victim = Keypair.generate().publicKey;
+  const withSigner = new TransactionInstruction({
+    programId: exec.programId,
+    keys: [...exec.keys, { pubkey: victim, isSigner: true, isWritable: true }],
+    data: exec.data,
+  });
+  await rejects([precompile(), withSigner], "unexpected-signer");
+});
+
+test("token accounts only for niara wallets, at the associated address", async () => {
+  const exec = await execute(sol);
+  const forWallet = createAtaIdempotentIx({ payer: relayer, owner: existingWallet, mint: USDT_MINT, tokenProgram: TOKEN_2022_PROGRAM_ID });
+  await planRelay([forWallet, precompile(), exec], ctx);
+  const forStranger = createAtaIdempotentIx({ payer: relayer, owner: Keypair.generate().publicKey, mint: USDT_MINT, tokenProgram: TOKEN_2022_PROGRAM_ID });
+  await rejects([forStranger, precompile(), exec], "bad-ata");
+  const wrongAddress = new TransactionInstruction({
+    programId: forWallet.programId,
+    keys: forWallet.keys.map((k, i) => (i === 1 ? { ...k, pubkey: Keypair.generate().publicKey } : k)),
+    data: forWallet.data,
+  });
+  await rejects([wrongAddress, precompile(), exec], "bad-ata");
+  const createNonIdempotent = new TransactionInstruction({ programId: forWallet.programId, keys: forWallet.keys, data: Buffer.from([0]) });
+  await rejects([createNonIdempotent, precompile(), exec], "bad-ata");
+});
+
+test("PublicKey sanity for the shared client copy", () => {
+  assert.ok(new PublicKey(existingWallet.toBase58()).equals(existingWallet));
+});

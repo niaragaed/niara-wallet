@@ -1,0 +1,108 @@
+// POST /api/relay: the fee relayer (devnet only). It rebuilds the transaction
+// with itself as fee payer, accepts only the instructions in relay-policy.ts,
+// and can never move a wallet's funds: every owner action is authorized by the
+// passkey signature checked on-chain, which the relayer cannot produce or change.
+import { NextResponse } from "next/server";
+import { fromWire, type RelayResponse } from "@/lib/wire";
+import { planRelay, RelayRejected } from "@/lib/server/relay-policy";
+import { clientIp, ensureDevnet, isNiaraWallet, secretKeypair, serverConnection } from "@/lib/server/env";
+import { hit, sharedStore } from "@/lib/server/rate-limit";
+import { freeMarker, markerInstruction } from "@/lib/server/markers";
+import { simulateAndSend } from "@/lib/server/send";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+/** Rent-paying owner actions (alias, agent policy) per wallet per UTC day. */
+const RENT_CAP_PER_DAY = 3;
+/** Fee + the largest rent the relayer pays in one transaction (wallet + token account ~0.0036 SOL). */
+const MAX_SPEND_LAMPORTS = 10_000_000;
+const MAX_BODY_BYTES = 16_384;
+
+const inflight = new Set<string>();
+
+function json(body: RelayResponse, status: number) {
+  return NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
+}
+
+function fail(code: string, error: string, status: number, logs?: string[]) {
+  return json({ ok: false, code, error, ...(logs ? { logs } : {}) }, status);
+}
+
+export async function GET() {
+  const relayer = secretKeypair("RELAYER_SECRET_KEY");
+  return NextResponse.json(
+    {
+      relayer: relayer?.publicKey.toBase58() ?? null,
+      rentActionsPerDay: RENT_CAP_PER_DAY,
+      sharedRateLimits: sharedStore(),
+    },
+    { headers: { "Cache-Control": "no-store" } },
+  );
+}
+
+export async function POST(request: Request) {
+  const relayer = secretKeypair("RELAYER_SECRET_KEY");
+  if (!relayer) return fail("not-configured", "The relayer is not configured on this server", 503);
+
+  const ip = clientIp(request.headers);
+  const ipLimit = await hit([{ name: "relay:ip", key: ip, max: 30, windowSec: 600 }]);
+  if (ipLimit) return fail("rate-limited", "Too many requests from this address; wait a few minutes", 429);
+
+  let body: unknown;
+  try {
+    const text = await request.text();
+    if (text.length > MAX_BODY_BYTES) return fail("too-large", "Request body too large", 413);
+    body = JSON.parse(text);
+  } catch {
+    return fail("bad-request", "Body must be JSON: { instructions: [...] }", 400);
+  }
+
+  let lock: string | null = null;
+  try {
+    await ensureDevnet();
+    const list = (body as { instructions?: unknown })?.instructions;
+    if (!Array.isArray(list)) throw new RelayRejected("bad-request", "instructions must be an array");
+    let ixs;
+    try {
+      ixs = list.map(fromWire);
+    } catch (e) {
+      throw new RelayRejected("bad-request", e instanceof Error ? e.message : "malformed instruction");
+    }
+
+    const plan = await planRelay(ixs, { relayer: relayer.publicKey, isNiaraWallet });
+    const wallet = plan.wallet.toBase58();
+
+    const limits = [{ name: "relay:wallet", key: wallet, max: 20, windowSec: 600 }];
+    if (plan.kind === "create_wallet") limits.push({ name: "create:ip", key: ip, max: 5, windowSec: 86_400 });
+    const exceeded = await hit(limits);
+    if (exceeded) {
+      return fail(
+        "rate-limited",
+        exceeded.name === "create:ip" ? "Wallet creation limit reached for today" : "Too many requests for this wallet; wait a few minutes",
+        429,
+      );
+    }
+
+    const instructions = [...plan.instructions];
+    if (plan.rentPaying) {
+      if (inflight.has(wallet)) return fail("busy", "Another request for this wallet is in progress", 409);
+      inflight.add(wallet);
+      lock = wallet;
+      const marker = await freeMarker(serverConnection(), "rent", plan.wallet, RENT_CAP_PER_DAY);
+      if (!marker) {
+        return fail("daily-cap", `Daily limit reached: ${RENT_CAP_PER_DAY} new aliases or agents per wallet per day`, 429);
+      }
+      instructions.push(markerInstruction(relayer.publicKey, marker));
+    }
+
+    const sent = await simulateAndSend(relayer, instructions, MAX_SPEND_LAMPORTS);
+    return json({ ok: true, ...sent }, 200);
+  } catch (e) {
+    if (e instanceof RelayRejected) return fail(e.code, e.message, e.status, e.logs);
+    console.error("relay error", e);
+    return fail("internal", "The relayer could not process this request", 502);
+  } finally {
+    if (lock) inflight.delete(lock);
+  }
+}

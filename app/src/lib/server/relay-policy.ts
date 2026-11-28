@@ -1,0 +1,188 @@
+// What the fee relayer is willing to pay for. Pure checks (plus one account
+// lookup), so they can be unit tested. The relayer then rebuilds the
+// transaction with itself as fee payer; it never signs anything else.
+//
+// Accepted instructions, nothing else:
+//   - ComputeBudget SetComputeUnitLimit / SetComputeUnitPrice (bounded, at most one each);
+//   - exactly one secp256r1 precompile (required by, and only with, execute);
+//   - exactly one niara_wallet instruction: create_wallet or execute;
+//   - Associated Token Account CreateIdempotent whose owner is a niara_wallet
+//     wallet (an existing one, or the one created earlier in this transaction).
+// The only signer allowed anywhere is the relayer, and only in the payer slot.
+import { PublicKey, SystemProgram, SYSVAR_INSTRUCTIONS_PUBKEY, type TransactionInstruction } from "@solana/web3.js";
+import { ATA_PROGRAM_ID, COMPUTE_BUDGET_PROGRAM_ID } from "../config.ts";
+import { ACTION_KINDS, DISC, RENT_PAYING_KINDS } from "../accounts.ts";
+import { equalBytes } from "../bytes.ts";
+import { associatedTokenAddress, isTokenProgram } from "../spl.ts";
+import { PROGRAM_ID, SECP256R1_PROGRAM_ID, configPda, walletPda } from "../niara.ts";
+
+export const MAX_INSTRUCTIONS = 6;
+export const MAX_COMPUTE_UNITS = 1_400_000;
+export const MAX_MICRO_LAMPORTS = 100_000;
+export const MAX_ATA_CREATES = 2;
+
+export class RelayRejected extends Error {
+  readonly code: string;
+  readonly status: number;
+  logs?: string[];
+  constructor(code: string, message: string, status = 400) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export interface RelayPlan {
+  kind: "create_wallet" | "execute";
+  /** The niara wallet this transaction is for. */
+  wallet: PublicKey;
+  /** execute only: WalletAction variant name. */
+  action?: (typeof ACTION_KINDS)[number];
+  /** The relayer pays rent for a new alias or agent policy (daily capped). */
+  rentPaying: boolean;
+  instructions: TransactionInstruction[];
+}
+
+export interface PolicyContext {
+  relayer: PublicKey;
+  /** True if the account exists, is owned by niara_wallet and is a Wallet. */
+  isNiaraWallet: (key: PublicKey) => Promise<boolean>;
+}
+
+const reject = (code: string, message: string) => {
+  throw new RelayRejected(code, message);
+};
+
+function noSigners(ix: TransactionInstruction, what: string, from = 0) {
+  ix.keys.slice(from).forEach((k) => {
+    if (k.isSigner) reject("unexpected-signer", `${what}: only the relayer may sign, as fee payer`);
+  });
+}
+
+function expectPayer(ix: TransactionInstruction, relayer: PublicKey, what: string) {
+  const k = ix.keys[0];
+  if (!k || !k.pubkey.equals(relayer) || !k.isSigner || !k.isWritable) {
+    reject("bad-payer", `${what}: the first account must be the relayer (signer, writable)`);
+  }
+}
+
+function expectKey(ix: TransactionInstruction, i: number, key: PublicKey, writable: boolean, what: string) {
+  const k = ix.keys[i];
+  if (!k || !k.pubkey.equals(key) || k.isWritable !== writable || k.isSigner) {
+    reject("bad-accounts", `${what}: account ${i} must be ${key.toBase58()}${writable ? " (writable)" : ""}`);
+  }
+}
+
+function checkComputeBudget(ix: TransactionInstruction, seen: Set<number>) {
+  if (ix.keys.length !== 0) reject("bad-compute-budget", "ComputeBudget takes no accounts");
+  const d = ix.data;
+  const tag = d[0];
+  if (tag === 2 && d.length === 5) {
+    if (d.readUInt32LE(1) > MAX_COMPUTE_UNITS) reject("bad-compute-budget", "compute unit limit too high");
+  } else if (tag === 3 && d.length === 9) {
+    if (d.readBigUInt64LE(1) > BigInt(MAX_MICRO_LAMPORTS)) reject("bad-compute-budget", "compute unit price too high");
+  } else {
+    reject("bad-compute-budget", "only SetComputeUnitLimit and SetComputeUnitPrice are accepted");
+  }
+  if (seen.has(tag!)) reject("bad-compute-budget", "duplicate ComputeBudget instruction");
+  seen.add(tag!);
+}
+
+function checkPrecompile(ix: TransactionInstruction) {
+  if (ix.keys.length !== 0) reject("bad-precompile", "secp256r1 takes no accounts");
+  const d = ix.data;
+  // One signature, all data inline (instruction index u16::MAX); the program re-checks this.
+  if (d.length < 16 + 33 + 64 + 37 || d.length > 1100 || d[0] !== 1) {
+    reject("bad-precompile", "secp256r1 instruction must carry exactly one signature");
+  }
+  for (const at of [4, 8, 14]) {
+    if (d.readUInt16LE(at) !== 0xffff) reject("bad-precompile", "secp256r1 data must be inline");
+  }
+}
+
+export async function planRelay(ixs: TransactionInstruction[], ctx: PolicyContext): Promise<RelayPlan> {
+  if (ixs.length === 0) reject("empty", "no instructions");
+  if (ixs.length > MAX_INSTRUCTIONS) reject("too-many-instructions", `at most ${MAX_INSTRUCTIONS} instructions`);
+
+  const budget = new Set<number>();
+  let precompiles = 0;
+  let niara: { index: number; kind: "create_wallet" | "execute"; wallet: PublicKey; variant?: number } | null = null;
+  const atas: { index: number; owner: PublicKey }[] = [];
+
+  for (const [index, ix] of ixs.entries()) {
+    const pid = ix.programId;
+    if (pid.equals(COMPUTE_BUDGET_PROGRAM_ID)) {
+      checkComputeBudget(ix, budget);
+    } else if (pid.equals(SECP256R1_PROGRAM_ID)) {
+      checkPrecompile(ix);
+      precompiles++;
+    } else if (pid.equals(PROGRAM_ID)) {
+      if (niara) reject("too-many-wallet-instructions", "one niara_wallet instruction per transaction");
+      const disc = ix.data.subarray(0, 8);
+      if (equalBytes(disc, DISC.ixCreateWallet)) {
+        if (ix.data.length !== 8 + 33 + 32 || ix.keys.length !== 3) reject("bad-create-wallet", "malformed create_wallet");
+        expectPayer(ix, ctx.relayer, "create_wallet");
+        const wallet = await walletPda(Uint8Array.from(ix.data.subarray(8, 41)));
+        expectKey(ix, 1, wallet, true, "create_wallet");
+        expectKey(ix, 2, SystemProgram.programId, false, "create_wallet");
+        niara = { index, kind: "create_wallet", wallet };
+      } else if (equalBytes(disc, DISC.ixExecute)) {
+        if (ix.keys.length < 5) reject("bad-execute", "malformed execute");
+        expectPayer(ix, ctx.relayer, "execute");
+        expectKey(ix, 1, configPda(), false, "execute");
+        const walletKey = ix.keys[2]!;
+        if (walletKey.isSigner || !walletKey.isWritable) reject("bad-accounts", "execute: wallet must be writable");
+        expectKey(ix, 3, SYSVAR_INSTRUCTIONS_PUBKEY, false, "execute");
+        expectKey(ix, 4, SystemProgram.programId, false, "execute");
+        noSigners(ix, "execute", 1);
+        const variant = ix.data[8];
+        if (variant === undefined || variant >= ACTION_KINDS.length) reject("bad-execute", "unknown action");
+        niara = { index, kind: "execute", wallet: walletKey.pubkey, variant };
+      } else {
+        reject("instruction-not-allowed", "only create_wallet and execute are relayed");
+      }
+    } else if (pid.equals(ATA_PROGRAM_ID)) {
+      if (ix.data.length !== 1 || ix.data[0] !== 1 || ix.keys.length !== 6) {
+        reject("bad-ata", "only Associated Token Account CreateIdempotent is accepted");
+      }
+      expectPayer(ix, ctx.relayer, "create token account");
+      noSigners(ix, "create token account", 1);
+      const [, ata, owner, mint, system, tokenProgram] = ix.keys as [unknown, ...{ pubkey: PublicKey }[]];
+      if (!isTokenProgram(tokenProgram!.pubkey)) reject("bad-ata", "unknown token program");
+      if (!system!.pubkey.equals(SystemProgram.programId)) reject("bad-ata", "wrong system program");
+      if (!ata!.pubkey.equals(associatedTokenAddress(owner!.pubkey, mint!.pubkey, tokenProgram!.pubkey))) {
+        reject("bad-ata", "token account is not the associated address");
+      }
+      atas.push({ index, owner: owner!.pubkey });
+      if (atas.length > MAX_ATA_CREATES) reject("bad-ata", `at most ${MAX_ATA_CREATES} token accounts per transaction`);
+    } else {
+      reject("program-not-allowed", `program ${pid.toBase58()} is not relayed`);
+    }
+  }
+
+  if (!niara) reject("no-wallet-instruction", "a create_wallet or execute instruction is required");
+  const plan = niara!;
+  if (plan.kind === "execute" && precompiles !== 1) reject("bad-precompile", "execute needs exactly one secp256r1 instruction");
+  if (plan.kind === "create_wallet" && precompiles !== 0) reject("bad-precompile", "create_wallet takes no secp256r1 instruction");
+
+  if (plan.kind === "execute" && !(await ctx.isNiaraWallet(plan.wallet))) {
+    reject("not-a-wallet", "execute: the wallet account is not a niara_wallet wallet");
+  }
+  for (const a of atas) {
+    const isNew = plan.kind === "create_wallet" && a.owner.equals(plan.wallet);
+    if (isNew) {
+      if (a.index < plan.index) reject("bad-ata", "create the wallet before its token account");
+    } else if (!(await ctx.isNiaraWallet(a.owner))) {
+      reject("bad-ata", "token accounts are only created for niara_wallet wallets");
+    }
+  }
+
+  const variant = plan.variant;
+  return {
+    kind: plan.kind,
+    wallet: plan.wallet,
+    action: variant === undefined ? undefined : ACTION_KINDS[variant],
+    rentPaying: variant !== undefined && RENT_PAYING_KINDS.includes(variant),
+    instructions: ixs,
+  };
+}
