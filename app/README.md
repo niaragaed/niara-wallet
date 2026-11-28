@@ -7,8 +7,8 @@ The production URL is https://wallet.niaraglobal.com. Locally it runs on http://
 | Route | What it does |
 |---|---|
 | `/` | Onboarding: create a passkey, then the wallet and its test USDT account (through the relayer), then an optional payment key. A returning device signs in with its passkey. Once signed in: balances, address, payment keys, faucet and activity. |
-| `/receive` | A static Solana Pay QR. **Charge** asks for an exact amount with a fresh reference, watches the chain and shows Paid with the explorer link. |
-| `/pay` | Scan a QR, paste a `solana:` link or type a payment key. Review, confirm with the passkey, send through the relayer. |
+| `/receive` | A static Solana Pay QR (transfer request; Phantom users should use a Charge). **Charge** asks for an exact amount with a fresh reference, watches the chain and shows Paid with the explorer link. A USDT charge shows a **transaction request** QR by default (built by `/api/pay`), with a second tab "Other wallets (transfer link)". |
+| `/pay` | Scan a QR, paste a `solana:` link or type a payment key. Review, confirm with the passkey, send through the relayer. Transaction requests are accepted only from this app's own `/api/pay` (wallet.niaraglobal.com): their parameters are read and paid the normal way. |
 | `/agents` | Add an agent by its public key, set its limits (per-payment max, daily cap, token, recipients, expiry), edit, revoke. |
 | `/approve#a=…` | An agent's signed request for something over its limits. Shows exactly what happens and who asked; the owner approves it with the passkey. Copy and "Send via WhatsApp" forward the request. |
 | `/settings` | Devices (passkeys) of the wallet: add one (a `/join` link for the new device), remove one. Approval policy: devices required and the daily single-device allowance for USDT and SOL, explained in plain words; protected by the current threshold. |
@@ -16,6 +16,7 @@ The production URL is https://wallet.niaraglobal.com. Locally it runs on http://
 | `/join#w=<wallet>` | Opened on a new device: creates its passkey and shows a `/cosign` link for a device already on the wallet to approve adding it. |
 | `/cosign#<request>` | Multi-device approval. Shows exactly what will happen and which devices already approved, re-checks every approval locally, then adds this device's passkey and either sends the transaction or hands the link (QR, copy, WhatsApp) to the next device. |
 | `POST /api/relay` | Fee relayer (see below). |
+| `GET/POST /api/pay` | Solana Pay transaction request for a test-USDT charge (see below). |
 | `POST /api/faucet` | 100 test USDT per wallet per UTC day. |
 
 ## Relayer
@@ -34,6 +35,20 @@ The production URL is https://wallet.niaraglobal.com. Locally it runs on http://
 The relayer can't move funds. Every owner action is a passkey signature that the program checks. That signature commits to the chain tag, program, wallet, action, nonce and expiry, so the relayer can't change any of them.
 
 Approval links use the format `/approve#a=<base64url(JSON)>`: the request is in the URL fragment, which no server sees. Links issued before as `/approve?a=…` are still read. The agent signs `niara-wallet:approval:v1 | wallet | agent | borsh(action) | expiresAt | note` with its own ed25519 key. An agent can ask only for a payment (token or SOL) or for a change to its own limits.
+
+## Transaction requests for charges (`/api/pay`)
+
+Phantom mobile cannot build transfers of the Token-2022 test USDT from a transfer request ("insufficient SOL" with SOL in the wallet). A USDT charge therefore defaults to a [transaction request](https://docs.solanapay.com/spec#specification-transaction-request):
+
+```
+solana:<url-encoded https://wallet.niaraglobal.com/api/pay?recipient=<wallet>&amount=<decimal>&spl-token=<test USDT>&reference=<key>&label=&message=>
+```
+
+- `GET` returns `{ label, icon }`. `POST { account }` returns `{ transaction, message }`: an unsigned legacy transaction whose fee payer and only signer is `account`. It holds an Associated Token Account `CreateIdempotent` for the recipient wallet, then `transfer_checked` (Token-2022, mint program read on-chain) of the exact amount, from the payer's token account, with the reference appended as a read-only non-signer key. There is no memo; the charge message is the response `message`.
+- Every parameter is checked by the server: the recipient must be an existing niara_wallet Wallet PDA, the mint the test USDT, the amount above 0 and at most 10,000 with 6 decimals, exactly one valid reference; `account` must be an on-curve key holding enough test USDT.
+- Stateless, open CORS (`GET`, `POST`, `OPTIONS`), rate limited per IP and per recipient. The relayer never pays: the payer pays the fee (and the recipient token account's rent if it does not exist yet).
+
+The static Receive QR has no amount, which a transaction request cannot express, so it stays a transfer request with the note "Phantom: use a Charge".
 
 ## Multi-device approval
 
@@ -66,6 +81,9 @@ Vercel project settings:
 - Framework: Next.js. Node 22 or later.
 
 ## Develop and test
+
+`npm run test:integration` runs `test/integration/` against a fresh local validator (the `/api/pay` transaction is built, simulated and sent for the Token-2022 test USDT).
+
 
 ```bash
 npm ci

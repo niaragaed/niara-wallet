@@ -88,8 +88,24 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await b.getByTestId("charge-message").fill("Lunch");
   await b.getByTestId("charge-create").click();
   await expect(b.getByTestId("charge-waiting")).toBeVisible();
+  // Default QR: a transaction request to this app's /api/pay; the transfer link is the second tab.
   const chargeUrl = await b.getByTestId("charge-url").inputValue();
-  expect(chargeUrl).toMatch(new RegExp(`^solana:${walletB.toBase58()}\\?amount=12\\.5&spl-token=${USDT_MINT.toBase58()}&reference=`));
+  expect(chargeUrl).toMatch(/^solana:http%3A%2F%2Flocalhost%3A3000%2Fapi%2Fpay%3F/);
+  const transferUrl = await b.getByTestId("charge-transfer-url").inputValue();
+  expect(transferUrl).toMatch(new RegExp(`^solana:${walletB.toBase58()}\\?amount=12\\.5&spl-token=${USDT_MINT.toBase58()}&reference=`));
+  await b.getByTestId("charge-tab-transfer").click();
+  await expect(b.getByTestId("qr").last()).toHaveAttribute("data-value", transferUrl);
+  await b.getByTestId("charge-tab-request").click();
+  await expect(b.getByTestId("qr").last()).toHaveAttribute("data-value", chargeUrl);
+
+  // The endpoint as a wallet app calls it: GET label/icon (open CORS), POST { account }.
+  const payApi = decodeURIComponent(chargeUrl.slice("solana:".length));
+  const meta = await fetch(payApi);
+  expect(meta.headers.get("access-control-allow-origin")).toBe("*");
+  expect(await meta.json()).toMatchObject({ label: "Niara Wallet", icon: "http://localhost:3000/niara-mark.png" });
+  const noUsdt = await fetch(payApi, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ account: Keypair.generate().publicKey.toBase58() }) });
+  expect(noUsdt.status).toBe(400);
+  expect((await noUsdt.json()).error).toBe("no-usdt");
 
   await a.goto("/pay");
   await a.getByTestId("pay-link").fill(chargeUrl);
