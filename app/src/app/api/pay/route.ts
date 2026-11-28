@@ -1,0 +1,78 @@
+// Solana Pay transaction request endpoint for test-USDT charges
+// (https://docs.solanapay.com/spec#specification-transaction-request).
+//   GET  -> { label, icon }
+//   POST { account } -> { transaction, message }: built by the server, paid and
+//        signed by `account` only. The relayer never pays here.
+// Stateless: everything comes from the query (validated by parsePayParams)
+// and the chain. CORS is open, as the spec requires for wallets.
+import { NextResponse } from "next/server";
+import { PayRequestError, parsePayParams } from "@/lib/pay-request";
+import { buildPayTransaction, parseAccount } from "@/lib/server/pay-transaction";
+import { clientIp, ensureDevnet, serverConnection } from "@/lib/server/env";
+import { hit } from "@/lib/server/rate-limit";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const MAX_BODY_BYTES = 2048;
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Accept, Accept-Encoding, Content-Encoding",
+  "Cache-Control": "no-store",
+} as const;
+
+function json(body: unknown, status = 200) {
+  return NextResponse.json(body, { status, headers: CORS });
+}
+
+/** Error responses carry a readable `message`, which wallets may show. */
+function fail(code: string, message: string, status: number) {
+  return json({ error: code, message }, status);
+}
+
+export function OPTIONS() {
+  return new NextResponse(null, { status: 204, headers: CORS });
+}
+
+export async function GET(request: Request) {
+  const origin = new URL(request.url).origin;
+  return json({ label: "Niara Wallet", icon: `${origin}/niara-mark.png` });
+}
+
+export async function POST(request: Request) {
+  const ip = clientIp(request.headers);
+  const limited = await hit([{ name: "pay:ip", key: ip, max: 30, windowSec: 600 }]);
+  if (limited) return fail("rate-limited", "Too many requests; wait a few minutes", 429);
+
+  let account;
+  let params;
+  try {
+    params = parsePayParams(new URL(request.url).searchParams);
+    const text = await request.text();
+    if (text.length > MAX_BODY_BYTES) return fail("too-large", "Request body too large", 413);
+    let body: { account?: unknown };
+    try {
+      body = JSON.parse(text);
+    } catch {
+      return fail("bad-request", "Body must be JSON: { account }", 400);
+    }
+    account = parseAccount(body?.account);
+  } catch (e) {
+    if (e instanceof PayRequestError) return fail(e.code, e.message, 400);
+    throw e;
+  }
+
+  const perRecipient = await hit([{ name: "pay:recipient", key: params.recipient.toBase58(), max: 60, windowSec: 600 }]);
+  if (perRecipient) return fail("rate-limited", "Too many requests for this charge; wait a few minutes", 429);
+
+  try {
+    await ensureDevnet();
+    return json(await buildPayTransaction(serverConnection(), params, account));
+  } catch (e) {
+    if (e instanceof PayRequestError) return fail(e.code, e.message, 400);
+    console.error("pay request error", e);
+    return fail("internal", "Could not build the payment", 502);
+  }
+}
