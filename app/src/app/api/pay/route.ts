@@ -1,7 +1,8 @@
 // Solana Pay transaction request endpoint for test-USDT charges
 // (https://docs.solanapay.com/spec#specification-transaction-request).
 //   GET  -> { label, icon }
-//   POST { account } -> { transaction, message }: built by the server, paid and
+//   POST { account } -> { transaction, message }: built by the server (`message` is the optional
+//        Solana Pay field wallets show, e.g. "Paying 12.5 USDT to Niara Wallet"), paid and
 //        signed by `account` only. The relayer never pays here.
 // Stateless: everything comes from the query (validated by parsePayParams)
 // and the chain. CORS is open, as the spec requires for wallets.

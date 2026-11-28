@@ -15,6 +15,7 @@ import { DISC, isWalletSize } from "../accounts.ts";
 import { equalBytes } from "../bytes.ts";
 import { USDT_DECIMALS, USDT_MINT } from "../config.ts";
 import { PROGRAM_ID } from "../niara.ts";
+import { formatUnits } from "../units.ts";
 import { PayRequestError, type PayParams } from "../pay-request.ts";
 import { associatedTokenAddress, createAtaIdempotentIx, decodeMint, decodeTokenAccount, isTokenProgram, transferCheckedIx } from "../spl.ts";
 
@@ -36,6 +37,13 @@ export function parseAccount(v: unknown): PublicKey {
     throw new PayRequestError("bad-account", "account must be a wallet that can sign");
   }
   return k;
+}
+
+/** The optional Solana Pay `message` of the POST response, which wallets show to the payer. */
+export function payMessage(p: PayParams): string {
+  const base = `Paying ${formatUnits(p.amount, USDT_DECIMALS)} USDT to Niara Wallet`;
+  const note = p.message ?? p.label;
+  return note ? `${base}: ${note}` : base;
 }
 
 export interface BuiltPayment {
@@ -87,5 +95,5 @@ export async function buildPayTransaction(connection: Connection, p: PayParams, 
   const tx = new Transaction({ feePayer: payer, blockhash, lastValidBlockHeight });
   tx.add(createAtaIdempotentIx({ payer, owner: p.recipient, mint: USDT_MINT, tokenProgram }), transfer);
   const transaction = tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64");
-  return { transaction, message: p.message ?? `Niara Wallet charge${p.label ? `: ${p.label}` : ""}` };
+  return { transaction, message: payMessage(p) };
 }
