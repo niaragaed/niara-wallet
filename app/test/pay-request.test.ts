@@ -94,7 +94,14 @@ test("a reference with a successful signature is refused as already paid", async
   const c = rpc(async (...a) => ((args = a), [{ signature: "s", err: null }]));
   await assert.rejects(assertChargeUnpaid(c, reference), (e: unknown) => e instanceof PayRequestError && e.code === "already-paid" && e.message === ALREADY_PAID);
   assert.ok((args[0] as PublicKey).equals(reference));
-  assert.deepEqual(args[1], { limit: 1 });
+  assert.deepEqual(args[1], { limit: 20 });
+  assert.equal(args[2], "confirmed");
+});
+
+test("a newer failed signature does not hide an older successful one", async () => {
+  const failed = { signature: "new", err: { InstructionError: [0, "Custom"] } };
+  const c = rpc(async () => [failed, failed, { signature: "old", err: null }]);
+  await assert.rejects(assertChargeUnpaid(c, reference), (e: unknown) => e instanceof PayRequestError && e.code === "already-paid");
 });
 
 test("buildPayTransaction stops at the guard: nothing else is read when the charge is paid", async () => {

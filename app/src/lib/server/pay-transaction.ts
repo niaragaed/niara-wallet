@@ -56,14 +56,15 @@ export const ALREADY_PAID = "This charge has already been paid.";
 
 /**
  * Refuses to build a second transaction for a charge whose reference already
- * has a successful transaction. Fails closed: if the RPC cannot answer, nothing
+ * has a successful transaction among its newest 20 (a later failed attempt must
+ * not hide an earlier payment). Fails closed: if the RPC cannot answer, nothing
  * is built. Best effort only: it runs when the transaction is BUILT, so two
  * wallets confirming within seconds can still both pay (see README).
  */
 export async function assertChargeUnpaid(connection: Connection, reference: PublicKey): Promise<void> {
   let sigs;
   try {
-    sigs = await connection.getSignaturesForAddress(reference, { limit: 1 }, "confirmed");
+    sigs = await connection.getSignaturesForAddress(reference, { limit: 20 }, "confirmed");
   } catch (e) {
     console.error("pay guard: could not check the reference", e);
     throw new PayRequestError("rpc-unavailable", "Could not check whether this charge was already paid; try again in a moment.");
