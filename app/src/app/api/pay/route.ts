@@ -71,7 +71,12 @@ export async function POST(request: Request) {
     await ensureDevnet();
     return json(await buildPayTransaction(serverConnection(), params, account));
   } catch (e) {
-    if (e instanceof PayRequestError) return fail(e.code, e.message, 400);
+    if (e instanceof PayRequestError) {
+      // `message` repeats the text because wallets show it, not `error`.
+      if (e.code === "already-paid") return json({ error: e.message, message: e.message }, 409);
+      if (e.code === "rpc-unavailable") return json({ error: e.message, message: e.message }, 503);
+      return fail(e.code, e.message, 400);
+    }
     console.error("pay request error", e);
     return fail("internal", "Could not build the payment", 502);
   }

@@ -44,7 +44,27 @@ export interface BuiltPayment {
   message: string;
 }
 
+export const ALREADY_PAID = "This charge has already been paid.";
+
+/**
+ * Refuses to build a second transaction for a charge whose reference already
+ * has a successful transaction. Fails closed: if the RPC cannot answer, nothing
+ * is built. Best effort only: it runs when the transaction is BUILT, so two
+ * wallets confirming within seconds can still both pay (see README).
+ */
+export async function assertChargeUnpaid(connection: Connection, reference: PublicKey): Promise<void> {
+  let sigs;
+  try {
+    sigs = await connection.getSignaturesForAddress(reference, { limit: 1 }, "confirmed");
+  } catch (e) {
+    console.error("pay guard: could not check the reference", e);
+    throw new PayRequestError("rpc-unavailable", "Could not check whether this charge was already paid; try again in a moment.");
+  }
+  if (sigs.some((s) => s.err === null)) throw new PayRequestError("already-paid", ALREADY_PAID);
+}
+
 export async function buildPayTransaction(connection: Connection, p: PayParams, payer: PublicKey): Promise<BuiltPayment> {
+  await assertChargeUnpaid(connection, p.reference);
   if (payer.equals(p.recipient)) throw new PayRequestError("bad-account", "the payer cannot pay itself");
   const [mintInfo, recipientOk] = await Promise.all([connection.getAccountInfo(USDT_MINT), isWalletAccount(connection, p.recipient)]);
   if (!recipientOk) throw new PayRequestError("not-a-wallet", "the recipient is not a Niara wallet");
