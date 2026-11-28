@@ -21,6 +21,7 @@ Account decoders, Solana Pay, approval links and activity parsing are reused fro
 ## Rules the connector keeps
 
 - The secret key never leaves `key.json`: it is not printed, logged or returned by any tool. Errors are scrubbed of the RPC URL.
+- `create_charge` for test USDT returns the transaction-request link built from `NIARA_APP_URL` (`/api/pay`, so Phantom mobile can pay it), with the plain transfer link in `transferUrl`; SOL charges return the transfer link. The app at `NIARA_APP_URL` must be the deployed Niara app for the payer's wallet to reach it.
 - A payment the policy does not allow is never sent. The owner gets a signed approval link instead; a revoked, expired or unregistered agent gets a refusal and no link.
 - When the owner's wallet needs several devices for that payment (approval threshold and high-value amounts, see the app's Settings), `pay` says how many approvals are needed (`approvalsRequired`) and the first device that opens the link gets a second link for the next device. Each result with a link also has a `whatsappLink` (https://wa.me/?text=...) to send it.
 - SOL is never paid by the agent (the program only lets agents move tokens): a SOL payment always becomes an approval link.

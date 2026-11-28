@@ -13,6 +13,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import { decodeProposal } from "../../../app/src/lib/approval.ts";
 import { USDT_MINT } from "../../../app/src/lib/config.ts";
+import { isOwnPayLink, parsePayParams, transactionRequestLink } from "../../../app/src/lib/pay-request.ts";
 import { parseSolanaPayUrl } from "../../../app/src/lib/solana-pay.ts";
 import {
   RPC,
@@ -206,19 +207,35 @@ test("SOL always needs the owner: an approval link for a SOL transfer", async ()
   assert.equal(BigInt(await c.getBalance(wallet.address)), before);
 });
 
-test("create_charge returns a Solana Pay link to the owner's wallet and a QR image; check_payment sees the payment", async () => {
+test("create_charge returns the /api/pay transaction request and a QR for USDT, with the transfer link as a second field; check_payment sees the payment", async () => {
   const res = (await client.callTool({ name: "create_charge", arguments: { amount: "12.5", note: "coffee" } })) as {
     content: { type: string; data?: string; mimeType?: string; text?: string }[];
     structuredContent: Record<string, any>;
   };
   const d = res.structuredContent;
-  const req = parseSolanaPayUrl(d.url);
+  // Primary: solana:<url-encoded http://localhost:3000/api/pay?...>, as the app's Charge screen builds it.
+  assert.equal(d.kind, "transaction-request");
+  assert.match(d.url, /^solana:http%3A%2F%2Flocalhost%3A3000%2Fapi%2Fpay%3F/);
+  const link = transactionRequestLink(d.url)!;
+  assert.ok(isOwnPayLink(link, ["http://localhost:3000"]));
+  const pay = parsePayParams(link.searchParams);
+  assert.ok(pay.recipient.equals(wallet.address));
+  assert.equal(pay.amount, USDT(12.5));
+  assert.equal(pay.reference.toBase58(), d.reference);
+  assert.equal(pay.message, "coffee");
+  assert.equal(pay.label, "Niara Wallet");
+  // The Pay screen's parser reads the same link.
+  const viaApp = parseSolanaPayUrl(d.url, ["http://localhost:3000"]);
+  assert.ok(viaApp.recipient.equals(wallet.address) && viaApp.references[0]!.toBase58() === d.reference && viaApp.amount === "12.5");
+  // Secondary: the plain transfer request.
+  const req = parseSolanaPayUrl(d.transferUrl);
   assert.ok(req.recipient.equals(wallet.address));
   assert.equal(req.amount, "12.5");
   assert.ok(req.splToken!.equals(USDT_MINT));
   assert.equal(req.references.length, 1);
   assert.equal(req.references[0]!.toBase58(), d.reference);
   assert.equal(req.message, "coffee");
+  assert.match(res.content.find((p) => p.type === "text")!.text!, /transaction request[\s\S]*Transfer link/);
   assert.match(d.qrPngDataUrl, /^data:image\/png;base64,/);
   const image = res.content.find((p) => p.type === "image")!;
   assert.equal(image.mimeType, "image/png");
@@ -235,6 +252,17 @@ test("create_charge returns a Solana Pay link to the owner's wallet and a QR ima
   assert.equal(paid.data.from, outsider.publicKey.toBase58());
   assert.equal(paid.data.matchesCharge, true);
   assert.match(paid.data.signature, /^[1-9A-HJ-NP-Za-km-z]{80,90}$/);
+});
+
+test("SOL charges keep the transfer link", async () => {
+  const d = (await call("create_charge", { amount: "0.25", mint: "SOL" })).data;
+  assert.equal(d.kind, "transfer-request");
+  assert.equal(d.url, d.transferUrl);
+  const req = parseSolanaPayUrl(d.url);
+  assert.ok(req.recipient.equals(wallet.address));
+  assert.equal(req.splToken, undefined);
+  assert.equal(req.amount, "0.25");
+  assert.equal(req.references[0]!.toBase58(), d.reference);
 });
 
 test("check_payment does not count a transaction that uses the reference without paying the wallet", async () => {

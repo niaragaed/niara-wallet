@@ -198,7 +198,7 @@ described in [app/README.md](app/README.md).
 |---|---|
 | `wallet_status` | Wallet address and payment key, balances, and the agent's policy: limits per token, spent and left today, expiry, revoked. |
 | `pay(target, amount, mint?, note?)` | `target` is a `solana:` link, a payment key or an address. Within limits: sends `agent_transfer` and returns the explorer link. Over a limit, or a token or recipient not allowed: **sends nothing** and returns an approval link. Never splits a payment. |
-| `create_charge(amount, note)` | A Solana Pay request to the owner's wallet with a fresh reference: the link and a QR code (PNG). |
+| `create_charge(amount, note)` | A payment request to the owner's wallet with a fresh reference: the link and a QR code (PNG). For test USDT the link is a Solana Pay *transaction request* to the app's `/api/pay` (the same one the app's Charge screen shows), which Phantom mobile can pay; `transferUrl` is the plain transfer request for other wallets. SOL charges return the transfer request only. |
 | `check_payment(reference)` | Whether a charge was paid, with amount, sender and signature. Only a transaction that credited the wallet counts. |
 | `recent_activity(limit)` | Recent payments in and out. |
 

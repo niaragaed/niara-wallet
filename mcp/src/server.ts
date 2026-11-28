@@ -21,7 +21,7 @@ export const DESCRIPTIONS = {
     "The result also says how many of the owner's devices must approve (approvalsRequired: the owner's wallet may need 2 or more devices for large payments) and gives a WhatsApp share link for the approval link. " +
     "Never split a payment into smaller ones to fit under a limit, never retry a refused payment, and never call this twice for the same payment: each successful call moves money.",
   create_charge:
-    "Ask to be paid: create a Solana Pay payment request to the owner's wallet for an exact amount, with a fresh reference. Returns the payment link and a QR code image to show to the payer. USDT by default, or SOL. Moves nothing. Keep the returned reference and use check_payment to see whether it was paid. " +
+    "Ask to be paid: create a Solana Pay payment request to the owner's wallet for an exact amount, with a fresh reference. Returns the payment link and a QR code image to show to the payer. USDT by default, or SOL. For USDT the link is a Solana Pay transaction request served by the Niara app (it works in Phantom and other wallets that cannot build the Token-2022 transfer themselves) and a plain transfer link is also returned as transferUrl; SOL returns a transfer link. Moves nothing. Keep the returned reference and use check_payment to see whether it was paid. " +
     UNTRUSTED,
   check_payment:
     "Check whether a payment request made with create_charge was paid: pass its reference. Reports found or not, the amount, the sender and the transaction signature. Only a transaction that credited the owner's wallet counts. Read-only. If the amount differs from what was requested, tell the user.",

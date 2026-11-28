@@ -16,6 +16,7 @@ import { spentToday } from "../../app/src/lib/accounts.ts";
 import { encodeProposal, type ApprovableAction } from "../../app/src/lib/approval.ts";
 import { approvalPolicy } from "../../app/src/lib/accounts.ts";
 import { whatsappShareUrl } from "../../app/src/lib/cosign.ts";
+import { encodeTransactionRequest } from "../../app/src/lib/pay-request.ts";
 import { requiredApprovals } from "../../client/src/index.ts";
 import { SOL_DECIMALS, USDT_DECIMALS, explorerAddress, explorerTx } from "../../app/src/lib/config.ts";
 import { describeTxError } from "../../app/src/lib/program-errors.ts";
@@ -490,7 +491,8 @@ export class NiaraAgent {
     if (toBaseUnits(amount, decimals) <= 0n) throw new ConnectorError("The amount must be greater than zero.");
 
     const reference = Keypair.generate().publicKey;
-    const url = encodeSolanaPayUrl({
+    // The transfer request works in any wallet that builds the transfer itself.
+    const transferUrl = encodeSolanaPayUrl({
       recipient: wallet,
       amount,
       splToken: asset.kind === "token" ? asset.mint : undefined,
@@ -498,7 +500,21 @@ export class NiaraAgent {
       label: "Niara Wallet",
       message: note || undefined,
     });
-    const png = await QRCode.toDataURL(url, { errorCorrectionLevel: "M", margin: 2, width: 320 });
+    // Test USDT: a transaction request to the app's /api/pay (the same link the app's Charge
+    // screen shows). Phantom mobile cannot build Token-2022 transfers, so the server builds it.
+    // SOL has no such endpoint and keeps the transfer request.
+    const requestUrl =
+      asset.kind === "token"
+        ? encodeTransactionRequest(this.settings.appUrl, {
+            recipient: wallet,
+            amount: toBaseUnits(amount, USDT_DECIMALS),
+            reference,
+            label: "Niara Wallet",
+            message: note || undefined,
+          })
+        : null;
+    const url = requestUrl ?? transferUrl;
+    const png = await QRCode.toDataURL(url, { errorCorrectionLevel: url.length > 300 ? "L" : "M", margin: 2, width: 360 });
     this.charges.set(reference.toBase58(), { amount, asset, createdAt: Date.now() });
 
     const label = asset.kind === "sol" ? "SOL" : "USDT";
@@ -512,12 +528,23 @@ export class NiaraAgent {
     return {
       text: [
         `Payment request for ${amount} ${label} to ${wallet.toBase58()}${note ? ` (${note})` : ""}.`,
-        `Solana Pay link: ${url}`,
+        requestUrl ? `Solana Pay link (transaction request, works in Phantom and other Solana Pay wallets): ${url}` : `Solana Pay link: ${url}`,
+        ...(requestUrl ? [`Transfer link (for wallets that build the transfer themselves): ${transferUrl}`] : []),
         `Reference: ${reference.toBase58()}`,
         "Show the QR code or give the link to the payer. Use check_payment with this reference to see whether it was paid.",
         ...warnings,
       ].join("\n"),
-      data: { url, reference: reference.toBase58(), amount, asset: label, wallet: wallet.toBase58(), qrPngDataUrl: png, warnings },
+      data: {
+        url,
+        kind: requestUrl ? "transaction-request" : "transfer-request",
+        transferUrl,
+        reference: reference.toBase58(),
+        amount,
+        asset: label,
+        wallet: wallet.toBase58(),
+        qrPngDataUrl: png,
+        warnings,
+      },
       image: { dataBase64: png.slice(png.indexOf(",") + 1), mimeType: "image/png" },
     };
   }
