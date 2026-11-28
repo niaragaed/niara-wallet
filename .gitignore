@@ -16,3 +16,19 @@ id.json
 *.pem
 *.key
 __pycache__/
+
+# Next.js app
+.next/
+out/
+.vercel
+*.tsbuildinfo
+next-env.d.ts
+test-results/
+playwright-report/
+playwright/.cache/
+# public example config (no secrets) is versioned
+!app/.env.example
+
+# local Claude Code state; only the shared settings are versioned
+/.claude/*
+!/.claude/settings.json
