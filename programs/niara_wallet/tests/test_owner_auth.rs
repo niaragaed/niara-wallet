@@ -303,7 +303,7 @@ fn two_precompiles_rejected() {
 }
 
 #[test]
-fn precompile_with_two_signatures_rejected() {
+fn precompile_signatures_must_match_client_data_count() {
     let mut f = fixture();
     let action = f.action(AMOUNT);
     let s = f.env.sign_execute(&f.pk, &f.wallet, &action, vec![w(f.recipient)], &Opts::default());
@@ -347,7 +347,8 @@ fn precompile_message_must_be_the_assertion() {
     let mut f = fixture();
     let action = f.action(AMOUNT);
     let s = f.env.sign_execute(&f.pk, &f.wallet, &action, vec![w(f.recipient)], &Opts::default());
-    let other = b"some other message the passkey once signed".to_vec();
+    let other = [b"a message of the same length as an assertion, signed earlier.".as_slice(), &[7u8; 32]].concat();
+    assert!(other.len() >= 37 + 32);
     let sig = f.pk.sign(&other, false);
     let pre = secp256r1_ix(&f.pk.pubkey, &sig, &other);
     assert_wallet_err(f.env.relay(&[pre, s.execute]), WalletError::MessageMismatch);

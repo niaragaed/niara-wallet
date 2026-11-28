@@ -28,11 +28,59 @@ const FLAG_UV: u8 = 0x04;
 /// Unpadded base64url of a 32-byte hash.
 pub const CHALLENGE_LEN: usize = 43;
 
-/// What the browser returned, passed verbatim to `execute`.
+/// Most assertions an `execute` accepts (one per distinct passkey).
+pub const MAX_ASSERTIONS: usize = 4;
+
+/// Start of every clientDataJSON in the standard WebAuthn serialization
+/// (type first, then challenge).
+pub const CLIENT_DATA_PREFIX: &[u8] = b"{\"type\":\"webauthn.get\",\"challenge\":\"";
+const CLIENT_DATA_ORIGIN: &[u8] = b"\",\"origin\":\"";
+const CLIENT_DATA_CROSS_ORIGIN_FALSE: &[u8] = b"\",\"crossOrigin\":false";
+
+/// One assertion's clientDataJSON, as passed to `execute`. The
+/// authenticatorData is not passed: it is the signed message of the matching
+/// precompile signature minus its last 32 bytes (sha256(clientDataJSON)).
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, PartialEq, Eq, Debug)]
-pub struct WebAuthnAssertion {
-    pub authenticator_data: Vec<u8>,
-    pub client_data_json: Vec<u8>,
+pub enum ClientDataJson {
+    /// The exact bytes the browser returned.
+    Raw(Vec<u8>),
+    /// The common serialization, rebuilt on-chain to save transaction space:
+    /// `{"type":"webauthn.get","challenge":"<base64url(payload)>","origin":"<origin>","crossOrigin":false`
+    /// followed by `rest`, where `<origin>` is the config's relying party
+    /// number `origin`. Every check then runs on the rebuilt bytes, exactly
+    /// as for `Raw`.
+    Compact { origin: u8, rest: Vec<u8> },
+    /// The same bytes as the earlier entry number `0` (two browsers often
+    /// produce identical clientDataJSON for the same challenge). Checked
+    /// again like any other entry.
+    Same(u8),
+}
+
+impl ClientDataJson {
+    /// The full clientDataJSON bytes.
+    pub fn bytes(&self, config: &Config, payload_hash: &[u8; 32]) -> Result<Vec<u8>> {
+        match self {
+            ClientDataJson::Raw(b) => Ok(b.clone()),
+            // Resolved by `verify_owner_assertions` from the earlier entries.
+            ClientDataJson::Same(_) => err!(WalletError::ClientDataMalformed),
+            ClientDataJson::Compact { origin, rest } => {
+                let rp = config
+                    .relying_parties
+                    .get(*origin as usize)
+                    .ok_or(WalletError::OriginNotAllowed)?;
+                let mut out = Vec::with_capacity(
+                    CLIENT_DATA_PREFIX.len() + CHALLENGE_LEN + 64 + rp.origin.len() + rest.len(),
+                );
+                out.extend_from_slice(CLIENT_DATA_PREFIX);
+                out.extend_from_slice(&base64url_32(payload_hash));
+                out.extend_from_slice(CLIENT_DATA_ORIGIN);
+                out.extend_from_slice(rp.origin.as_bytes());
+                out.extend_from_slice(CLIENT_DATA_CROSS_ORIGIN_FALSE);
+                out.extend_from_slice(rest);
+                Ok(out)
+            }
+        }
+    }
 }
 
 /// sha256(domain | len(chain_tag) u32 LE | chain_tag | program id | wallet |
@@ -81,64 +129,83 @@ pub fn base64url_32(input: &[u8; 32]) -> [u8; CHALLENGE_LEN] {
     out
 }
 
-/// Checks everything the owner path needs, except nonce and expiry (the
-/// caller checks those against its own state):
+/// Checks everything the owner path needs, except nonce, expiry and how
+/// many approvals the action needs (the caller checks those):
 /// - top-level call, exactly one `execute` in the transaction;
-/// - exactly one secp256r1 precompile instruction, with one self-contained
-///   signature, whose key is one of the wallet's passkeys;
-/// - signed message == authenticatorData || sha256(clientDataJSON);
-/// - clientDataJSON type, challenge (== base64url(payload_hash)), and no
-///   cross-origin;
-/// - the origin is one of the config's pairs, and authenticatorData's
-///   rpIdHash is that same pair's hash;
-/// - UP and UV flags.
-pub fn verify_owner_assertion(
+/// - exactly one secp256r1 precompile instruction with 1..=4 self-contained
+///   signatures, one per entry of `client_data` (same order);
+/// - each signature is by a different passkey of the wallet;
+/// - each signed message is authenticatorData || sha256(clientDataJSON);
+/// - for every assertion: clientDataJSON type, challenge
+///   (== base64url(payload_hash), the same for all), no cross-origin; the
+///   origin is one of the config's pairs and authenticatorData's rpIdHash
+///   is that same pair's hash; UP and UV flags.
+///
+/// Returns the number of distinct passkeys that approved.
+pub fn verify_owner_assertions(
     instructions_sysvar: &AccountInfo,
     config: &Config,
     wallet: &Wallet,
-    assertion: &WebAuthnAssertion,
+    client_data: &[ClientDataJson],
     payload_hash: &[u8; 32],
-) -> Result<()> {
+) -> Result<u8> {
     require!(
         anchor_lang::solana_program::instruction::get_stack_height() == 1,
         WalletError::CpiNotAllowed
     );
 
-    let (pubkey, message) = load_single_precompile(instructions_sysvar)?;
-    require!(wallet.has_passkey(&pubkey), WalletError::UnknownPasskey);
-
-    let auth = &assertion.authenticator_data;
-    let client_data_hash = hash(&assertion.client_data_json).to_bytes();
+    let signatures = load_single_precompile(instructions_sysvar)?;
     require!(
-        message.len() == auth.len() + 32
-            && message[..auth.len()] == auth[..]
-            && message[auth.len()..] == client_data_hash,
-        WalletError::MessageMismatch
+        signatures.len() == client_data.len(),
+        WalletError::PrecompileSignatureCount
     );
+    let challenge = base64url_32(payload_hash);
+    let mut jsons: Vec<Vec<u8>> = Vec::with_capacity(client_data.len());
 
-    require!(auth.len() >= AUTH_DATA_MIN_LEN, WalletError::AuthenticatorDataTooShort);
+    for (i, ((pubkey, message), cdj)) in signatures.iter().zip(client_data).enumerate() {
+        require!(wallet.has_passkey(pubkey), WalletError::UnknownPasskey);
+        require!(
+            !signatures[..i].iter().any(|(other, _)| other == pubkey),
+            WalletError::DuplicateSigner
+        );
 
-    let client = parse_client_data(&assertion.client_data_json)?;
-    require!(client.typ == b"webauthn.get", WalletError::WrongClientDataType);
-    require!(
-        client.challenge == base64url_32(payload_hash),
-        WalletError::ChallengeMismatch
-    );
-    let rp = config
-        .relying_party(client.origin)
-        .ok_or(WalletError::OriginNotAllowed)?;
-    require!(auth[..32] == rp.rp_id_hash, WalletError::RpIdMismatch);
-    let flags = auth[32];
-    require!(flags & FLAG_UP != 0, WalletError::UserNotPresent);
-    require!(flags & FLAG_UV != 0, WalletError::UserNotVerified);
-    require!(!client.cross_origin, WalletError::CrossOrigin);
-    Ok(())
+        require!(
+            message.len() >= AUTH_DATA_MIN_LEN + 32,
+            WalletError::AuthenticatorDataTooShort
+        );
+        let (auth, client_data_hash) = message.split_at(message.len() - 32);
+        let json = match cdj {
+            ClientDataJson::Same(j) => jsons
+                .get(*j as usize)
+                .ok_or(WalletError::ClientDataMalformed)?
+                .clone(),
+            other => other.bytes(config, payload_hash)?,
+        };
+        require!(
+            hash(&json).to_bytes()[..] == client_data_hash[..],
+            WalletError::MessageMismatch
+        );
+
+        let client = parse_client_data(&json)?;
+        require!(client.typ == b"webauthn.get", WalletError::WrongClientDataType);
+        require!(client.challenge == challenge, WalletError::ChallengeMismatch);
+        let rp = config
+            .relying_party(client.origin)
+            .ok_or(WalletError::OriginNotAllowed)?;
+        require!(auth[..32] == rp.rp_id_hash, WalletError::RpIdMismatch);
+        let flags = auth[32];
+        require!(flags & FLAG_UP != 0, WalletError::UserNotPresent);
+        require!(flags & FLAG_UV != 0, WalletError::UserNotVerified);
+        require!(!client.cross_origin, WalletError::CrossOrigin);
+        jsons.push(json);
+    }
+    Ok(signatures.len() as u8)
 }
 
 /// Scans every instruction of the transaction: exactly one secp256r1
 /// precompile and exactly one `execute` of this program. Returns the
-/// precompile's (pubkey, message).
-fn load_single_precompile(sysvar: &AccountInfo) -> Result<([u8; P256_COMPRESSED_LEN], Vec<u8>)> {
+/// precompile's (pubkey, message) pairs.
+fn load_single_precompile(sysvar: &AccountInfo) -> Result<Vec<([u8; P256_COMPRESSED_LEN], Vec<u8>)>> {
     // Also validates that `sysvar` is the instructions sysvar.
     load_current_index_checked(sysvar)?;
     let count = {
@@ -172,38 +239,50 @@ fn read_u16(data: &[u8], at: usize) -> Result<u16> {
     Ok(u16::from_le_bytes([b[0], b[1]]))
 }
 
-pub fn parse_precompile(data: &[u8]) -> Result<([u8; P256_COMPRESSED_LEN], Vec<u8>)> {
+/// Parses 1..=MAX_ASSERTIONS self-contained signatures (every instruction
+/// index u16::MAX). Offsets may overlap, e.g. two signatures over the same
+/// message bytes.
+pub fn parse_precompile(data: &[u8]) -> Result<Vec<([u8; P256_COMPRESSED_LEN], Vec<u8>)>> {
+    require!(data.len() >= OFFSETS_START, WalletError::PrecompileMalformed);
+    let n = data[0] as usize;
     require!(
-        data.len() >= OFFSETS_START + OFFSETS_SIZE,
+        (1..=MAX_ASSERTIONS).contains(&n),
+        WalletError::PrecompileSignatureCount
+    );
+    require!(
+        data.len() >= OFFSETS_START + n * OFFSETS_SIZE,
         WalletError::PrecompileMalformed
     );
-    require!(data[0] == 1, WalletError::PrecompileSignatureCount);
-    let o = OFFSETS_START;
-    let sig_offset = read_u16(data, o)? as usize;
-    let sig_ix = read_u16(data, o + 2)?;
-    let pk_offset = read_u16(data, o + 4)? as usize;
-    let pk_ix = read_u16(data, o + 6)?;
-    let msg_offset = read_u16(data, o + 8)? as usize;
-    let msg_size = read_u16(data, o + 10)? as usize;
-    let msg_ix = read_u16(data, o + 12)?;
-    require!(
-        sig_ix == u16::MAX && pk_ix == u16::MAX && msg_ix == u16::MAX,
-        WalletError::PrecompileExternalData
-    );
-    require!(
-        data.len() >= sig_offset + SIGNATURE_SIZE,
-        WalletError::PrecompileMalformed
-    );
-    let pubkey: [u8; P256_COMPRESSED_LEN] = data
-        .get(pk_offset..pk_offset + P256_COMPRESSED_LEN)
-        .ok_or(WalletError::PrecompileMalformed)?
-        .try_into()
-        .map_err(|_| WalletError::PrecompileMalformed)?;
-    let message = data
-        .get(msg_offset..msg_offset + msg_size)
-        .ok_or(WalletError::PrecompileMalformed)?
-        .to_vec();
-    Ok((pubkey, message))
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let o = OFFSETS_START + i * OFFSETS_SIZE;
+        let sig_offset = read_u16(data, o)? as usize;
+        let sig_ix = read_u16(data, o + 2)?;
+        let pk_offset = read_u16(data, o + 4)? as usize;
+        let pk_ix = read_u16(data, o + 6)?;
+        let msg_offset = read_u16(data, o + 8)? as usize;
+        let msg_size = read_u16(data, o + 10)? as usize;
+        let msg_ix = read_u16(data, o + 12)?;
+        require!(
+            sig_ix == u16::MAX && pk_ix == u16::MAX && msg_ix == u16::MAX,
+            WalletError::PrecompileExternalData
+        );
+        require!(
+            data.len() >= sig_offset + SIGNATURE_SIZE,
+            WalletError::PrecompileMalformed
+        );
+        let pubkey: [u8; P256_COMPRESSED_LEN] = data
+            .get(pk_offset..pk_offset + P256_COMPRESSED_LEN)
+            .ok_or(WalletError::PrecompileMalformed)?
+            .try_into()
+            .map_err(|_| WalletError::PrecompileMalformed)?;
+        let message = data
+            .get(msg_offset..msg_offset + msg_size)
+            .ok_or(WalletError::PrecompileMalformed)?
+            .to_vec();
+        out.push((pubkey, message));
+    }
+    Ok(out)
 }
 
 pub struct ClientData<'a> {
@@ -394,6 +473,26 @@ mod tests {
             &base64url_32(&h),
             b"47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU"
         );
+    }
+
+    #[test]
+    fn compact_client_data_rebuilds_the_browser_bytes() {
+        let payload = hash(b"payload").to_bytes();
+        let config = Config {
+            admin: Pubkey::default(),
+            chain_tag: "solana:devnet".into(),
+            relying_parties: vec![
+                crate::state::RelyingParty { rp_id_hash: [0; 32], origin: "http://localhost:3000".into() },
+                crate::state::RelyingParty { rp_id_hash: [1; 32], origin: "https://wallet.niaraglobal.com".into() },
+            ],
+            bump: 0,
+        };
+        let chal = core::str::from_utf8(&base64url_32(&payload)).unwrap().to_string();
+        let browser = format!(r#"{{"type":"webauthn.get","challenge":"{chal}","origin":"https://wallet.niaraglobal.com","crossOrigin":false}}"#);
+        let compact = ClientDataJson::Compact { origin: 1, rest: b"}".to_vec() };
+        assert_eq!(compact.bytes(&config, &payload).unwrap(), browser.as_bytes());
+        let bad = ClientDataJson::Compact { origin: 2, rest: b"}".to_vec() };
+        assert!(bad.bytes(&config, &payload).is_err());
     }
 
     #[test]

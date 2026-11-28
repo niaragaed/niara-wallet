@@ -15,7 +15,7 @@ use solana_sha256_hasher::hash;
 
 use crate::{
     error::WalletError,
-    events::OwnerTransfer,
+    events::{OwnerTransfer, PolicyUpdated},
     state::*,
 };
 
@@ -60,6 +60,14 @@ pub enum WalletAction {
     RegisterAlias { handle: String },
     /// Accounts: [alias PDA (w), rent payer to refund (w)]
     ReleaseAlias { handle: String },
+    /// Replaces the approval policy. `sol_high_value` None = no SOL limit;
+    /// `high_values` empty = no token limits.
+    /// Accounts: none
+    SetPolicy {
+        threshold: u8,
+        sol_high_value: Option<u64>,
+        high_values: Vec<HighValue>,
+    },
 }
 
 impl WalletAction {
@@ -76,6 +84,39 @@ impl WalletAction {
             WalletAction::RevokeAgent { .. } => 8,
             WalletAction::RegisterAlias { .. } => 9,
             WalletAction::ReleaseAlias { .. } => 10,
+            WalletAction::SetPolicy { .. } => 11,
+        }
+    }
+
+    /// Distinct passkeys this action needs on `wallet` (as it is before the
+    /// action runs). Protected actions need the wallet's threshold:
+    /// passkey and agent changes, token delegation, policy changes, and
+    /// transfers at or above the mint's (or SOL's) high-value amount.
+    /// Everything else needs one.
+    pub fn required_approvals(&self, wallet: &Wallet) -> u8 {
+        let protected = match self {
+            WalletAction::TransferSol { lamports, .. } => {
+                wallet.sol_high_value.is_some_and(|v| *lamports >= v)
+            }
+            WalletAction::TransferToken { mint, amount, .. } => wallet
+                .high_values
+                .iter()
+                .any(|h| h.mint == *mint && *amount >= h.amount),
+            WalletAction::Approve { .. }
+            | WalletAction::AddPasskey { .. }
+            | WalletAction::RemovePasskey { .. }
+            | WalletAction::AddAgent { .. }
+            | WalletAction::UpdateAgentLimits { .. }
+            | WalletAction::RevokeAgent { .. }
+            | WalletAction::SetPolicy { .. } => true,
+            WalletAction::Revoke { .. }
+            | WalletAction::RegisterAlias { .. }
+            | WalletAction::ReleaseAlias { .. } => false,
+        };
+        if protected {
+            wallet.threshold()
+        } else {
+            1
         }
     }
 }
@@ -131,6 +172,11 @@ pub fn run(ctx: &mut ActionCtx, action: WalletAction) -> Result<()> {
         WalletAction::RevokeAgent { agent } => revoke_agent(ctx, agent),
         WalletAction::RegisterAlias { handle } => register_alias(ctx, handle),
         WalletAction::ReleaseAlias { handle } => release_alias(ctx, handle),
+        WalletAction::SetPolicy {
+            threshold,
+            sol_high_value,
+            high_values,
+        } => set_policy(ctx, threshold, sol_high_value, high_values),
     }
 }
 
@@ -432,7 +478,58 @@ fn remove_passkey(ctx: &mut ActionCtx, pubkey: [u8; P256_COMPRESSED_LEN]) -> Res
         .position(|p| p.pubkey == pubkey)
         .ok_or(WalletError::PasskeyNotFound)?;
     require!(ctx.wallet.passkeys.len() > 1, WalletError::LastPasskey);
+    require!(
+        ctx.wallet.passkeys.len() - 1 >= ctx.wallet.threshold() as usize,
+        WalletError::BelowThreshold
+    );
     ctx.wallet.passkeys.remove(i);
+    Ok(())
+}
+
+// ---------------------------------------------------------------- policy
+
+pub fn validate_policy(
+    passkeys: usize,
+    threshold: u8,
+    sol_high_value: Option<u64>,
+    high_values: &[HighValue],
+) -> Result<()> {
+    require!(
+        threshold >= 1 && threshold as usize <= passkeys,
+        WalletError::InvalidThreshold
+    );
+    require!(
+        sol_high_value != Some(0) && high_values.len() <= MAX_HIGH_VALUE_MINTS,
+        WalletError::InvalidHighValues
+    );
+    for (i, h) in high_values.iter().enumerate() {
+        require!(
+            h.amount > 0
+                && h.mint != Pubkey::default()
+                && high_values[..i].iter().all(|o| o.mint != h.mint),
+            WalletError::InvalidHighValues
+        );
+    }
+    Ok(())
+}
+
+fn set_policy(
+    ctx: &mut ActionCtx,
+    threshold: u8,
+    sol_high_value: Option<u64>,
+    high_values: Vec<HighValue>,
+) -> Result<()> {
+    ctx.expect_len(0)?;
+    validate_policy(ctx.wallet.passkeys.len(), threshold, sol_high_value, &high_values)?;
+    ctx.wallet.approval_threshold = threshold;
+    ctx.wallet.sol_high_value = sol_high_value;
+    ctx.wallet.high_values = high_values.clone();
+    emit!(PolicyUpdated {
+        wallet: ctx.wallet_info.key(),
+        approval_threshold: threshold,
+        sol_high_value,
+        high_values,
+    });
     Ok(())
 }
 

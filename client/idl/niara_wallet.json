@@ -35,6 +35,9 @@
         },
         {
           "name": "wallet",
+          "docs": [
+            "account layouts). Read only."
+          ],
           "relations": [
             "policy"
           ]
@@ -157,8 +160,11 @@
     {
       "name": "execute",
       "docs": [
-        "Owner path: authorized only by a secp256r1 precompile instruction in",
-        "the same transaction (see `webauthn::verify_owner_assertion`)."
+        "Owner path: authorized only by one secp256r1 precompile instruction",
+        "in the same transaction carrying 1..=4 passkey signatures, one per",
+        "`client_data` entry (see `webauthn::verify_owner_assertions`).",
+        "Protected actions need the wallet's approval threshold of distinct",
+        "passkeys (see `WalletAction::required_approvals`)."
       ],
       "discriminator": [
         130,
@@ -199,6 +205,9 @@
         },
         {
           "name": "wallet",
+          "docs": [
+            "account layouts) and written back at the end of the handler."
+          ],
           "writable": true
         },
         {
@@ -228,10 +237,12 @@
           "type": "i64"
         },
         {
-          "name": "webauthn",
+          "name": "client_data",
           "type": {
-            "defined": {
-              "name": "WebAuthnAssertion"
+            "vec": {
+              "defined": {
+                "name": "ClientDataJson"
+              }
             }
           }
         }
@@ -467,6 +478,19 @@
       ]
     },
     {
+      "name": "PolicyUpdated",
+      "discriminator": [
+        225,
+        112,
+        112,
+        67,
+        95,
+        236,
+        245,
+        161
+      ]
+    },
+    {
       "name": "WalletCreated",
       "discriminator": [
         159,
@@ -539,7 +563,7 @@
     {
       "code": 6011,
       "name": "PrecompileSignatureCount",
-      "msg": "Precompile must carry exactly one signature"
+      "msg": "Precompile must carry 1 to 4 signatures, one per clientDataJSON"
     },
     {
       "code": 6012,
@@ -735,6 +759,31 @@
       "code": 6050,
       "name": "InvalidChainTag",
       "msg": "Chain tag: 1 to 32 printable ASCII bytes, no spaces"
+    },
+    {
+      "code": 6051,
+      "name": "DuplicateSigner",
+      "msg": "The same passkey signed more than once"
+    },
+    {
+      "code": 6052,
+      "name": "NotEnoughApprovals",
+      "msg": "This action needs more passkey approvals"
+    },
+    {
+      "code": 6053,
+      "name": "InvalidThreshold",
+      "msg": "Approval threshold must be between 1 and the number of passkeys"
+    },
+    {
+      "code": 6054,
+      "name": "BelowThreshold",
+      "msg": "Removing this passkey would leave fewer passkeys than the approval threshold"
+    },
+    {
+      "code": 6055,
+      "name": "InvalidHighValues",
+      "msg": "High-value amounts: at most 4 unique mints, every amount greater than zero"
     }
   ],
   "types": [
@@ -874,6 +923,44 @@
       }
     },
     {
+      "name": "ClientDataJson",
+      "docs": [
+        "One assertion's clientDataJSON, as passed to `execute`. The",
+        "authenticatorData is not passed: it is the signed message of the matching",
+        "precompile signature minus its last 32 bytes (sha256(clientDataJSON))."
+      ],
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "Raw",
+            "fields": [
+              "bytes"
+            ]
+          },
+          {
+            "name": "Compact",
+            "fields": [
+              {
+                "name": "origin",
+                "type": "u8"
+              },
+              {
+                "name": "rest",
+                "type": "bytes"
+              }
+            ]
+          },
+          {
+            "name": "Same",
+            "fields": [
+              "u8"
+            ]
+          }
+        ]
+      }
+    },
+    {
       "name": "Config",
       "docs": [
         "Program-wide WebAuthn settings. Set by the program's upgrade authority.",
@@ -942,6 +1029,26 @@
       }
     },
     {
+      "name": "HighValue",
+      "docs": [
+        "Transfers of `mint` of at least `amount` (base units) are protected: they",
+        "need `approval_threshold` distinct passkeys."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
       "name": "MintAllowance",
       "type": {
         "kind": "struct",
@@ -994,7 +1101,8 @@
     {
       "name": "OwnerActionExecuted",
       "docs": [
-        "Every successful owner `execute`; `kind` is the WalletAction variant index."
+        "Every successful owner `execute`; `kind` is the WalletAction variant index,",
+        "`approvals` the number of distinct passkeys that signed."
       ],
       "type": {
         "kind": "struct",
@@ -1009,6 +1117,10 @@
           },
           {
             "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "approvals",
             "type": "u8"
           }
         ]
@@ -1080,6 +1192,41 @@
       }
     },
     {
+      "name": "PolicyUpdated",
+      "docs": [
+        "`set_policy` ran: the wallet's new approval policy."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "approval_threshold",
+            "type": "u8"
+          },
+          {
+            "name": "sol_high_value",
+            "type": {
+              "option": "u64"
+            }
+          },
+          {
+            "name": "high_values",
+            "type": {
+              "vec": {
+                "defined": {
+                  "name": "HighValue"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
       "name": "RelyingParty",
       "docs": [
         "One accepted WebAuthn context: an exact clientDataJSON `origin` and the",
@@ -1117,7 +1264,12 @@
       "docs": [
         "Wallet PDA: [\"wallet\", id], id = sha256(first passkey pubkey). The id is",
         "kept even after that passkey is removed, so the address never changes.",
-        "The PDA holds SOL directly and is the owner of the wallet's token accounts."
+        "The PDA holds SOL directly and is the owner of the wallet's token accounts.",
+        "",
+        "Layout history: wallets created before the approval policy existed are",
+        "`LEGACY_WALLET_SPACE` bytes and end at `bump`. `Wallet::load` reads both",
+        "sizes (legacy = threshold 1, no high-value amounts) and the first owner",
+        "`execute` grows a legacy wallet to `WALLET_SPACE`."
       ],
       "type": {
         "kind": "struct",
@@ -1151,6 +1303,35 @@
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "approval_threshold",
+            "docs": [
+              "Distinct passkeys a protected action needs (1..=passkeys.len())."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "sol_high_value",
+            "docs": [
+              "SOL transfers of at least this many lamports are protected."
+            ],
+            "type": {
+              "option": "u64"
+            }
+          },
+          {
+            "name": "high_values",
+            "docs": [
+              "Token transfers at or above these amounts are protected (unique mints)."
+            ],
+            "type": {
+              "vec": {
+                "defined": {
+                  "name": "HighValue"
+                }
+              }
+            }
           }
         ]
       }
@@ -1323,6 +1504,31 @@
                 "type": "string"
               }
             ]
+          },
+          {
+            "name": "SetPolicy",
+            "fields": [
+              {
+                "name": "threshold",
+                "type": "u8"
+              },
+              {
+                "name": "sol_high_value",
+                "type": {
+                  "option": "u64"
+                }
+              },
+              {
+                "name": "high_values",
+                "type": {
+                  "vec": {
+                    "defined": {
+                      "name": "HighValue"
+                    }
+                  }
+                }
+              }
+            ]
           }
         ]
       }
@@ -1344,25 +1550,6 @@
                 33
               ]
             }
-          }
-        ]
-      }
-    },
-    {
-      "name": "WebAuthnAssertion",
-      "docs": [
-        "What the browser returned, passed verbatim to `execute`."
-      ],
-      "type": {
-        "kind": "struct",
-        "fields": [
-          {
-            "name": "authenticator_data",
-            "type": "bytes"
-          },
-          {
-            "name": "client_data_json",
-            "type": "bytes"
           }
         ]
       }

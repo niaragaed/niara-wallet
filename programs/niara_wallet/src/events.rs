@@ -1,6 +1,6 @@
 use anchor_lang::prelude::*;
 
-use crate::state::RelyingParty;
+use crate::state::{HighValue, RelyingParty};
 
 #[event]
 pub struct ConfigUpdated {
@@ -15,12 +15,23 @@ pub struct WalletCreated {
     pub passkey: [u8; 33],
 }
 
-/// Every successful owner `execute`; `kind` is the WalletAction variant index.
+/// Every successful owner `execute`; `kind` is the WalletAction variant index,
+/// `approvals` the number of distinct passkeys that signed.
 #[event]
 pub struct OwnerActionExecuted {
     pub wallet: Pubkey,
     pub nonce: u64,
     pub kind: u8,
+    pub approvals: u8,
+}
+
+/// `set_policy` ran: the wallet's new approval policy.
+#[event]
+pub struct PolicyUpdated {
+    pub wallet: Pubkey,
+    pub approval_threshold: u8,
+    pub sol_high_value: Option<u64>,
+    pub high_values: Vec<HighValue>,
 }
 
 /// Owner SOL or token transfer. `mint` is None for SOL.

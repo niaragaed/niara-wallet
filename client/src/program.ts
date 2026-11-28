@@ -91,6 +91,17 @@ export interface MintLimit {
   dailyCap: bigint;
 }
 
+/** Transfers of `mint` of at least `amount` (base units) need the approval threshold. */
+export interface HighValue {
+  mint: PublicKey;
+  amount: bigint;
+}
+
+export const MAX_PASSKEYS = 4;
+export const MAX_HIGH_VALUE_MINTS = 4;
+/** Most assertions (distinct passkeys) one execute accepts. */
+export const MAX_ASSERTIONS = 4;
+
 export interface AgentLimits {
   mints: MintLimit[];
   /** Empty = any recipient. */
@@ -117,7 +128,8 @@ export type WalletAction =
   | { kind: "updateAgentLimits"; agent: PublicKey; limits: AgentLimits }
   | { kind: "revokeAgent"; agent: PublicKey }
   | { kind: "registerAlias"; handle: string }
-  | { kind: "releaseAlias"; handle: string };
+  | { kind: "releaseAlias"; handle: string }
+  | { kind: "setPolicy"; threshold: number; solHighValue: bigint | null; highValues: HighValue[] };
 
 const VARIANT: Record<WalletAction["kind"], number> = {
   transferSol: 0,
@@ -131,6 +143,7 @@ const VARIANT: Record<WalletAction["kind"], number> = {
   revokeAgent: 8,
   registerAlias: 9,
   releaseAlias: 10,
+  setPolicy: 11,
 };
 
 function writeLimits(w: Writer, l: AgentLimits): void {
@@ -173,8 +186,69 @@ export function encodeAction(a: WalletAction): Uint8Array {
     case "releaseAlias":
       w.string(a.handle);
       break;
+    case "setPolicy":
+      w.u8(a.threshold);
+      if (a.solHighValue === null) w.u8(0);
+      else w.u8(1).u64(a.solHighValue);
+      w.vec(a.highValues, (w, h) => w.pubkey(h.mint).u64(h.amount));
+      break;
   }
   return w.finish();
+}
+
+// ------------------------------------------------------------------ approval policy
+
+/** The wallet fields that decide how many approvals an action needs. */
+export interface ApprovalPolicy {
+  /** Number of passkeys on the wallet. */
+  passkeys: number;
+  approvalThreshold: number;
+  solHighValue: bigint | null;
+  highValues: HighValue[];
+}
+
+/** Actions that always need the approval threshold (mirrors WalletAction::required_approvals). */
+const PROTECTED_KINDS: readonly WalletAction["kind"][] = [
+  "approve",
+  "addPasskey",
+  "removePasskey",
+  "addAgent",
+  "updateAgentLimits",
+  "revokeAgent",
+  "setPolicy",
+];
+
+/** True if the action is a transfer at or above its high-value amount. */
+export function isHighValue(p: ApprovalPolicy, a: WalletAction): boolean {
+  if (a.kind === "transferSol") return p.solHighValue !== null && a.lamports >= p.solHighValue;
+  if (a.kind === "transferToken") return p.highValues.some((h) => h.mint.equals(a.mint) && a.amount >= h.amount);
+  return false;
+}
+
+/**
+ * Distinct passkeys `a` needs on a wallet with policy `p`, exactly as the
+ * program decides it: protected actions and high-value transfers need the
+ * threshold, everything else one.
+ */
+export function requiredApprovals(p: ApprovalPolicy, a: WalletAction): number {
+  const threshold = Math.max(1, p.approvalThreshold);
+  return PROTECTED_KINDS.includes(a.kind) || isHighValue(p, a) ? threshold : 1;
+}
+
+/** Same rules as the program's set_policy; throws with a readable message. */
+export function validatePolicy(passkeys: number, a: Extract<WalletAction, { kind: "setPolicy" }>): void {
+  if (!Number.isInteger(a.threshold) || a.threshold < 1 || a.threshold > passkeys) {
+    throw new Error(`threshold must be between 1 and ${passkeys}`);
+  }
+  if (a.solHighValue !== null && a.solHighValue <= 0n) throw new Error("SOL high-value amount must be greater than zero");
+  if (a.highValues.length > MAX_HIGH_VALUE_MINTS) throw new Error(`at most ${MAX_HIGH_VALUE_MINTS} token high-value amounts`);
+  const seen = new Set<string>();
+  for (const h of a.highValues) {
+    if (h.amount <= 0n) throw new Error("high-value amounts must be greater than zero");
+    if (h.mint.equals(PublicKey.default)) throw new Error("invalid mint");
+    if (seen.has(h.mint.toBase58())) throw new Error("one high-value amount per mint");
+    seen.add(h.mint.toBase58());
+  }
 }
 
 /**
@@ -251,6 +325,7 @@ export async function actionRemainingAccounts(
       return [w(a.tokenAccount), r(need(acc.tokenProgram, "tokenProgram"))];
     case "addPasskey":
     case "removePasskey":
+    case "setPolicy":
       return [];
     case "addAgent":
     case "updateAgentLimits":
@@ -368,10 +443,17 @@ export async function createWalletIx(p: {
   });
 }
 
-export interface WebAuthnAssertion {
-  authenticatorData: Uint8Array;
-  clientDataJSON: Uint8Array;
-}
+/**
+ * One assertion's clientDataJSON as `execute` takes it (mirrors
+ * `ClientDataJson` in webauthn.rs). `compact` is the common browser
+ * serialization minus its predictable start, rebuilt on-chain from the
+ * payload and the config's relying party number `origin`.
+ */
+export type ClientDataArg =
+  | { raw: Uint8Array }
+  | { compact: { origin: number; rest: Uint8Array } }
+  /** Same bytes as the earlier entry number `same`. */
+  | { same: number };
 
 export async function executeIx(p: {
   payer: PublicKey;
@@ -379,18 +461,23 @@ export async function executeIx(p: {
   action: WalletAction;
   nonce: bigint;
   expiresAt: bigint;
-  assertion: WebAuthnAssertion;
+  /** One per precompile signature, same order. */
+  clientData: ClientDataArg[];
   accounts?: ActionAccounts;
   programId?: PublicKey;
 }): Promise<TransactionInstruction> {
   const programId = p.programId ?? PROGRAM_ID;
+  if (p.clientData.length < 1 || p.clientData.length > MAX_ASSERTIONS) throw new Error(`1 to ${MAX_ASSERTIONS} assertions`);
   const data = new Writer()
     .bytes(await discriminator("execute"))
     .bytes(encodeAction(p.action))
     .u64(p.nonce)
     .i64(p.expiresAt)
-    .vecBytes(p.assertion.authenticatorData)
-    .vecBytes(p.assertion.clientDataJSON)
+    .vec(p.clientData, (w, c) => {
+      if ("raw" in c) w.u8(0).vecBytes(c.raw);
+      else if ("compact" in c) w.u8(1).u8(c.compact.origin).vecBytes(c.compact.rest);
+      else w.u8(2).u8(c.same);
+    })
     .finish();
   return new TransactionInstruction({
     programId,

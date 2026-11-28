@@ -1,11 +1,11 @@
-use anchor_lang::prelude::*;
+use anchor_lang::{prelude::*, system_program};
 
 use crate::{
     actions::{self, ActionCtx, WalletAction},
     error::WalletError,
     events::OwnerActionExecuted,
     state::*,
-    webauthn::{execute_payload_hash, verify_owner_assertion, WebAuthnAssertion},
+    webauthn::{execute_payload_hash, verify_owner_assertions, ClientDataJson},
 };
 
 #[derive(Accounts)]
@@ -15,8 +15,10 @@ pub struct Execute<'info> {
     pub payer: Signer<'info>,
     #[account(seeds = [CONFIG_SEED], bump = config.bump)]
     pub config: Account<'info, Config>,
-    #[account(mut, seeds = [WALLET_SEED, &wallet.id], bump = wallet.bump)]
-    pub wallet: Account<'info, Wallet>,
+    /// CHECK: loaded by `Wallet::load` (owner, discriminator, PDA seeds; both
+    /// account layouts) and written back at the end of the handler.
+    #[account(mut)]
+    pub wallet: UncheckedAccount<'info>,
     /// CHECK: address-checked instructions sysvar.
     #[account(address = solana_instructions_sysvar::ID)]
     pub instructions: UncheckedAccount<'info>,
@@ -28,10 +30,12 @@ pub fn execute_handler<'info>(
     action: WalletAction,
     nonce: u64,
     expires_at: i64,
-    webauthn: WebAuthnAssertion,
+    client_data: Vec<ClientDataJson>,
 ) -> Result<()> {
-    let wallet_key = ctx.accounts.wallet.key();
-    require!(nonce == ctx.accounts.wallet.nonce, WalletError::BadNonce);
+    let wallet_info: &AccountInfo<'info> = ctx.accounts.wallet.as_ref();
+    let wallet_key = wallet_info.key();
+    let (mut wallet, legacy) = Wallet::load(wallet_info)?;
+    require!(nonce == wallet.nonce, WalletError::BadNonce);
     require!(
         Clock::get()?.unix_timestamp <= expires_at,
         WalletError::Expired
@@ -47,29 +51,69 @@ pub fn execute_handler<'info>(
         nonce,
         expires_at,
     );
-    verify_owner_assertion(
+    let approvals = verify_owner_assertions(
         &ctx.accounts.instructions,
         &ctx.accounts.config,
-        &ctx.accounts.wallet,
-        &webauthn,
+        &wallet,
+        &client_data,
         &payload,
     )?;
+    require!(
+        approvals >= action.required_approvals(&wallet),
+        WalletError::NotEnoughApprovals
+    );
+
+    // A wallet created before the approval policy is grown to the current
+    // size first (the payer adds the rent), so actions see its final size.
+    if legacy {
+        grow_wallet(
+            ctx.accounts.payer.as_ref(),
+            wallet_info,
+            ctx.accounts.system_program.as_ref(),
+        )?;
+    }
 
     // Consume the nonce before running the action.
-    let wallet = &mut ctx.accounts.wallet;
     wallet.nonce = wallet.nonce.checked_add(1).ok_or(WalletError::Overflow)?;
 
     let kind = action.kind();
-    let wallet_info = wallet.to_account_info();
     let mut action_ctx = ActionCtx {
         payer: ctx.accounts.payer.as_ref(),
-        wallet_info: &wallet_info,
-        wallet,
+        wallet_info,
+        wallet: &mut wallet,
         system_program: ctx.accounts.system_program.as_ref(),
         remaining: ctx.remaining_accounts,
     };
     actions::run(&mut action_ctx, action)?;
 
-    emit!(OwnerActionExecuted { wallet: wallet_key, nonce, kind });
+    let mut data = wallet_info.try_borrow_mut_data()?;
+    let mut cursor: &mut [u8] = &mut data;
+    wallet.try_serialize(&mut cursor)?;
+
+    emit!(OwnerActionExecuted { wallet: wallet_key, nonce, kind, approvals });
+    Ok(())
+}
+
+fn grow_wallet<'info>(
+    payer: &AccountInfo<'info>,
+    wallet: &AccountInfo<'info>,
+    system: &AccountInfo<'info>,
+) -> Result<()> {
+    // The payer adds exactly the extra rent, so the wallet's spendable SOL
+    // is the same before and after.
+    let rent = Rent::get()?;
+    let missing = rent
+        .minimum_balance(WALLET_SPACE)
+        .saturating_sub(rent.minimum_balance(wallet.data_len()));
+    if missing > 0 {
+        system_program::transfer(
+            CpiContext::new(
+                system.key(),
+                system_program::Transfer { from: payer.clone(), to: wallet.clone() },
+            ),
+            missing,
+        )?;
+    }
+    wallet.resize(WALLET_SPACE)?;
     Ok(())
 }

@@ -17,8 +17,9 @@ use anchor_spl::token::spl_token::state::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use litesvm::{types::TransactionResult, LiteSVM};
 use niara_wallet::{
-    accounts, error::WalletError, instruction, AgentPolicy, Alias, Config, RelyingParty, Wallet,
-    WalletAction, WebAuthnAssertion, AGENT_SEED, ALIAS_SEED, CONFIG_SEED, WALLET_SEED,
+    accounts, error::WalletError, instruction, AgentPolicy, Alias, ClientDataJson, Config,
+    RelyingParty, Wallet, WalletAction, AGENT_SEED, ALIAS_SEED, CONFIG_SEED, LEGACY_WALLET_SPACE,
+    WALLET_SEED,
 };
 use p256::ecdsa::{signature::Signer as _, Signature, SigningKey};
 use sha2::{Digest, Sha256};
@@ -175,27 +176,37 @@ impl TestPasskey {
     }
 }
 
+/// One signature for the secp256r1 precompile.
+#[derive(Clone)]
+pub struct PrecompileSig {
+    pub pubkey: [u8; 33],
+    pub signature: [u8; 64],
+    pub message: Vec<u8>,
+}
+
 /// secp256r1 precompile instruction with one self-contained signature.
 pub fn secp256r1_ix(pubkey: &[u8; 33], signature: &[u8; 64], message: &[u8]) -> Instruction {
-    let start: u16 = 2 + 14;
-    let pk_off = start;
-    let sig_off = pk_off + 33;
-    let msg_off = sig_off + 64;
-    let mut data = vec![1u8, 0u8];
-    for v in [
-        sig_off,
-        u16::MAX,
-        pk_off,
-        u16::MAX,
-        msg_off,
-        message.len() as u16,
-        u16::MAX,
-    ] {
-        data.extend_from_slice(&v.to_le_bytes());
+    secp256r1_multi_ix(&[PrecompileSig { pubkey: *pubkey, signature: *signature, message: message.to_vec() }])
+}
+
+/// secp256r1 precompile instruction with N self-contained signatures:
+/// header | N offsets | (pubkey | signature | message) per signature.
+pub fn secp256r1_multi_ix(sigs: &[PrecompileSig]) -> Instruction {
+    let mut data = vec![sigs.len() as u8, 0u8];
+    let mut body = Vec::new();
+    let body_start = 2 + 14 * sigs.len();
+    for s in sigs {
+        let pk_off = (body_start + body.len()) as u16;
+        let sig_off = pk_off + 33;
+        let msg_off = sig_off + 64;
+        for v in [sig_off, u16::MAX, pk_off, u16::MAX, msg_off, s.message.len() as u16, u16::MAX] {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        body.extend_from_slice(&s.pubkey);
+        body.extend_from_slice(&s.signature);
+        body.extend_from_slice(&s.message);
     }
-    data.extend_from_slice(pubkey);
-    data.extend_from_slice(signature);
-    data.extend_from_slice(message);
+    data.extend_from_slice(&body);
     Instruction::new_with_bytes(SECP256R1_ID, &data, vec![])
 }
 
@@ -243,6 +254,9 @@ pub struct Opts {
     pub client_data_override: Option<String>,
     /// Use this authenticatorData verbatim.
     pub auth_data_override: Option<Vec<u8>>,
+    /// Pass clientDataJSON as ClientDataJson::Compact (relying party number
+    /// `compact.0`, the bytes after `"crossOrigin":false`) instead of Raw.
+    pub compact: Option<u8>,
 }
 
 impl Default for Opts {
@@ -261,6 +275,7 @@ impl Default for Opts {
             signed_wallet: None,
             client_data_override: None,
             auth_data_override: None,
+            compact: None,
         }
     }
 }
@@ -393,7 +408,7 @@ impl Env {
         self.fetch(&config_pda())
     }
     pub fn wallet(&self, key: &Pubkey) -> Wallet {
-        self.fetch(key)
+        self.wallet_any(key)
     }
     pub fn policy(&self, key: &Pubkey) -> AgentPolicy {
         self.fetch(key)
@@ -434,8 +449,21 @@ impl Env {
         remaining: Vec<AccountMeta>,
         opts: &Opts,
     ) -> Signed {
-        let nonce = opts.nonce.unwrap_or_else(|| self.wallet(wallet).nonce);
-        let expires_at = self.now() + opts.expires_in;
+        self.sign_execute_by(&[(pk, opts)], wallet, action, remaining)
+    }
+
+    /// One assertion by `pk` over (wallet, action, nonce, expires_at), as
+    /// shaped by `opts`: the precompile signature and the clientDataJSON
+    /// argument.
+    pub fn assertion(
+        &self,
+        pk: &TestPasskey,
+        wallet: &Pubkey,
+        action: &WalletAction,
+        nonce: u64,
+        expires_at: i64,
+        opts: &Opts,
+    ) -> (PrecompileSig, ClientDataJson) {
         let signed_action = opts.signed_action.as_ref().unwrap_or(action);
         let signed_wallet = opts.signed_wallet.as_ref().unwrap_or(wallet);
         let challenge = URL_SAFE_NO_PAD.encode(payload_hash(
@@ -459,11 +487,50 @@ impl Env {
             auth
         });
 
-        let mut message = auth.clone();
+        let mut message = auth;
         message.extend_from_slice(&sha256(client_data.as_bytes()));
         let signature = pk.sign(&message, opts.high_s);
-        let precompile = secp256r1_ix(&pk.pubkey, &signature, &message);
+        let cdj = match opts.compact {
+            None => ClientDataJson::Raw(client_data.into_bytes()),
+            Some(origin) => {
+                let marker = "\"crossOrigin\":false";
+                let at = client_data.find(marker).expect("compact needs crossOrigin:false") + marker.len();
+                ClientDataJson::Compact { origin, rest: client_data.as_bytes()[at..].to_vec() }
+            }
+        };
+        (PrecompileSig { pubkey: pk.pubkey, signature, message }, cdj)
+    }
 
+    /// [precompile, execute] with one assertion per signer, in order. Nonce
+    /// and expiry come from the first signer's opts.
+    pub fn sign_execute_by(
+        &self,
+        signers: &[(&TestPasskey, &Opts)],
+        wallet: &Pubkey,
+        action: &WalletAction,
+        remaining: Vec<AccountMeta>,
+    ) -> Signed {
+        let first = signers[0].1;
+        let nonce = first.nonce.unwrap_or_else(|| self.wallet(wallet).nonce);
+        let expires_at = self.now() + first.expires_in;
+        let (sigs, client_data): (Vec<_>, Vec<_>) = signers
+            .iter()
+            .map(|(pk, opts)| self.assertion(pk, wallet, action, nonce, expires_at, opts))
+            .unzip();
+        let precompile = secp256r1_multi_ix(&sigs);
+        let execute = self.execute_ix(wallet, action, nonce, expires_at, client_data, remaining);
+        Signed { precompile, execute }
+    }
+
+    pub fn execute_ix(
+        &self,
+        wallet: &Pubkey,
+        action: &WalletAction,
+        nonce: u64,
+        expires_at: i64,
+        client_data: Vec<ClientDataJson>,
+        remaining: Vec<AccountMeta>,
+    ) -> Instruction {
         let mut metas = accounts::Execute {
             payer: self.relayer.pubkey(),
             config: config_pda(),
@@ -473,21 +540,11 @@ impl Env {
         }
         .to_account_metas(None);
         metas.extend(remaining);
-        let execute = Instruction::new_with_bytes(
+        Instruction::new_with_bytes(
             program_id(),
-            &instruction::Execute {
-                action: action.clone(),
-                nonce,
-                expires_at,
-                webauthn: WebAuthnAssertion {
-                    authenticator_data: auth,
-                    client_data_json: client_data.into_bytes(),
-                },
-            }
-            .data(),
+            &instruction::Execute { action: action.clone(), nonce, expires_at, client_data }.data(),
             metas,
-        );
-        Signed { precompile, execute }
+        )
     }
 
     pub fn exec_with(
@@ -510,6 +567,65 @@ impl Env {
         remaining: Vec<AccountMeta>,
     ) -> TransactionResult {
         self.exec_with(pk, wallet, action, remaining, &Opts::default())
+    }
+
+    /// Executes with one default assertion per passkey in `signers`.
+    pub fn exec_by(
+        &mut self,
+        signers: &[&TestPasskey],
+        wallet: &Pubkey,
+        action: WalletAction,
+        remaining: Vec<AccountMeta>,
+    ) -> TransactionResult {
+        let opts = Opts::default();
+        let list: Vec<_> = signers.iter().map(|pk| (*pk, &opts)).collect();
+        let s = self.sign_execute_by(&list, wallet, &action, remaining);
+        self.relay(&[s.precompile, s.execute])
+    }
+
+    /// Rewrites a wallet in the layout used before the approval policy
+    /// (LEGACY_WALLET_SPACE bytes, ending at `bump`), as wallets created by
+    /// the previous program version are. Bytes after the last field are
+    /// `tail_fill`, standing in for leftovers of a removed passkey.
+    pub fn make_legacy(&mut self, wallet: &Pubkey, tail_fill: u8) {
+        let state = self.wallet(wallet);
+        assert_eq!(state.approval_threshold, 1, "legacy wallets have no policy");
+        let mut data = vec![tail_fill; LEGACY_WALLET_SPACE];
+        let mut body = <Wallet as anchor_lang::Discriminator>::DISCRIMINATOR.to_vec();
+        state.id.serialize(&mut body).unwrap();
+        state.passkeys.serialize(&mut body).unwrap();
+        state.nonce.serialize(&mut body).unwrap();
+        state.bump.serialize(&mut body).unwrap();
+        data[..body.len()].copy_from_slice(&body);
+        let mut acc = self.svm.get_account(wallet).unwrap();
+        acc.data = data;
+        self.svm.set_account(*wallet, acc).unwrap();
+    }
+
+    /// Wallet state read like the program does (either layout).
+    pub fn wallet_any(&self, key: &Pubkey) -> Wallet {
+        let acc = self.svm.get_account(key).expect("account missing");
+        if acc.data.len() == LEGACY_WALLET_SPACE {
+            #[derive(anchor_lang::AnchorDeserialize)]
+            struct Legacy {
+                id: [u8; 32],
+                passkeys: Vec<niara_wallet::Passkey>,
+                nonce: u64,
+                bump: u8,
+            }
+            let l = <Legacy as anchor_lang::AnchorDeserialize>::deserialize(&mut &acc.data[8..]).unwrap();
+            Wallet {
+                id: l.id,
+                passkeys: l.passkeys,
+                nonce: l.nonce,
+                bump: l.bump,
+                approval_threshold: 1,
+                sol_high_value: None,
+                high_values: vec![],
+            }
+        } else {
+            self.fetch(key)
+        }
     }
 
     // -------------------------------------------------------------- tokens

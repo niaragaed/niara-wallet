@@ -48,6 +48,7 @@ def opt_key(k): return b"\0" if k is None else b"\1" + k
 # WalletAction variant indices (programs/niara_wallet/src/actions.rs).
 TRANSFER_TOKEN = 1
 ADD_AGENT = 6
+SET_POLICY = 11
 
 
 def transfer_token(mint, recipient, amount, decimals, reference):
@@ -58,6 +59,13 @@ def add_agent(agent, mints, recipients, expires_at):
     body = u32(len(mints)) + b"".join(m + u64(mx) + u64(cap) for m, mx, cap in mints)
     body += u32(len(recipients)) + b"".join(recipients)
     return u8(ADD_AGENT) + agent + body + i64(expires_at)
+
+
+def set_policy(threshold, sol_high_value, high_values):
+    body = u8(threshold)
+    body += b"\0" if sol_high_value is None else b"\1" + u64(sol_high_value)
+    body += u32(len(high_values)) + b"".join(m + u64(a) for m, a in high_values)
+    return u8(SET_POLICY) + body
 
 
 def payload_hash(chain_tag: str, wallet: bytes, action: bytes, nonce: int, expires_at: int) -> str:
@@ -76,6 +84,7 @@ WALLET = key(7)
 EXPIRES = 1_795_781_100
 TRANSFER = transfer_token(key(1), key(2), 1_234_567, 6, key(3))
 AGENT = add_agent(key(4), [(key(1), 100, 250)], [key(2)], 1_796_000_000)
+POLICY = set_policy(2, 1_000_000_000, [(key(1), 500_000_000)])
 
 # (label, chain tag, action, nonce, expected)
 VECTORS = [
@@ -85,6 +94,8 @@ VECTORS = [
      "7a7de30763fab2e843e3e239f0f3ad2264e414456d765ad7b33731cc5f7b7858"),
     ("transfer mainnet", "solana:mainnet", TRANSFER, 5,
      "f5485271f0382ec2f211e47f9428a437ad1bb859c7ba95d875b897aef186afe7"),
+    ("set policy devnet", "solana:devnet", POLICY, 3,
+     "3dd5a076e0d2d6e86eb39602036222b5b1e734c7dbd6d895372765069829f0a7"),
 ]
 
 

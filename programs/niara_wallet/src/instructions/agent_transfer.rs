@@ -8,8 +8,9 @@ use crate::{error::WalletError, events::AgentTransfer as AgentTransferEvent, sta
 pub struct AgentTransfer<'info> {
     /// The agent's own ed25519 key. It may also pay the fee.
     pub agent: Signer<'info>,
-    #[account(seeds = [WALLET_SEED, &wallet.id], bump = wallet.bump)]
-    pub wallet: Account<'info, Wallet>,
+    /// CHECK: loaded by `Wallet::load` (owner, discriminator, PDA seeds; both
+    /// account layouts). Read only.
+    pub wallet: UncheckedAccount<'info>,
     #[account(
         mut,
         seeds = [AGENT_SEED, wallet.key().as_ref(), agent.key().as_ref()],
@@ -83,7 +84,8 @@ pub fn agent_transfer_handler(ctx: Context<AgentTransfer>, amount: u64, recipien
     require!(spent <= allowance.daily_cap, WalletError::OverDailyCap);
     allowance.spent_today = spent;
 
-    let wallet = &ctx.accounts.wallet;
+    let wallet_info = ctx.accounts.wallet.to_account_info();
+    let (wallet, _) = Wallet::load(&wallet_info)?;
     let bump = [wallet.bump];
     let seeds: &[&[u8]] = &[WALLET_SEED, &wallet.id, &bump];
     token_interface::transfer_checked(
@@ -93,7 +95,7 @@ pub fn agent_transfer_handler(ctx: Context<AgentTransfer>, amount: u64, recipien
                 from: ctx.accounts.source.to_account_info(),
                 mint: ctx.accounts.mint.to_account_info(),
                 to: ctx.accounts.destination.to_account_info(),
-                authority: wallet.to_account_info(),
+                authority: wallet_info.clone(),
             },
             &[seeds],
         ),
@@ -102,7 +104,7 @@ pub fn agent_transfer_handler(ctx: Context<AgentTransfer>, amount: u64, recipien
     )?;
 
     emit_cpi!(AgentTransferEvent {
-        wallet: wallet.key(),
+        wallet: wallet_info.key(),
         agent: ctx.accounts.agent.key(),
         mint: mint_key,
         amount,

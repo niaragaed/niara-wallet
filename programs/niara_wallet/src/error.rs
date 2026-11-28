@@ -25,7 +25,7 @@ pub enum WalletError {
     ExecuteCount,
     #[msg("Precompile instruction is malformed")]
     PrecompileMalformed,
-    #[msg("Precompile must carry exactly one signature")]
+    #[msg("Precompile must carry 1 to 4 signatures, one per clientDataJSON")]
     PrecompileSignatureCount,
     #[msg("Precompile data must be self-contained (instruction index u16::MAX)")]
     PrecompileExternalData,
@@ -105,4 +105,14 @@ pub enum WalletError {
     WrongRentPayer,
     #[msg("Chain tag: 1 to 32 printable ASCII bytes, no spaces")]
     InvalidChainTag,
+    #[msg("The same passkey signed more than once")]
+    DuplicateSigner,
+    #[msg("This action needs more passkey approvals")]
+    NotEnoughApprovals,
+    #[msg("Approval threshold must be between 1 and the number of passkeys")]
+    InvalidThreshold,
+    #[msg("Removing this passkey would leave fewer passkeys than the approval threshold")]
+    BelowThreshold,
+    #[msg("High-value amounts: at most 4 unique mints, every amount greater than zero")]
+    InvalidHighValues,
 }

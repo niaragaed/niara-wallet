@@ -18,7 +18,9 @@ import {
   walletPda,
   type WalletAction,
 } from "../src/program.ts";
-import { assertionMessage, secp256r1Instruction } from "../src/webauthn.ts";
+import { requiredApprovals, validatePolicy, type ApprovalPolicy } from "../src/program.ts";
+import { assertionMessage, clientDataArg, ownerInstructions, secp256r1Instruction } from "../src/webauthn.ts";
+import { Keypair, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 
 const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
 const key = (n: number) => new PublicKey(new Uint8Array(32).fill(n));
@@ -44,6 +46,13 @@ const VECTOR_AGENT: WalletAction = {
     expiresAt: 1_796_000_000n,
   },
 };
+const VECTOR_POLICY: WalletAction = {
+  kind: "setPolicy",
+  threshold: 2,
+  solHighValue: 1_000_000_000n,
+  highValues: [{ mint: key(1), amount: 500_000_000n }],
+};
+const VECTOR_POLICY_HASH = "3dd5a076e0d2d6e86eb39602036222b5b1e734c7dbd6d895372765069829f0a7";
 const VECTOR_EXPIRES = 1_795_781_100n;
 const VECTOR_TRANSFER_HASH = "db992b5396eb60e305d0d82fe6c02eb36a9109621d2cd7bd5b5ca5bad464779d";
 const VECTOR_AGENT_HASH = "7a7de30763fab2e843e3e239f0f3ad2264e414456d765ad7b33731cc5f7b7858";
@@ -53,6 +62,59 @@ test("payload hash vectors match the Rust program", async () => {
   assert.equal(hex(await executePayloadHash("solana:devnet", VECTOR_WALLET, VECTOR_TRANSFER, 5n, VECTOR_EXPIRES)), VECTOR_TRANSFER_HASH);
   assert.equal(hex(await executePayloadHash("solana:devnet", VECTOR_WALLET, VECTOR_AGENT, 0n, VECTOR_EXPIRES)), VECTOR_AGENT_HASH);
   assert.equal(hex(await executePayloadHash("solana:mainnet", VECTOR_WALLET, VECTOR_TRANSFER, 5n, VECTOR_EXPIRES)), VECTOR_TRANSFER_MAINNET_HASH);
+  assert.equal(hex(await executePayloadHash("solana:devnet", VECTOR_WALLET, VECTOR_POLICY, 3n, VECTOR_EXPIRES)), VECTOR_POLICY_HASH);
+});
+
+test("required approvals follow the program's rules", () => {
+  const mint = key(1);
+  const p: ApprovalPolicy = { passkeys: 2, approvalThreshold: 2, solHighValue: 1_000n, highValues: [{ mint, amount: 500n }] };
+  const sol = (lamports: bigint): WalletAction => ({ kind: "transferSol", recipient: key(2), lamports });
+  const tok = (m: PublicKey, amount: bigint): WalletAction => ({ kind: "transferToken", mint: m, recipient: key(2), amount, decimals: 6 });
+  assert.equal(requiredApprovals(p, sol(999n)), 1);
+  assert.equal(requiredApprovals(p, sol(1_000n)), 2);
+  assert.equal(requiredApprovals(p, tok(mint, 499n)), 1);
+  assert.equal(requiredApprovals(p, tok(mint, 500n)), 2);
+  assert.equal(requiredApprovals(p, tok(key(9), 10n ** 12n)), 1);
+  for (const a of [
+    { kind: "addPasskey", passkey: { pubkey: new Uint8Array(33), credentialIdHash: new Uint8Array(32) } },
+    { kind: "removePasskey", pubkey: new Uint8Array(33) },
+    { kind: "revokeAgent", agent: key(3) },
+    { kind: "approve", tokenAccount: key(3), delegate: key(4), amount: 1n, decimals: 6 },
+    VECTOR_POLICY,
+    VECTOR_AGENT,
+  ] as WalletAction[]) {
+    assert.equal(requiredApprovals(p, a), 2, a.kind);
+  }
+  for (const a of [{ kind: "revoke", tokenAccount: key(3) }, { kind: "registerAlias", handle: "maria" }] as WalletAction[]) {
+    assert.equal(requiredApprovals(p, a), 1, a.kind);
+  }
+  // Threshold 1: everything needs one.
+  assert.equal(requiredApprovals({ ...p, approvalThreshold: 1 }, sol(10n ** 12n)), 1);
+  assert.throws(() => validatePolicy(1, { ...(VECTOR_POLICY as Extract<WalletAction, { kind: "setPolicy" }>) }));
+  validatePolicy(2, VECTOR_POLICY as Extract<WalletAction, { kind: "setPolicy" }>);
+  assert.throws(() => validatePolicy(2, { kind: "setPolicy", threshold: 1, solHighValue: 0n, highValues: [] }));
+  assert.throws(() =>
+    validatePolicy(2, { kind: "setPolicy", threshold: 1, solHighValue: null, highValues: [{ mint, amount: 1n }, { mint, amount: 2n }] }),
+  );
+});
+
+test("clientDataJSON is sent compactly only when the program can rebuild it", () => {
+  const enc = new TextEncoder();
+  const chal = "A".repeat(43);
+  const origins = ["http://localhost:3000", "https://wallet.niaraglobal.com"];
+  const chrome = enc.encode(`{"type":"webauthn.get","challenge":"${chal}","origin":"https://wallet.niaraglobal.com","crossOrigin":false}`);
+  assert.deepEqual(clientDataArg(chrome, origins), { compact: { origin: 1, rest: enc.encode("}") } });
+  const extra = enc.encode(`{"type":"webauthn.get","challenge":"${chal}","origin":"http://localhost:3000","crossOrigin":false,"other_keys_can_be_added_here":"x"}`);
+  assert.deepEqual(clientDataArg(extra, origins), { compact: { origin: 0, rest: enc.encode(',"other_keys_can_be_added_here":"x"}') } });
+  // Unknown origin, other member order, no crossOrigin: raw.
+  for (const raw of [
+    `{"type":"webauthn.get","challenge":"${chal}","origin":"https://other.example","crossOrigin":false}`,
+    `{"challenge":"${chal}","type":"webauthn.get","origin":"http://localhost:3000","crossOrigin":false}`,
+    `{"type":"webauthn.get","challenge":"${chal}","origin":"http://localhost:3000"}`,
+  ]) {
+    assert.deepEqual(clientDataArg(enc.encode(raw), origins), { raw: enc.encode(raw) });
+  }
+  assert.deepEqual(clientDataArg(chrome), { raw: chrome });
 });
 
 test("chain tags are validated like the program does", () => {
@@ -73,7 +135,7 @@ test("precompile layout: one inline signature", async () => {
   const pk = new Uint8Array(33).fill(2);
   const sig = new Uint8Array(64).fill(1);
   const msg = await assertionMessage(new Uint8Array(37), new TextEncoder().encode("{}"));
-  const ix = secp256r1Instruction(pk, sig, msg);
+  const ix = secp256r1Instruction([{ pubkey: pk, signature: sig, message: msg }]);
   const d = new Uint8Array(ix.data);
   const u16 = (i: number) => d[i]! | (d[i + 1]! << 8);
   assert.equal(d[0], 1);
@@ -82,7 +144,75 @@ test("precompile layout: one inline signature", async () => {
   assert.equal(ix.keys.length, 0);
   // High-S is refused before it reaches the chain.
   const high = new Uint8Array(64).fill(0xff);
-  assert.throws(() => secp256r1Instruction(pk, high, msg));
+  assert.throws(() => secp256r1Instruction([{ pubkey: pk, signature: high, message: msg }]));
+});
+
+test("precompile layout: several signatures, identical messages stored once", async () => {
+  const pk = (n: number) => new Uint8Array(33).fill(n);
+  const sig = new Uint8Array(64).fill(1);
+  const m1 = await assertionMessage(new Uint8Array(37), new TextEncoder().encode("{}"));
+  const m2 = await assertionMessage(new Uint8Array(37).fill(9), new TextEncoder().encode("{}"));
+  const ix = secp256r1Instruction([
+    { pubkey: pk(2), signature: sig, message: m1 },
+    { pubkey: pk(3), signature: sig, message: m2 },
+    { pubkey: pk(4), signature: sig, message: m1 },
+  ]);
+  const d = new Uint8Array(ix.data);
+  const u16 = (i: number) => d[i]! | (d[i + 1]! << 8);
+  assert.equal(d[0], 3);
+  const keys = 2 + 3 * 14;
+  const msgs = keys + 3 * 97;
+  const off = (i: number) => [0, 2, 4, 6, 8, 10, 12].map((j) => u16(2 + 14 * i + j));
+  assert.deepEqual(off(0), [keys + 33, 0xffff, keys, 0xffff, msgs, 69, 0xffff]);
+  assert.deepEqual(off(1), [keys + 97 + 33, 0xffff, keys + 97, 0xffff, msgs + 69, 69, 0xffff]);
+  assert.deepEqual(off(2), [keys + 194 + 33, 0xffff, keys + 194, 0xffff, msgs, 69, 0xffff]);
+  assert.equal(d.length, msgs + 2 * 69);
+  assert.deepEqual(d.subarray(keys + 97, keys + 97 + 33), pk(3));
+  assert.throws(() => secp256r1Instruction([]));
+  assert.throws(() => secp256r1Instruction(Array(5).fill({ pubkey: pk(2), signature: sig, message: m1 })));
+});
+
+test("a 2-of-2 token payment fits in one transaction", async () => {
+  // Worst realistic case: distinct authenticatorData, both clientDataJSON
+  // with Chrome's extra member, a Solana Pay reference, the recipient's
+  // token account created in the same transaction, the relayer as payer.
+  const enc = new TextEncoder();
+  const origin = "https://wallet.niaraglobal.com";
+  const payer = Keypair.generate();
+  const cdj = (n: number) =>
+    enc.encode(
+      `{"type":"webauthn.get","challenge":"${"B".repeat(43)}","origin":"${origin}","crossOrigin":false` +
+        (n ? `,"other_keys_can_be_added_here":"do not compare clientDataJSON against a template. See https://goo.gl/yabPex"}` : "}"),
+    );
+  const der = Uint8Array.from(Buffer.from("3044022001010101010101010101010101010101010101010101010101010101010101010220" + "01".repeat(32), "hex"));
+  const approval = (n: number, extra: number) => ({
+    passkeyPubkey: new Uint8Array(33).fill(n + 2),
+    assertion: { authenticatorData: new Uint8Array(37).fill(n + 1), clientDataJSON: cdj(extra), signature: der },
+  });
+  for (const [x0, x1] of [[0, 0], [1, 0], [0, 1], [1, 1]] as const) {
+  const action: WalletAction = { kind: "transferToken", mint: key(20), recipient: key(21), amount: 10n ** 9n, decimals: 6, reference: key(22) };
+  const [pre, exec] = await ownerInstructions({
+    payer: payer.publicKey,
+    wallet: key(23),
+    action,
+    nonce: 1n,
+    expiresAt: 2n,
+    approvals: [approval(0, x0), approval(1, x1)],
+    origins: ["http://localhost:3000", origin],
+    accounts: { source: key(24), destination: key(25), tokenProgram: key(26) },
+  });
+  const ata = { programId: key(27), keys: [payer.publicKey, key(25), key(21), key(20), SystemProgram.programId, key(26)].map((k, i) => ({ pubkey: k, isSigner: i === 0, isWritable: i < 2 })), data: Buffer.from([1]) };
+  const msg = new TransactionMessage({ payerKey: payer.publicKey, recentBlockhash: key(28).toBase58(), instructions: [ata, pre, exec] }).compileToV0Message();
+  const tx = new VersionedTransaction(msg);
+  tx.sign([payer]);
+  let size = Infinity;
+  try {
+    size = tx.serialize().length;
+  } catch {
+    // web3.js refuses to serialize past the packet size
+  }
+  assert.ok(size <= 1232, `2-of-2 payment (extra members ${x0}/${x1}) is over 1232 bytes`);
+  }
 });
 
 // Cross-check against Anchor's own coder when the IDL is available.
@@ -112,6 +242,14 @@ test("instruction data matches Anchor's IDL coder", { skip: !existsSync(IDL_PATH
         return { RegisterAlias: { handle: a.handle } };
       case "removePasskey":
         return { RemovePasskey: { pubkey: Array.from(a.pubkey) } };
+      case "setPolicy":
+        return {
+          SetPolicy: {
+            threshold: a.threshold,
+            sol_high_value: a.solHighValue === null ? null : new BN(a.solHighValue.toString()),
+            high_values: a.highValues.map((h) => ({ mint: h.mint, amount: new BN(h.amount.toString()) })),
+          },
+        };
       default:
         throw new Error("not mapped");
     }
@@ -122,6 +260,8 @@ test("instruction data matches Anchor's IDL coder", { skip: !existsSync(IDL_PATH
     VECTOR_AGENT,
     { kind: "registerAlias", handle: "maria" },
     { kind: "removePasskey", pubkey: new Uint8Array(33).fill(3) },
+    VECTOR_POLICY,
+    { kind: "setPolicy", threshold: 1, solHighValue: null, highValues: [] },
   ];
   for (const a of actions) {
     const ours = await executeIx({
@@ -130,14 +270,14 @@ test("instruction data matches Anchor's IDL coder", { skip: !existsSync(IDL_PATH
       action: a,
       nonce: 5n,
       expiresAt: VECTOR_EXPIRES,
-      assertion: { authenticatorData: new Uint8Array([1, 2, 3]), clientDataJSON: new TextEncoder().encode("{}") },
+      clientData: [{ raw: new TextEncoder().encode("{}") }, { compact: { origin: 1, rest: new TextEncoder().encode("}") } }, { same: 0 }],
       accounts: { source: key(10), destination: key(11), tokenProgram: key(12) },
     });
     const theirs = coder.instruction.encode("execute", {
       action: toAnchor(a),
       nonce: new BN(5),
       expires_at: new BN(VECTOR_EXPIRES.toString()),
-      webauthn: { authenticator_data: Buffer.from([1, 2, 3]), client_data_json: Buffer.from("{}") },
+      client_data: [{ Raw: { 0: Buffer.from("{}") } }, { Compact: { origin: 1, rest: Buffer.from("}") } }, { Same: { 0: 0 } }],
     });
     assert.equal(hex(ours.data), hex(theirs), a.kind);
     assert.equal(hex(encodeAction(a)), hex(coder.types.encode("WalletAction", toAnchor(a))), a.kind);
@@ -163,7 +303,7 @@ test("instruction data matches Anchor's IDL coder", { skip: !existsSync(IDL_PATH
   await assert.rejects(initConfigIx({ admin: key(1), chainTag: "solana:devnet", relyingParties: [rps[0]!, rps[0]!] }));
   const ex = await executeIx({
     payer: key(9), wallet: key(8), action: { kind: "addPasskey", passkey: { pubkey: pk, credentialIdHash: new Uint8Array(32) } },
-    nonce: 0n, expiresAt: 0n, assertion: { authenticatorData: new Uint8Array(), clientDataJSON: new Uint8Array() },
+    nonce: 0n, expiresAt: 0n, clientData: [{ raw: new Uint8Array() }],
   });
 
   // Account order, signer and writable flags match the IDL for every instruction.

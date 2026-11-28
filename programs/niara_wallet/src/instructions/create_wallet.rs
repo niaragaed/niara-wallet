@@ -16,7 +16,7 @@ pub struct CreateWallet<'info> {
     #[account(
         init,
         payer = payer,
-        space = 8 + Wallet::INIT_SPACE,
+        space = WALLET_SPACE,
         seeds = [WALLET_SEED, &wallet_id(&pubkey)],
         bump
     )]
@@ -35,6 +35,9 @@ pub fn create_wallet_handler(
     wallet.passkeys = vec![Passkey { pubkey, credential_id_hash }];
     wallet.nonce = 0;
     wallet.bump = ctx.bumps.wallet;
+    wallet.approval_threshold = 1;
+    wallet.sol_high_value = None;
+    wallet.high_values = Vec::new();
     emit!(WalletCreated { wallet: wallet.key(), passkey: pubkey });
     Ok(())
 }

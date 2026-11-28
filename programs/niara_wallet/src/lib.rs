@@ -17,7 +17,7 @@ pub mod webauthn;
 pub use actions::WalletAction;
 pub use instructions::*;
 pub use state::*;
-pub use webauthn::WebAuthnAssertion;
+pub use webauthn::ClientDataJson;
 
 declare_id!("62hYjowYhyhzWNTxMeoNi4fzABn6LaS3qvGeCfitXYSA");
 
@@ -54,16 +54,19 @@ pub mod niara_wallet {
         instructions::create_wallet::create_wallet_handler(ctx, pubkey, credential_id_hash)
     }
 
-    /// Owner path: authorized only by a secp256r1 precompile instruction in
-    /// the same transaction (see `webauthn::verify_owner_assertion`).
+    /// Owner path: authorized only by one secp256r1 precompile instruction
+    /// in the same transaction carrying 1..=4 passkey signatures, one per
+    /// `client_data` entry (see `webauthn::verify_owner_assertions`).
+    /// Protected actions need the wallet's approval threshold of distinct
+    /// passkeys (see `WalletAction::required_approvals`).
     pub fn execute<'info>(
         ctx: Context<'info, Execute<'info>>,
         action: WalletAction,
         nonce: u64,
         expires_at: i64,
-        webauthn: WebAuthnAssertion,
+        client_data: Vec<ClientDataJson>,
     ) -> Result<()> {
-        instructions::execute::execute_handler(ctx, action, nonce, expires_at, webauthn)
+        instructions::execute::execute_handler(ctx, action, nonce, expires_at, client_data)
     }
 
     /// Agent path: token transfer within the agent's on-chain policy.

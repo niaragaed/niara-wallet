@@ -305,7 +305,7 @@ fn agent_cannot_use_owner_path() {
             action: a,
             nonce,
             expires_at: i64::MAX,
-            webauthn: niara_wallet::WebAuthnAssertion { authenticator_data: vec![], client_data_json: vec![] },
+            client_data: vec![],
         };
         let mut i = execute.clone();
         i.data = data.data();

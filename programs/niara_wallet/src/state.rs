@@ -11,6 +11,8 @@ pub const MAX_ORIGIN_LEN: usize = 96;
 pub const MAX_CHAIN_TAG_LEN: usize = 32;
 pub const MAX_AGENT_MINTS: usize = 4;
 pub const MAX_AGENT_RECIPIENTS: usize = 8;
+/// Per-mint high-value amounts a wallet can set (plus one for SOL).
+pub const MAX_HIGH_VALUE_MINTS: usize = 4;
 pub const MIN_HANDLE_LEN: usize = 3;
 pub const MAX_HANDLE_LEN: usize = 32;
 pub const SECONDS_PER_DAY: i64 = 86_400;
@@ -62,9 +64,22 @@ pub struct Passkey {
     pub credential_id_hash: [u8; 32],
 }
 
+/// Transfers of `mint` of at least `amount` (base units) are protected: they
+/// need `approval_threshold` distinct passkeys.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, InitSpace, Debug)]
+pub struct HighValue {
+    pub mint: Pubkey,
+    pub amount: u64,
+}
+
 /// Wallet PDA: ["wallet", id], id = sha256(first passkey pubkey). The id is
 /// kept even after that passkey is removed, so the address never changes.
 /// The PDA holds SOL directly and is the owner of the wallet's token accounts.
+///
+/// Layout history: wallets created before the approval policy existed are
+/// `LEGACY_WALLET_SPACE` bytes and end at `bump`. `Wallet::load` reads both
+/// sizes (legacy = threshold 1, no high-value amounts) and the first owner
+/// `execute` grows a legacy wallet to `WALLET_SPACE`.
 #[account]
 #[derive(InitSpace)]
 pub struct Wallet {
@@ -74,11 +89,77 @@ pub struct Wallet {
     /// Next nonce the owner path accepts.
     pub nonce: u64,
     pub bump: u8,
+    /// Distinct passkeys a protected action needs (1..=passkeys.len()).
+    pub approval_threshold: u8,
+    /// SOL transfers of at least this many lamports are protected.
+    pub sol_high_value: Option<u64>,
+    /// Token transfers at or above these amounts are protected (unique mints).
+    #[max_len(MAX_HIGH_VALUE_MINTS)]
+    pub high_values: Vec<HighValue>,
+}
+
+/// Account size of every wallet created from now on.
+pub const WALLET_SPACE: usize = 8 + Wallet::INIT_SPACE;
+/// Account size of wallets created before the approval policy (8 + id +
+/// passkeys + nonce + bump).
+pub const LEGACY_WALLET_SPACE: usize = 8 + 32 + 4 + MAX_PASSKEYS * Passkey::INIT_SPACE + 8 + 1;
+
+/// The fields of a legacy wallet, in their original order.
+#[derive(AnchorDeserialize)]
+struct LegacyWallet {
+    id: [u8; 32],
+    passkeys: Vec<Passkey>,
+    nonce: u64,
+    bump: u8,
 }
 
 impl Wallet {
     pub fn has_passkey(&self, pubkey: &[u8; P256_COMPRESSED_LEN]) -> bool {
         self.passkeys.iter().any(|p| &p.pubkey == pubkey)
+    }
+
+    /// Never below 1, also for a legacy wallet read field by field.
+    pub fn threshold(&self) -> u8 {
+        self.approval_threshold.max(1)
+    }
+
+    /// Reads a wallet account of either layout and checks owner,
+    /// discriminator and PDA. Returns the wallet and whether it is legacy
+    /// (and so must be grown before it is written back).
+    pub fn load(info: &AccountInfo) -> Result<(Wallet, bool)> {
+        require_keys_eq!(
+            *info.owner,
+            crate::ID,
+            anchor_lang::error::ErrorCode::AccountOwnedByWrongProgram
+        );
+        let data = info.try_borrow_data()?;
+        require!(
+            data.len() >= 8 && &data[..8] == Wallet::DISCRIMINATOR,
+            anchor_lang::error::ErrorCode::AccountDiscriminatorMismatch
+        );
+        let legacy = data.len() == LEGACY_WALLET_SPACE;
+        let wallet = if legacy {
+            let old = LegacyWallet::deserialize(&mut &data[8..])
+                .map_err(|_| error!(anchor_lang::error::ErrorCode::AccountDidNotDeserialize))?;
+            Wallet {
+                id: old.id,
+                passkeys: old.passkeys,
+                nonce: old.nonce,
+                bump: old.bump,
+                approval_threshold: 1,
+                sol_high_value: None,
+                high_values: Vec::new(),
+            }
+        } else {
+            Wallet::try_deserialize(&mut &data[..])?
+        };
+        let expected = Pubkey::create_program_address(
+            &[WALLET_SEED, &wallet.id, &[wallet.bump]],
+            &crate::ID,
+        )
+        .map_err(|_| error!(anchor_lang::error::ErrorCode::ConstraintSeeds))?;
+        require_keys_eq!(expected, info.key(), anchor_lang::error::ErrorCode::ConstraintSeeds);
+        Ok((wallet, legacy))
     }
 }
 
