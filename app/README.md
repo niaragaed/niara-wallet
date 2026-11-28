@@ -49,6 +49,12 @@ solana:<url-encoded https://wallet.niaraglobal.com/api/pay?recipient=<wallet>&am
 - Every parameter is checked by the server: the recipient must be an existing niara_wallet Wallet PDA, the mint the test USDT, the amount above 0 and at most 10,000 with 6 decimals, exactly one valid reference; `account` must be an on-curve key holding enough test USDT.
 - Stateless, open CORS (`GET`, `POST`, `OPTIONS`), rate limited per IP and per recipient. The relayer never pays: the payer pays the fee (and the recipient token account's rent if it does not exist yet).
 
+### Security and limitations: duplicate payments
+
+Before building a transaction, `POST /api/pay` asks the configured RPC for the newest signature on the charge `reference` (`getSignaturesForAddress`, limit 1, `confirmed`). If it succeeded the endpoint answers `409 { "error": "This charge has already been paid." }` and builds nothing; if the RPC call fails it answers `503` and builds nothing (fail closed).
+
+This guard runs **when the transaction is built**, not when it lands. Two wallets that fetch the transaction and confirm within a few seconds of each other can still both pay, and a wallet that already holds a built transaction can still send it. A full fix needs an on-chain charge account that the transfer program checks and closes atomically (post-hackathon). Until then the MCP `check_payment` tool lists every payment that credited the wallet and says plainly when a charge was paid more than once, with the total received.
+
 The static Receive QR has no amount, which a transaction request cannot express, so it stays a transfer request with the note "Phantom: use a Charge".
 
 ## Multi-device approval
