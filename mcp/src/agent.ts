@@ -590,8 +590,9 @@ export class NiaraAgent {
     const c = this.connection;
     const usdt = await this.usdt();
     const usdtAccount = associatedTokenAddress(wallet, usdt.mint, usdt.tokenProgram);
-    const sigs = (await c.getSignaturesForAddress(reference, { limit: 10 }, "confirmed")).filter((s) => !s.err);
+    const sigs = (await c.getSignaturesForAddress(reference, { limit: 25 }, "confirmed")).filter((s) => !s.err);
     let usedWithoutCredit = 0;
+    const payments: { signature: string; credit: { amount: bigint; mint: PublicKey | null; counterparty: PublicKey | null; time?: number | null }; received: string; decimals: number; asset: string; verdict: string; matches: boolean | null }[] = [];
     for (const s of sigs.reverse()) {
       const tx = await c.getTransaction(s.signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
       if (!tx || tx.meta?.err) continue;
@@ -617,22 +618,60 @@ export class NiaraAgent {
             ? `Matches the charge of ${charge.amount} ${asset}.`
             : `UNDERPAID: the charge was for ${charge.amount} ${asset}.`;
       }
+      payments.push({ signature: s.signature, credit, received, decimals, asset, verdict, matches });
+    }
+    const first = payments[0];
+    if (first && payments.length > 1) {
+      // One charge, several successful payments (e.g. a wallet that builds the transaction again): say so plainly.
+      const assets = new Set(payments.map((p) => p.asset));
+      const total = assets.size === 1 ? `${formatUnits(payments.reduce((n, p) => n + p.credit.amount, 0n), first.decimals)} ${first.asset}` : payments.map((p) => `${p.received} ${p.asset}`).join(" + ");
       return {
         text: [
-          `PAID: ${received} ${asset} received${credit.counterparty ? ` from ${credit.counterparty.toBase58()}` : ""}.`,
-          `Transaction: ${explorerTx(s.signature)}`,
-          verdict,
+          `PAID MORE THAN ONCE: this charge was paid ${payments.length} times. Total received: ${total}.`,
+          ...payments.map((p, i) => `${i + 1}. ${p.received} ${p.asset}${p.credit.counterparty ? ` from ${p.credit.counterparty.toBase58()}` : ""}: ${explorerTx(p.signature)} (${p.verdict})`),
+          "Tell the user: the extra payment(s) were not needed and may need to be refunded by the owner.",
         ].join("\n"),
         data: {
           found: true,
-          amount: received,
-          asset,
+          paidMoreThanOnce: true,
+          paymentCount: payments.length,
+          total,
+          payments: payments.map((p) => ({
+            amount: p.received,
+            asset: p.asset,
+            mint: p.credit.mint?.toBase58() ?? null,
+            from: p.credit.counterparty?.toBase58() ?? null,
+            signature: p.signature,
+            explorer: explorerTx(p.signature),
+            time: p.credit.time ? iso(p.credit.time) : null,
+            matchesCharge: p.matches,
+          })),
+          // The first payment, as before, so a caller that reads one payment still works.
+          amount: first.received,
+          asset: first.asset,
+          signature: first.signature,
+        },
+      };
+    }
+    if (first) {
+      const credit = first.credit;
+      return {
+        text: [
+          `PAID: ${first.received} ${first.asset} received${credit.counterparty ? ` from ${credit.counterparty.toBase58()}` : ""}.`,
+          `Transaction: ${explorerTx(first.signature)}`,
+          first.verdict,
+        ].join("\n"),
+        data: {
+          found: true,
+          paidMoreThanOnce: false,
+          amount: first.received,
+          asset: first.asset,
           mint: credit.mint?.toBase58() ?? null,
           from: credit.counterparty?.toBase58() ?? null,
-          signature: s.signature,
-          explorer: explorerTx(s.signature),
+          signature: first.signature,
+          explorer: explorerTx(first.signature),
           time: credit.time ? iso(credit.time) : null,
-          matchesCharge: matches,
+          matchesCharge: first.matches,
         },
       };
     }

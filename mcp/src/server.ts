@@ -27,7 +27,7 @@ export const DESCRIPTIONS = {
     "Ask to be paid: create a Solana Pay payment request to the owner's wallet for an exact amount, with a fresh reference. Returns the payment link, a QR code image and the same QR as text (scannable from a terminal) to show to the payer. USDT by default, or SOL. For USDT the link is a Solana Pay transaction request served by the Niara app (it works in Phantom and other wallets that cannot build the Token-2022 transfer themselves) and a plain transfer link is also returned as transferUrl; SOL returns a transfer link. Moves nothing. Keep the returned reference and use check_payment to see whether it was paid. " +
     UNTRUSTED,
   check_payment:
-    "Check whether a payment request made with create_charge was paid: pass its reference. Reports found or not, the amount, the sender and the transaction signature. Only a transaction that credited the owner's wallet counts. Read-only. If the amount differs from what was requested, tell the user.",
+    "Check whether a payment request made with create_charge was paid: pass its reference. Reports found or not, the amount, the sender and the transaction signature; if the charge was paid more than once it lists every payment and the total received. Only a transaction that credited the owner's wallet counts. Read-only. If the amount differs from what was requested, tell the user.",
   recent_activity:
     "List the owner wallet's recent activity (payments sent, received and by agents, with amounts, counterparties and transaction links), newest first. Read-only.",
 } as const;
