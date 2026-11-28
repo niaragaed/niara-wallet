@@ -1,7 +1,7 @@
 // Wallet activity, parsed from niara_wallet events (owner transfers are logged
 // with `emit!`, agent transfers through event CPI) plus plain incoming token
 // and SOL transfers (balance changes) that carry no program event.
-import { PublicKey, type VersionedTransactionResponse } from "@solana/web3.js";
+import { PublicKey, type Connection, type VersionedTransactionResponse } from "@solana/web3.js";
 import { connection } from "./chain.ts";
 import { ACTION_KINDS, DISC, decodeEvent, type ProgramEvent } from "./accounts.ts";
 import { base58Decode, equalBytes, fromBase64 } from "./bytes.ts";
@@ -63,7 +63,13 @@ function accountKeys(tx: VersionedTransactionResponse): PublicKey[] {
   return [...msg.staticAccountKeys, ...(loaded?.writable ?? []), ...(loaded?.readonly ?? [])];
 }
 
-function describe(tx: VersionedTransactionResponse, signature: string, wallet: PublicKey, tokenAccount: PublicKey): ActivityItem[] {
+/** What one transaction means for `wallet` (`tokenAccount` is its USDT account). */
+export function describeTransaction(
+  tx: VersionedTransactionResponse,
+  signature: string,
+  wallet: PublicKey,
+  tokenAccount: PublicKey,
+): ActivityItem[] {
   const base = { signature, time: tx.blockTime ?? null, ok: !tx.meta?.err };
   const items: ActivityItem[] = [];
   for (const ev of programEvents(tx)) {
@@ -122,8 +128,13 @@ function describe(tx: VersionedTransactionResponse, signature: string, wallet: P
   return items;
 }
 
-export async function fetchActivity(wallet: PublicKey, tokenAccount: PublicKey, limit = 15): Promise<ActivityItem[]> {
-  const c = connection();
+/** `c` defaults to the browser connection; the agent connector passes its own. */
+export async function fetchActivity(
+  wallet: PublicKey,
+  tokenAccount: PublicKey,
+  limit = 15,
+  c: Connection = connection(),
+): Promise<ActivityItem[]> {
   const [a, b] = await Promise.all([
     c.getSignaturesForAddress(wallet, { limit }),
     c.getSignaturesForAddress(tokenAccount, { limit }).catch(() => []),
@@ -137,7 +148,7 @@ export async function fetchActivity(wallet: PublicKey, tokenAccount: PublicKey, 
   for (const s of sigs) {
     const tx = await c.getTransaction(s.signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
     if (!tx || tx.meta?.err) continue;
-    out.push(...describe(tx, s.signature, wallet, tokenAccount));
+    out.push(...describeTransaction(tx, s.signature, wallet, tokenAccount));
   }
   return out;
 }

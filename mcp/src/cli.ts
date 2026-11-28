@@ -17,6 +17,30 @@ It is created on first run and never printed. Only the public key is shown.
 The agent pays its own network fees: fund the public key with about 0.02 devnet SOL.
 Testnet only: Solana devnet, test tokens with no value.`;
 
+async function serve(): Promise<number> {
+  // Loaded only here: `pubkey` and `help` stay instant and need no network.
+  const [{ Connection }, { StdioServerTransport }, { NiaraAgent }, { createServer }, { loadSettings }] = await Promise.all([
+    import("@solana/web3.js"),
+    import("@modelcontextprotocol/sdk/server/stdio.js"),
+    import("./agent.ts"),
+    import("./server.ts"),
+    import("./settings.ts"),
+  ]);
+  const settings = loadSettings();
+  // stdout belongs to the MCP protocol: every message of ours goes to stderr.
+  const { keypair, created, file } = loadOrCreateAgentKey();
+  if (created) {
+    console.error(`niara-agent: created a new agent key at ${file}`);
+    console.error(`niara-agent: public key ${keypair.publicKey.toBase58()}: the owner adds it in the app, and it needs about 0.02 devnet SOL for fees`);
+  }
+  const agent = new NiaraAgent({ settings, keypair, connection: new Connection(settings.rpcUrl, "confirmed") });
+  await createServer(agent).connect(new StdioServerTransport());
+  // Host only: an RPC URL may carry an API key in its path or query.
+  console.error(`niara-agent: ready (agent ${keypair.publicKey.toBase58()}, rpc ${new URL(settings.rpcUrl).host})`);
+  // Keep running until the client closes stdin.
+  return new Promise<number>((resolve) => process.stdin.on("close", () => resolve(0)));
+}
+
 async function main(argv: string[]): Promise<number> {
   const cmd = argv[0] ?? "serve";
   switch (cmd) {
@@ -29,6 +53,8 @@ async function main(argv: string[]): Promise<number> {
       );
       return 0;
     }
+    case "serve":
+      return serve();
     case "help":
     case "--help":
     case "-h":
