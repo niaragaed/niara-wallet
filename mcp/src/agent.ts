@@ -20,6 +20,7 @@ import { encodeTransactionRequest } from "../../app/src/lib/pay-request.ts";
 import { requiredApprovals } from "../../client/src/index.ts";
 import { SOL_DECIMALS, USDT_DECIMALS, explorerAddress, explorerTx } from "../../app/src/lib/config.ts";
 import { describeTxError } from "../../app/src/lib/program-errors.ts";
+import { requestShortLink } from "../../app/src/lib/short-link.ts";
 import { encodeSolanaPayUrl } from "../../app/src/lib/solana-pay.ts";
 import { associatedTokenAddress, createAtaIdempotentIx } from "../../app/src/lib/spl.ts";
 import { formatUnits, toBaseUnits } from "../../app/src/lib/units.ts";
@@ -72,14 +73,17 @@ export class NiaraAgent {
   readonly settings: Settings;
   readonly keypair: Keypair;
   readonly connection: Connection;
+  /** Used for the app's /api/short (injectable for tests). */
+  private readonly fetchImpl: typeof fetch;
   private walletCache: PublicKey | null = null;
   private checked = false;
   private readonly charges = new Map<string, Charge>();
 
-  constructor(p: { settings: Settings; keypair: Keypair; connection: Connection }) {
+  constructor(p: { settings: Settings; keypair: Keypair; connection: Connection; fetch?: typeof fetch }) {
     this.settings = p.settings;
     this.keypair = p.keypair;
     this.connection = p.connection;
+    this.fetchImpl = p.fetch ?? fetch;
   }
 
   get agentKey(): PublicKey {
@@ -349,9 +353,14 @@ export class NiaraAgent {
           };
     const expiresAt = BigInt(Math.floor(Date.now() / 1000) + APPROVAL_TTL_SECONDS);
     const a = encodeProposal({ wallet: p.wallet, agent: this.agentKey, action, expiresAt, note: p.note }, this.keypair.secretKey);
-    const link = `${this.settings.appUrl}/approve#a=${a}`;
-    // The owner's own policy decides how many of their devices must approve.
-    const owner = await fetchWalletAccount(this.connection, p.wallet);
+    const fullLink = `${this.settings.appUrl}/approve#a=${a}`;
+    // The owner's own policy decides how many of their devices must approve. The short link
+    // (at most 30 minutes) stands for the same signed request; without it the full link is used.
+    const [owner, short] = await Promise.all([
+      fetchWalletAccount(this.connection, p.wallet),
+      requestShortLink(this.settings.appUrl, fullLink, { fetch: this.fetchImpl }),
+    ]);
+    const link = short?.url ?? fullLink;
     const approvalsRequired = owner ? requiredApprovals(approvalPolicy(owner), action) : 1;
     const devices = owner?.passkeys.length ?? 1;
     const whatsapp = whatsappShareUrl(`Approval request from my AI agent: ${p.amountText} to ${p.recipientText}. ${link}`);
@@ -364,6 +373,9 @@ export class NiaraAgent {
         `NOT SENT. Nothing moved. ${decision.message}`,
         `The owner can approve this payment of ${p.amountText} to ${p.recipientText} with their passkey. Give the owner this link and tell them to open it and approve it:`,
         link,
+        ...(short
+          ? [`The short link works until ${short.expiresAt}; after that, or if it does not open, use the full link: ${fullLink}`]
+          : []),
         howMany,
         `To send it on WhatsApp: ${whatsapp}`,
         `The link is signed by this agent and expires at ${iso(expiresAt)}. The payment only happens if the owner approves it in the app.`,
@@ -373,6 +385,8 @@ export class NiaraAgent {
         status: "approval_required",
         reasons: decision.reasons,
         approvalLink: link,
+        fullApprovalLink: fullLink,
+        shortLinkExpiresAt: short?.expiresAt ?? null,
         approvalsRequired,
         whatsappLink: whatsapp,
         expiresAt: iso(expiresAt),

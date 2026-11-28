@@ -5,6 +5,8 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -15,6 +17,7 @@ import { decodeProposal } from "../../../app/src/lib/approval.ts";
 import { USDT_MINT } from "../../../app/src/lib/config.ts";
 import { isOwnPayLink, parsePayParams, transactionRequestLink } from "../../../app/src/lib/pay-request.ts";
 import { parseSolanaPayUrl } from "../../../app/src/lib/solana-pay.ts";
+import { fullPath, isShortLink, newShortId, parseFullLink, shortLinkTtl, type ShortTarget } from "../../../app/src/lib/short-link.ts";
 import {
   RPC,
   USDT,
@@ -36,6 +39,45 @@ import {
 /** The `a` request of an /approve#a=... link. */
 const fragmentParam = (url: string) => new URLSearchParams(new URL(url).hash.slice(1)).get("a")!;
 
+/**
+ * A stand-in for the app's short-link routes (POST /api/short, GET /a/<id>), built on the same library
+ * the app uses. `shortDown` makes /api/short fail, as an unreachable app would.
+ */
+const shortLinks = new Map<string, ShortTarget>();
+let shortDown = false;
+const app: Server = createServer((req, res) => {
+  const chunks: Buffer[] = [];
+  req.on("data", (d: Buffer) => chunks.push(d));
+  req.on("end", () => {
+    const url = new URL(req.url ?? "/", APP);
+    if (req.method === "POST" && url.pathname === "/api/short") {
+      if (shortDown) return void res.writeHead(503).end();
+      try {
+        const t = parseFullLink((JSON.parse(Buffer.concat(chunks).toString()) as { link: string }).link);
+        const ttl = shortLinkTtl(t, Math.floor(Date.now() / 1000));
+        const id = newShortId();
+        shortLinks.set(id, t);
+        res.writeHead(200, { "content-type": "application/json" });
+        return void res.end(JSON.stringify({ ok: true, url: `${APP}/a/${id}`, expiresAt: new Date(Date.now() + ttl * 1000).toISOString() }));
+      } catch (e) {
+        return void res.writeHead(400).end(String(e));
+      }
+    }
+    const t = req.method === "GET" && url.pathname.startsWith("/a/") ? shortLinks.get(url.pathname.slice(3)) : undefined;
+    if (t) return void res.writeHead(302, { location: `${APP}${fullPath(t)}` }).end();
+    res.writeHead(404).end();
+  });
+});
+await new Promise<void>((resolve) => app.listen(0, resolve)); // all interfaces: "localhost" may resolve to ::1
+const APP = `http://localhost:${(app.address() as AddressInfo).port}`;
+
+/** Where a short link redirects. */
+async function follow(short: string): Promise<string> {
+  const res = await fetch(short, { redirect: "manual" });
+  assert.equal(res.status, 302);
+  return res.headers.get("location")!;
+}
+
 const CLI = path.resolve(import.meta.dirname, "../../src/cli.ts");
 const authorityPath = process.env.NIARA_TEST_MINT_AUTHORITY;
 if (!authorityPath) throw new Error("set NIARA_TEST_MINT_AUTHORITY (run through `npm run test:integration`)");
@@ -47,7 +89,7 @@ const env = {
   NIARA_AGENT_HOME: home,
   NIARA_RPC_URL: RPC,
   NIARA_ALLOW_LOCAL_VALIDATOR: "1",
-  NIARA_APP_URL: "http://localhost:3000",
+  NIARA_APP_URL: APP,
 };
 delete (env as Record<string, string | undefined>).NIARA_WALLET; // found on-chain from the agent key
 
@@ -93,6 +135,7 @@ before(async () => {
 
 after(async () => {
   await client?.close();
+  app.close();
   rmSync(home, { recursive: true, force: true });
 });
 
@@ -166,9 +209,13 @@ test("over the per-payment limit: no transfer, an approval link instead", async 
   assert.equal(await usdtBalance(c, outsider.publicKey), before.outsider);
   assert.equal((await policyOf(c, wallet.address, agent))!.mints[0]!.spentToday, spentBefore);
 
-  // The link is the agent's signed request for exactly this payment.
-  const link = new URL(r.data.approvalLink);
-  assert.equal(link.origin + link.pathname, "http://localhost:3000/approve");
+  // A short link that opens the full one: the agent's signed request for exactly this payment.
+  assert.ok(isShortLink(r.data.approvalLink, APP), r.data.approvalLink);
+  assert.ok(r.text.includes(r.data.approvalLink) && r.text.includes(r.data.fullApprovalLink));
+  assert.ok(r.data.shortLinkExpiresAt);
+  assert.equal(await follow(r.data.approvalLink), r.data.fullApprovalLink);
+  const link = new URL(r.data.fullApprovalLink);
+  assert.equal(link.origin + link.pathname, `${APP}/approve`);
   assert.equal(link.search, "", "the request travels in the fragment only");
   const proposal = decodeProposal(fragmentParam(link.href), Math.floor(Date.now() / 1000));
   assert.ok(proposal.wallet.equals(wallet.address) && proposal.agent.equals(agent));
@@ -202,9 +249,23 @@ test("SOL always needs the owner: an approval link for a SOL transfer", async ()
   const before = BigInt(await c.getBalance(wallet.address));
   const r = await call("pay", { target: outsider.publicKey.toBase58(), amount: "0.1", mint: "SOL" });
   assert.equal(r.data.status, "approval_required");
-  const proposal = decodeProposal(fragmentParam(r.data.approvalLink), Math.floor(Date.now() / 1000));
+  const proposal = decodeProposal(fragmentParam(r.data.fullApprovalLink), Math.floor(Date.now() / 1000));
   assert.ok(proposal.action.kind === "transferSol" && proposal.action.lamports === 100_000_000n);
   assert.equal(BigInt(await c.getBalance(wallet.address)), before);
+});
+
+test("when the app cannot make a short link, the full approval link is used", async () => {
+  shortDown = true;
+  try {
+    const r = await call("pay", { target: outsider.publicKey.toBase58(), amount: "0.2", mint: "SOL" });
+    assert.equal(r.data.status, "approval_required");
+    assert.equal(r.data.approvalLink, r.data.fullApprovalLink);
+    assert.ok(r.data.approvalLink.startsWith(`${APP}/approve#a=`));
+    assert.equal(r.data.shortLinkExpiresAt, null);
+    assert.ok(new URL(r.data.whatsappLink).searchParams.get("text")!.includes(r.data.fullApprovalLink));
+  } finally {
+    shortDown = false;
+  }
 });
 
 test("create_charge returns the /api/pay transaction request and a QR for USDT, with the transfer link as a second field; check_payment sees the payment", async () => {
@@ -213,11 +274,11 @@ test("create_charge returns the /api/pay transaction request and a QR for USDT, 
     structuredContent: Record<string, any>;
   };
   const d = res.structuredContent;
-  // Primary: solana:<url-encoded http://localhost:3000/api/pay?...>, as the app's Charge screen builds it.
+  // Primary: solana:<url-encoded <app>/api/pay?...>, as the app's Charge screen builds it.
   assert.equal(d.kind, "transaction-request");
-  assert.match(d.url, /^solana:http%3A%2F%2Flocalhost%3A3000%2Fapi%2Fpay%3F/);
+  assert.ok(d.url.startsWith(`solana:${encodeURIComponent(`${APP}/api/pay?`)}`), d.url);
   const link = transactionRequestLink(d.url)!;
-  assert.ok(isOwnPayLink(link, ["http://localhost:3000"]));
+  assert.ok(isOwnPayLink(link, [APP]));
   const pay = parsePayParams(link.searchParams);
   assert.ok(pay.recipient.equals(wallet.address));
   assert.equal(pay.amount, USDT(12.5));
@@ -225,7 +286,7 @@ test("create_charge returns the /api/pay transaction request and a QR for USDT, 
   assert.equal(pay.message, "coffee");
   assert.equal(pay.label, "Niara Wallet");
   // The Pay screen's parser reads the same link.
-  const viaApp = parseSolanaPayUrl(d.url, ["http://localhost:3000"]);
+  const viaApp = parseSolanaPayUrl(d.url, [APP]);
   assert.ok(viaApp.recipient.equals(wallet.address) && viaApp.references[0]!.toBase58() === d.reference && viaApp.amount === "12.5");
   // Secondary: the plain transfer request.
   const req = parseSolanaPayUrl(d.transferUrl);
@@ -313,14 +374,17 @@ test("2-of-2 owner wallet with a daily allowance: pay says how many approvals th
   assert.equal(high.data.approvalsRequired, 2);
   assert.match(high.text, /requires 2 approvals \(2 of its 2 devices\)/);
   assert.match(high.text, /second link/);
-  assert.match(high.data.approvalLink, /^http:\/\/localhost:3000\/approve#a=/);
+  assert.ok(isShortLink(high.data.approvalLink, APP));
+  assert.ok(high.data.fullApprovalLink.startsWith(`${APP}/approve#a=`));
   const wa = new URL(high.data.whatsappLink);
   assert.equal(wa.origin + wa.pathname, "https://wa.me/");
+  // WhatsApp gets the short link.
   assert.ok(wa.searchParams.get("text")!.includes(high.data.approvalLink));
+  assert.ok(!wa.searchParams.get("text")!.includes(high.data.fullApprovalLink));
   assert.equal(await usdtBalance(c, wallet.address), before);
 
   // Both devices approve the agent's request: the payment goes through.
-  const proposal = decodeProposal(fragmentParam(high.data.approvalLink), Math.floor(Date.now() / 1000));
+  const proposal = decodeProposal(fragmentParam(high.data.fullApprovalLink), Math.floor(Date.now() / 1000));
   await ownerExecute(c, payer, wallet, proposal.action, {
     source: ata(wallet.address),
     destination: ata(outsider.publicKey),

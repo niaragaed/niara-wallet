@@ -221,7 +221,7 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
 
       {!result && !pending ? (
         <Card title={t.approve.shareRequest}>
-          <ShareLink url={window.location.href} message={t.approve.title} qr={false} testId="approve-share" />
+          <ShareLink url={window.location.href} message={t.approve.title} qr={false} shorten testId="approve-share" />
         </Card>
       ) : null}
     </div>

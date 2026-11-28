@@ -18,6 +18,7 @@ import type { Session } from "@/lib/session";
 import { PolicyForm, type SetPolicy } from "./policy";
 import { useI18n } from "./providers";
 import { ShareLink } from "./share";
+import { isShortLink } from "@/lib/short-link";
 import { Button, Card, Input, Notice, PageTitle, TxLink } from "./ui";
 
 export function SetupScreen({ session }: { session: Session }) {
@@ -67,7 +68,10 @@ export function SetupScreen({ session }: { session: Session }) {
     const s = pasted.trim();
     try {
       const u = new URL(s);
-      if (u.origin !== window.location.origin || u.pathname !== "/cosign" || !u.hash) throw new Error();
+      if (u.origin !== window.location.origin) throw new Error();
+      // A short link: the server redirects it to the /cosign link it stands for.
+      if (isShortLink(u.href, window.location.origin)) return window.location.assign(u.href);
+      if (u.pathname !== "/cosign" || !u.hash) throw new Error();
       router.push(`/cosign${u.hash}`);
     } catch {
       setError(t.setup.badLink);

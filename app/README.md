@@ -15,6 +15,7 @@ The production URL is https://wallet.niaraglobal.com. Locally it runs on http://
 | `/setup` | Finishes a wallet created for 2 to 4 devices: add the other devices, type the daily single-device allowances, send `SetPolicy`. Until then the wallet is shown as a 1-device wallet. |
 | `/join#w=<wallet>` | Opened on a new device: creates its passkey and shows a `/cosign` link for a device already on the wallet to approve adding it. |
 | `/cosign#<request>` | Multi-device approval. Shows exactly what will happen and which devices already approved, re-checks every approval locally, then adds this device's passkey and either sends the transaction or hands the link (QR, copy, WhatsApp) to the next device. |
+| `/a/<id>` | A short link (8 characters) for an `/approve` or `/cosign` link: redirects to the full link while it is valid (at most 30 minutes), else says it expired. |
 | `POST /api/relay` | Fee relayer (see below). |
 | `GET/POST /api/pay` | Solana Pay transaction request for a test-USDT charge (see below). |
 | `POST /api/faucet` | 100 test USDT per wallet per UTC day. |
@@ -60,6 +61,16 @@ When an action needs more devices, this device signs and shows an approval link 
 
 Transaction size: authenticatorData is not repeated, and clientDataJSON is sent in a compact form the program rebuilds. A 2-of-2 payment fits in every case measured, including Chrome's random extra clientDataJSON member and the recipient's token account created in the same transaction. With 3 or 4 approvals it fits only when the devices produce identical messages; otherwise the relayer refuses the transaction as too large.
 
+## Short links (`/api/short`, `/a/<id>`)
+
+An agent's approval link is about 560 characters, and a multi-device link longer. `POST /api/short { link }` takes an `/approve#a=…` or `/cosign#…` link and returns `{ url: "<origin>/a/<id>", expiresAt }`; `GET /a/<id>` answers with a 302 to the full link.
+
+- The server checks the request the way its page will (for an approval, the agent's ed25519 signature and expiry; for a multi-device link, its shape and expiry) and refuses any other link.
+- It stores the request in Upstash under a random 8-character base62 id, until the request expires and at most 30 minutes. Without Upstash it keeps them in the instance's memory, which only suits local development.
+- 30 requests per IP per 10 minutes.
+- The short link authorizes nothing: the page it opens decodes and verifies the same signed request as before, and the program checks it again. Unlike the full link, the request is stored on the server for that time.
+- The multi-device panels and the approve share box show the short link when the server makes one, else the full link. Pasting a short link in Setup works too.
+
 To make one: `node app/scripts/approval-link.ts <agent.json> --wallet <w> --to <r> --usdt 8 --note "…"`.
 
 ## Environment variables (Vercel: Project → Settings → Environment Variables)
@@ -69,7 +80,7 @@ To make one: `node app/scripts/approval-link.ts <agent.json> --wallet <w> --to <
 | `RELAYER_SECRET_KEY` | **secret** | yes | Fee payer key, as a JSON array or base58. Devnet only. Keep about 1 devnet SOL on it. |
 | `FAUCET_SECRET_KEY` | **secret** | for the faucet | Holds test USDT and a little SOL. Never a mint authority. Fill it with `scripts/fund-faucet.ts`. |
 | `SOLANA_RPC_URL` | **secret** | no | Server RPC for the relayer and faucet; may include an API key. Default: `https://api.devnet.solana.com`. |
-| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | **secret** | no | Shared rate-limit counters. Vercel's Upstash integration sets `KV_REST_API_URL` and `KV_REST_API_TOKEN`, which work too. Without them, limits are per instance. The daily caps that cost SOL are on-chain and don't depend on this. |
+| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | **secret** | no (yes for short links in production) | Shared rate-limit counters and the short-link store. Vercel's Upstash integration sets `KV_REST_API_URL` and `KV_REST_API_TOKEN`, which work too. Without them, limits are per instance. The daily caps that cost SOL are on-chain and don't depend on this. |
 | `NEXT_PUBLIC_SOLANA_RPC_URL` | public | no | Browser RPC. Must be a public endpoint. Default: `https://api.devnet.solana.com`. |
 | `NEXT_PUBLIC_USDT_MINT` | public | no | Default `8iWQ7VxYrkUv471vEoZ664eLwDzWinPiCJpRvcTUA24y`, the Exchange's mock USDT (Token-2022, 6 decimals). |
 | `NIARA_ALLOW_LOCAL_VALIDATOR` | test only | **never on Vercel** | Lets the relayer use a local validator, and only when `SOLANA_RPC_URL` is on 127.0.0.1. |

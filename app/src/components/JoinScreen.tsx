@@ -124,7 +124,7 @@ export function JoinScreen({ fragment }: { fragment: string }) {
           {!otherWallet && state === "waiting" && request ? (
             <>
               <Notice kind="info">{t.join.waiting}</Notice>
-              <ShareLink url={cosignUrl(window.location.origin, request)} message={t.cosign.shareText} testId="cosign-link" />
+              <ShareLink url={cosignUrl(window.location.origin, request)} message={t.cosign.shareText} shorten testId="cosign-link" />
             </>
           ) : null}
           {!otherWallet && state === "ready" ? (

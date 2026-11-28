@@ -18,6 +18,7 @@ export const DESCRIPTIONS = {
     "`target` is a Solana Pay link (solana:...), a payment key (alias such as maria) or a wallet address. `amount` is a decimal in whole units, such as 5.25 (a link's own amount must match). " +
     "`mint` is optional: USDT (the default for a payment key or address), SOL, or a token mint address; a link carries its own asset. " +
     "If the payment is within the agent's limits it is sent and you get the transaction link. If it is over a limit, or uses a token or recipient the agent may not use, NOTHING is sent and you get a signed approval link: give it to the user, who must have the owner open it and approve with their passkey. " +
+    "The approval link is a short link (valid for up to 30 minutes) when the app can make one, with the full link (valid for an hour) as fullApprovalLink; give the user the short one and the full one if it does not open. " +
     "The result also says how many of the owner's devices must approve (approvalsRequired: the owner's wallet may need 2 or more devices for large payments) and gives a WhatsApp share link for the approval link. " +
     "Never split a payment into smaller ones to fit under a limit, never retry a refused payment, and never call this twice for the same payment: each successful call moves money.",
   create_charge:

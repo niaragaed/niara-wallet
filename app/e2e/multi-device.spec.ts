@@ -58,6 +58,14 @@ async function payByAlias(page: Page, alias: string, amount: string) {
 }
 
 /** Device B opens the approval link shown on A and approves; the transaction is sent. */
+/** The multi-device link on `p`, once the server has shortened it (/a/<id>, which redirects to /cosign#...). */
+async function cosignLink(p: Page): Promise<string> {
+  await expect(p.getByTestId("cosign-link")).toHaveAttribute("data-link", "short");
+  const url = (await p.getByTestId("cosign-link-url").textContent())!.trim();
+  expect(url).toMatch(/^http:\/\/localhost:3000\/a\/[A-Za-z0-9]{8}$/);
+  return url;
+}
+
 async function approveOn(b: Page, url: string) {
   await b.goto("/");
   await b.goto(url);
@@ -97,9 +105,8 @@ test("1 device by default; 2 devices chosen at creation; daily single-device all
   // The second device joins: it creates its passkey and shows an approval link...
   await b.goto(joinUrl);
   await b.getByTestId("join-create").click();
-  const addUrl = (await b.getByTestId("cosign-link-url").textContent())!.trim();
-  expect(addUrl).toMatch(/^http:\/\/localhost:3000\/cosign#[A-Za-z0-9_-]+$/);
-  // ...that the first device opens (pasted into setup) and approves.
+  const addUrl = await cosignLink(b);
+  // ...that the first device opens (the short link pasted into setup) and approves.
   await a.getByTestId("setup-paste").fill(addUrl);
   await a.getByTestId("setup-open").click();
   await expect(a.getByTestId("cosign-action-label")).toHaveText("Add a device to this wallet");
@@ -132,8 +139,14 @@ test("1 device by default; 2 devices chosen at creation; daily single-device all
   await payByAlias(a, shopAlias, "3"); // 8 + 3 > 10
   const panel = a.getByTestId("cosign-panel");
   await expect(panel).toHaveAttribute("data-need", "2");
-  const payUrl = (await a.getByTestId("cosign-link-url").textContent())!.trim();
-  expect(new URL(payUrl).search).toBe(""); // the request is in the fragment only
+  const payUrl = await cosignLink(a);
+  // The short link redirects to the full one, whose request is in the fragment only.
+  const redirect = await a.request.get(payUrl, { maxRedirects: 0 });
+  expect(redirect.status()).toBe(302);
+  const full = new URL(redirect.headers()["location"]!);
+  expect(full.pathname).toBe("/cosign");
+  expect(full.search).toBe("");
+  expect(full.hash).toMatch(/^#[A-Za-z0-9_-]+$/);
   expect(await usdt(shopWallet)).toBe(8);
   await approveOn(b, payUrl);
   expect(await usdt(shopWallet)).toBe(11);
@@ -152,7 +165,7 @@ test("1 device by default; 2 devices chosen at creation; daily single-device all
   await a.getByTestId("agent-max").fill("1");
   await a.getByTestId("agent-cap").fill("2");
   await a.getByTestId("agent-save").click();
-  await approveOn(b, (await a.getByTestId("cosign-link-url").textContent())!.trim());
+  await approveOn(b, await cosignLink(a));
   await a.goto("/agents");
   const item = a.locator(`[data-testid=agent-item][data-agent="${agent.toBase58()}"]`);
   await expect(item).toHaveAttribute("data-status", "active");
