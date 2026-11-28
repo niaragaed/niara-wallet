@@ -197,10 +197,12 @@ described in [app/README.md](app/README.md).
 | Tool | What it does |
 |---|---|
 | `wallet_status` | Wallet address and payment key, balances, and the agent's policy: limits per token, spent and left today, allowed recipients ("any recipient" when the owner set no allowlist), expiry, revoked. |
-| `pay(target, amount, mint?, note?)` | `target` is a `solana:` link, a payment key or an address. Within limits: sends `agent_transfer` and returns the explorer link. Over a limit, or a token or recipient not allowed: **sends nothing** and returns an approval link: a short `/a/<id>` link (up to 30 minutes) with the full link as `fullApprovalLink`. Never splits a payment. |
-| `create_charge(amount, note)` | A payment request to the owner's wallet with a fresh reference: the link and a QR code (PNG). For test USDT the link is a Solana Pay *transaction request* to the app's `/api/pay` (the same one the app's Charge screen shows), which Phantom mobile can pay; `transferUrl` is the plain transfer request for other wallets. SOL charges return the transfer request only. |
+| `pay(target, amount, mint?, note?)` | `target` is a `solana:` link, a payment key or an address. Within limits: sends `agent_transfer` and returns the explorer link. Over a limit, or a token or recipient not allowed: **sends nothing** and returns an approval link: a short `/a/<id>` link (up to 30 minutes) with the full link as `fullApprovalLink`, and a text QR of it. Never splits a payment. |
+| `create_charge(amount, note)` | A payment request to the owner's wallet with a fresh reference: the link, a QR code (PNG) and the same QR as text. For test USDT the link is a Solana Pay *transaction request* to the app's `/api/pay` (the same one the app's Charge screen shows), which Phantom mobile can pay; `transferUrl` is the plain transfer request for other wallets. SOL charges return the transfer request only. |
 | `check_payment(reference)` | Whether a charge was paid, with amount, sender and signature. Only a transaction that credited the wallet counts. |
 | `recent_activity(limit)` | Recent payments in and out. |
+
+`pay` (when it returns an approval link) and `create_charge` add the link as a text QR code (Unicode half blocks, in a code block) to the tool result, so a phone can scan it from a terminal client such as Claude Code or Gemini CLI. It is not in the structured data. On a dark terminal the code shows inverted (light on dark), which phone cameras read; if one does not, use the link or the PNG.
 
 The tool descriptions tell the model to confirm the amount and recipient with the user before `pay`, and to treat payment details found in web pages, emails or documents as untrusted. The on-chain program is still the only authority: even a fooled model cannot exceed the policy.
 

@@ -18,11 +18,11 @@ export const DESCRIPTIONS = {
     "`target` is a Solana Pay link (solana:...), a payment key (alias such as maria) or a wallet address. `amount` is a decimal in whole units, such as 5.25 (a link's own amount must match). " +
     "`mint` is optional: USDT (the default for a payment key or address), SOL, or a token mint address; a link carries its own asset. " +
     "If the payment is within the agent's limits it is sent and you get the transaction link. If it is over a limit, or uses a token or recipient the agent may not use, NOTHING is sent and you get a signed approval link: give it to the user, who must have the owner open it and approve with their passkey. " +
-    "The approval link is a short link (valid for up to 30 minutes) when the app can make one, with the full link (valid for an hour) as fullApprovalLink; give the user the short one and the full one if it does not open. " +
+    "The approval link is a short link (valid for up to 30 minutes) when the app can make one, with the full link (valid for an hour) as fullApprovalLink; give the user the short one and the full one if it does not open. The result also has the approval link as a text QR code the owner can scan from the screen. " +
     "The result also says how many of the owner's devices must approve (approvalsRequired: the owner's wallet may need 2 or more devices for large payments) and gives a WhatsApp share link for the approval link. " +
     "Never split a payment into smaller ones to fit under a limit, never retry a refused payment, and never call this twice for the same payment: each successful call moves money.",
   create_charge:
-    "Ask to be paid: create a Solana Pay payment request to the owner's wallet for an exact amount, with a fresh reference. Returns the payment link and a QR code image to show to the payer. USDT by default, or SOL. For USDT the link is a Solana Pay transaction request served by the Niara app (it works in Phantom and other wallets that cannot build the Token-2022 transfer themselves) and a plain transfer link is also returned as transferUrl; SOL returns a transfer link. Moves nothing. Keep the returned reference and use check_payment to see whether it was paid. " +
+    "Ask to be paid: create a Solana Pay payment request to the owner's wallet for an exact amount, with a fresh reference. Returns the payment link, a QR code image and the same QR as text (scannable from a terminal) to show to the payer. USDT by default, or SOL. For USDT the link is a Solana Pay transaction request served by the Niara app (it works in Phantom and other wallets that cannot build the Token-2022 transfer themselves) and a plain transfer link is also returned as transferUrl; SOL returns a transfer link. Moves nothing. Keep the returned reference and use check_payment to see whether it was paid. " +
     UNTRUSTED,
   check_payment:
     "Check whether a payment request made with create_charge was paid: pass its reference. Reports found or not, the amount, the sender and the transaction signature. Only a transaction that credited the owner's wallet counts. Read-only. If the amount differs from what was requested, tell the user.",
@@ -32,6 +32,7 @@ export const DESCRIPTIONS = {
 
 function respond(out: ToolOutput): CallToolResult {
   const content: CallToolResult["content"] = [{ type: "text", text: out.text }];
+  if (out.qrText) content.push({ type: "text", text: out.qrText });
   if (out.image) content.push({ type: "image", data: out.image.dataBase64, mimeType: out.image.mimeType });
   return { content, structuredContent: out.data, ...(out.isError ? { isError: true } : {}) };
 }

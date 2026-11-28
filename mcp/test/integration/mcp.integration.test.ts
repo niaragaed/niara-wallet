@@ -35,6 +35,7 @@ import {
   usdtBalance,
   type TestWallet,
 } from "./helpers.ts";
+import { terminalQr } from "../../src/qr.ts";
 
 /** The `a` request of an /approve#a=... link. */
 const fragmentParam = (url: string) => new URLSearchParams(new URL(url).hash.slice(1)).get("a")!;
@@ -218,6 +219,8 @@ test("over the per-payment limit: no transfer, an approval link instead", async 
   assert.ok(r.text.includes(r.data.approvalLink) && r.text.includes(r.data.fullApprovalLink));
   assert.ok(r.data.shortLinkExpiresAt);
   assert.equal(await follow(r.data.approvalLink), r.data.fullApprovalLink);
+  // The short link as a text QR the owner can scan from the screen.
+  assert.ok(r.text.includes(await terminalQr(r.data.approvalLink)));
   const link = new URL(r.data.fullApprovalLink);
   assert.equal(link.origin + link.pathname, `${APP}/approve`);
   assert.equal(link.search, "", "the request travels in the fragment only");
@@ -266,6 +269,7 @@ test("when the app cannot make a short link, the full approval link is used", as
     assert.equal(r.data.approvalLink, r.data.fullApprovalLink);
     assert.ok(r.data.approvalLink.startsWith(`${APP}/approve#a=`));
     assert.equal(r.data.shortLinkExpiresAt, null);
+    assert.ok(r.text.includes(await terminalQr(r.data.fullApprovalLink)));
     assert.ok(new URL(r.data.whatsappLink).searchParams.get("text")!.includes(r.data.fullApprovalLink));
   } finally {
     shortDown = false;
@@ -292,6 +296,10 @@ test("create_charge returns the /api/pay transaction request and a QR for USDT, 
   // The Pay screen's parser reads the same link.
   const viaApp = parseSolanaPayUrl(d.url, [APP]);
   assert.ok(viaApp.recipient.equals(wallet.address) && viaApp.references[0]!.toBase58() === d.reference && viaApp.amount === "12.5");
+  // The same link as a text QR, scannable from a terminal.
+  const qr = await terminalQr(d.url);
+  assert.ok(res.content.some((p) => p.type === "text" && p.text!.includes(qr)));
+  assert.ok(!JSON.stringify(d).includes(qr), "the text QR is not in the structured data");
   // Secondary: the plain transfer request.
   const req = parseSolanaPayUrl(d.transferUrl);
   assert.ok(req.recipient.equals(wallet.address));

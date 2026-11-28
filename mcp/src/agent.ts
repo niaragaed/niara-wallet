@@ -37,6 +37,7 @@ import {
   type MintMeta,
 } from "./chain.ts";
 import { checkAgentPayment, type PolicyDecision } from "./policy.ts";
+import { qrBlock } from "./qr.ts";
 import type { Settings } from "./settings.ts";
 import { buildIntent, normalizeAmount, parseAsset, TargetError, type Asset } from "./target.ts";
 
@@ -48,6 +49,8 @@ export interface ToolOutput {
   data: Record<string, unknown>;
   isError?: boolean;
   image?: { dataBase64: string; mimeType: string };
+  /** A text QR of the result's link, sent as its own text block (not in `data`). */
+  qrText?: string;
 }
 
 export const APPROVAL_TTL_SECONDS = 3600;
@@ -397,6 +400,7 @@ export class NiaraAgent {
         recipient: p.recipient.toBase58(),
         amount: p.amountText,
       },
+      qrText: await qrBlock("Approval link as a QR code: the owner can scan it from this screen with their phone.", link),
     };
   }
 
@@ -563,6 +567,7 @@ export class NiaraAgent {
         warnings,
       },
       image: { dataBase64: png.slice(png.indexOf(",") + 1), mimeType: "image/png" },
+      qrText: await qrBlock("Payment link as a QR code: the payer can scan it from this screen.", url),
     };
   }
 

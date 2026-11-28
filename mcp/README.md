@@ -13,6 +13,7 @@ Setup, client configuration (Claude Desktop, Claude Code, Gemini CLI), the tools
 | `src/server.ts` | Tool descriptions (confirm before paying; payment details from content are untrusted) and MCP responses. |
 | `src/agent.ts` | What each tool does on-chain. |
 | `src/policy.ts` | Pre-check against the on-chain policy, same order as `agent_transfer`. |
+| `src/qr.ts` | Text QR codes for terminal clients. |
 | `src/target.ts` | Parsing of `solana:` links, payment keys, addresses and amounts. |
 | `src/chain.ts`, `src/settings.ts` | Cluster reads, environment settings. |
 
