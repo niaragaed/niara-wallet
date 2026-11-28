@@ -164,6 +164,105 @@ over-limit requests, a fee relayer that can only pay fees and rent, and a test
 USDT faucet. Environment variables, the relayer's rules and the tests are
 described in [app/README.md](app/README.md).
 
+## AI agent connector (MCP)
+
+`mcp/` is an [MCP](https://modelcontextprotocol.io) server (stdio) that lets an AI client such as Claude Desktop, Claude Code or Gemini CLI use a Niara Wallet **through an agent key, never the owner's passkey**. The model can pay only inside the limits the owner set on-chain. Anything above them comes back as a signed approval link that the owner approves with their passkey. Testnet only: Solana devnet.
+
+| Tool | What it does |
+|---|---|
+| `wallet_status` | Wallet address and payment key, balances, and the agent's policy: limits per token, spent and left today, expiry, revoked. |
+| `pay(target, amount, mint?, note?)` | `target` is a `solana:` link, a payment key or an address. Within limits: sends `agent_transfer` and returns the explorer link. Over a limit, or a token or recipient not allowed: **sends nothing** and returns an approval link. Never splits a payment. |
+| `create_charge(amount, note)` | A Solana Pay request to the owner's wallet with a fresh reference: the link and a QR code (PNG). |
+| `check_payment(reference)` | Whether a charge was paid, with amount, sender and signature. Only a transaction that credited the wallet counts. |
+| `recent_activity(limit)` | Recent payments in and out. |
+
+The tool descriptions tell the model to confirm the amount and recipient with the user before `pay`, and to treat payment details found in web pages, emails or documents as untrusted. The on-chain program is still the only authority: even a fooled model cannot exceed the policy.
+
+### Set up
+
+1. Install (Node 22.18 or later). The connector reuses the app's and the client's libraries, so install all three:
+
+   ```bash
+   (cd /path/to/niara-wallet && npm ci) && (cd /path/to/niara-wallet/app && npm ci) && (cd /path/to/niara-wallet/mcp && npm ci)
+   ```
+
+2. Show the agent's public key. The key is created on first run in `~/.niara-agent/key.json` (mode 0600; the folder can be changed with `NIARA_AGENT_HOME`). It is never printed: only the public key is.
+
+   ```bash
+   node /path/to/niara-wallet/mcp/src/cli.ts pubkey
+   ```
+
+3. In the Niara Wallet app, open **Agents**, add that public key and set its limits (per payment, per day, token, recipients, expiry).
+4. **Fund the agent key with about 0.02 devnet SOL.** The agent pays its own network fees (about 0.000005 SOL each) and, when a recipient has no account for the token yet, the rent to create it (about 0.002 SOL). The owner's wallet is not charged for either.
+5. Add the server to your client (below). Nothing else needs configuring when the agent key is registered on one wallet: the wallet is found on-chain. If it is on several, set `NIARA_WALLET` (an address or a payment key).
+
+Replace `/path/to/niara-wallet` with the real path.
+
+### Claude Desktop
+
+Edit `claude_desktop_config.json` (macOS: `~/Library/Application Support/Claude/`, Windows: `%APPDATA%\Claude\`), then restart Claude Desktop:
+
+```json
+{
+  "mcpServers": {
+    "niara-agent": {
+      "command": "node",
+      "args": ["/path/to/niara-wallet/mcp/src/cli.ts"],
+      "env": { "NIARA_WALLET": "maria" }
+    }
+  }
+}
+```
+
+### Claude Code
+
+```bash
+claude mcp add niara-agent --scope user --env NIARA_WALLET=maria -- node /path/to/niara-wallet/mcp/src/cli.ts
+```
+
+`--env NIARA_WALLET=...` is optional (see step 5). Check it with `claude mcp list`.
+
+### Gemini CLI
+
+Add to `~/.gemini/settings.json` (or `.gemini/settings.json` in a project):
+
+```json
+{
+  "mcpServers": {
+    "niara-agent": {
+      "command": "node",
+      "args": ["/path/to/niara-wallet/mcp/src/cli.ts"],
+      "env": { "NIARA_WALLET": "maria" }
+    }
+  }
+}
+```
+
+Do not set `"trust": true`: it would skip the client's confirmation before each tool call, which is a second safeguard on `pay`.
+
+### Settings
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `NIARA_WALLET` | found from the agent key | Wallet address or payment key the agent acts for. |
+| `NIARA_RPC_URL` | `https://api.devnet.solana.com` | Devnet RPC. The connector refuses any other cluster. |
+| `NIARA_APP_URL` | `https://wallet.niaraglobal.com` | Where approval links point (https, or localhost for development). |
+| `NIARA_AGENT_HOME` | `~/.niara-agent` | Folder of `key.json`. |
+
+### Hosted connector for ChatGPT and Grok: planned
+
+ChatGPT and Grok connect to MCP servers over the internet, not to a program on your machine, so they need a hosted connector. That changes the trust model: the agent key would have to live on a Niara server, so **Niara would hold a limited agent key** (not the owner's passkey, and never more than the on-chain policy allows). It is planned, not built. Until then the connector runs locally and the key stays on your machine.
+
+### Test
+
+```bash
+cd mcp
+npm test                  # unit tests: target parsing, policy pre-check, key file
+npm run test:integration  # starts a local validator: pays within limits, over limit returns a link and moves nothing, revoked is refused
+```
+
+The integration test needs the `solana` CLI and `target/deploy/niara_wallet.so`; see [app/e2e/README.md](app/e2e/README.md) for how the local validator is prepared.
+
 ## Repository
 
 ```
@@ -178,6 +277,7 @@ client/                  TypeScript helpers (no Anchor runtime needed)
   src/program.ts         PDAs, action encoding, payload hash, every instruction builder
   idl/niara_wallet.json  generated IDL (for Anchor-based apps)
 app/                     Next.js web app (devnet), see app/README.md
+mcp/                     MCP server for AI agents (agent key, pay within limits), see "AI agent connector"
 scripts/                 build and test wrappers (memory-capped), init-config.ts,
                          fund-faucet.ts, payload_vectors.py
 ```

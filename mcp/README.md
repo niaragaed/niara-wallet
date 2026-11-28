@@ -1,0 +1,28 @@
+# Niara agent connector (MCP)
+
+MCP server for the Niara Wallet on Solana devnet (testnet only). It lets an AI client pay from a wallet with an agent key and the limits the owner set on-chain.
+
+Setup, client configuration (Claude Desktop, Claude Code, Gemini CLI), the tools and the planned hosted connector are in the [root README](../README.md#ai-agent-connector-mcp).
+
+## Layout
+
+| File | What it does |
+|---|---|
+| `src/cli.ts` | `niara-agent` (serve, default) and `niara-agent pubkey`. |
+| `src/key.ts` | Agent key: created on first run, `key.json` 0600 in a 0700 folder, never printed. |
+| `src/server.ts` | Tool descriptions (confirm before paying; payment details from content are untrusted) and MCP responses. |
+| `src/agent.ts` | What each tool does on-chain. |
+| `src/policy.ts` | Pre-check against the on-chain policy, same order as `agent_transfer`. |
+| `src/target.ts` | Parsing of `solana:` links, payment keys, addresses and amounts. |
+| `src/chain.ts`, `src/settings.ts` | Cluster reads, environment settings. |
+
+Account decoders, Solana Pay, approval links and activity parsing are reused from `../app/src/lib`, and instruction builders from `../client`. Nothing is copied.
+
+## Rules the connector keeps
+
+- The secret key never leaves `key.json`: it is not printed, logged or returned by any tool. Errors are scrubbed of the RPC URL.
+- A payment the policy does not allow is never sent. The owner gets a signed approval link instead; a revoked, expired or unregistered agent gets a refusal and no link.
+- SOL is never paid by the agent (the program only lets agents move tokens): a SOL payment always becomes an approval link.
+- A `solana:` link whose amount or asset disagrees with the arguments is refused.
+- The program re-checks every limit; the pre-check only saves a fee and chooses between sending and asking.
+- If a payment was submitted but its confirmation can't be read, the result says so and tells the model not to resend.
