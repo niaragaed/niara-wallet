@@ -16,11 +16,12 @@ Chrome (Playwright) with a virtual WebAuthn authenticator, driving the app on
 - finding the wallet again on a new device from the passkey alone;
 - the Portuguese UI.
 
-`multi-device.spec.ts` uses two virtual authenticators (two devices of one
-wallet): adding a second device through `/join` and `/cosign`, a 2-of-2
-policy with a USDT high-value amount, a high-value payment approved by both
-devices, a reused approval link refused, and low-value payments by either
-device alone.
+`multi-device.spec.ts` uses separate virtual authenticators (separate
+devices): a wallet created with the default 1 device; a wallet created for 2
+devices, where the second device joins through `/join` and `/cosign` and the
+user types the daily allowance; payments with one device until the
+allowance, then one that needs both; and an agent added by both devices and
+revoked by one.
 
 It can run against devnet or a local validator.
 

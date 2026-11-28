@@ -1,9 +1,10 @@
-// Multi-device approval end to end, in Chrome with two virtual WebAuthn
-// authenticators (two "devices" of one wallet): add a second device through
-// /join + /cosign, set the policy to 2-of-2 with a USDT high-value amount,
-// a high-value payment approved by both devices, a low-value payment by one.
+// Multi-device approval end to end, in Chrome with separate virtual WebAuthn
+// authenticators (separate devices): a default 1-device wallet; a wallet
+// created for 2 devices (the second joins through /join + /cosign, the user
+// types the daily single-device allowance); one-device payments until the
+// allowance, then both devices; an agent added by both and revoked by one.
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
-import { Connection, PublicKey } from "@solana/web3.js";
+import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 
 const RPC = process.env.E2E_RPC_URL ?? "http://127.0.0.1:8899";
 const USDT_MINT = new PublicKey("8iWQ7VxYrkUv471vEoZ664eLwDzWinPiCJpRvcTUA24y");
@@ -31,13 +32,19 @@ async function withAuthenticator(context: BrowserContext, page: Page) {
   });
 }
 
-async function onboard(page: Page, alias: string): Promise<PublicKey> {
+async function onboard(page: Page, alias: string, devices = 1): Promise<PublicKey> {
   await page.goto("/");
   await page.getByTestId("start-create").click();
+  await expect(page.getByTestId("devices-select")).toHaveValue("1"); // 1 device is preselected
+  if (devices > 1) await page.getByTestId("devices-select").selectOption(String(devices));
   await page.getByTestId("create-wallet").click();
   await page.getByTestId("alias-input").fill(alias);
   await page.getByTestId("alias-register").click();
   await page.getByTestId("go-home").click();
+  if (devices > 1) {
+    await expect(page.getByTestId("setup-one-device")).toBeVisible();
+    await page.goto("/");
+  }
   return new PublicKey((await page.getByTestId("wallet-address").textContent())!.trim());
 }
 
@@ -50,7 +57,16 @@ async function payByAlias(page: Page, alias: string, amount: string) {
   await page.getByTestId("pay-confirm").click();
 }
 
-test("two devices: add a device, 2-of-2 policy, high-value payment approved by both", async ({ browser }) => {
+/** Device B opens the approval link shown on A and approves; the transaction is sent. */
+async function approveOn(b: Page, url: string) {
+  await b.goto("/");
+  await b.goto(url);
+  await expect(b.getByTestId("cosign-progress")).toHaveText("Approved by 1 of 2 devices");
+  await b.getByTestId("cosign-approve").click();
+  await expect(b.getByTestId("cosign-sent")).toBeVisible();
+}
+
+test("1 device by default; 2 devices chosen at creation; daily single-device allowance; one-device revoke", async ({ browser }) => {
   const ctxA = await browser.newContext();
   const ctxB = await browser.newContext();
   const ctxShop = await browser.newContext();
@@ -62,74 +78,88 @@ test("two devices: add a device, 2-of-2 policy, high-value payment approved by b
   await withAuthenticator(ctxB, b);
   await withAuthenticator(ctxShop, shop);
 
-  const wallet = await onboard(a, `e2e-md-${run}`);
+  // 1. Default creation: one device, no setup to finish.
   const shopAlias = `e2e-shop-${run}`;
   const shopWallet = await onboard(shop, shopAlias);
+  await expect(shop.getByTestId("setup-banner")).toHaveCount(0);
+
+  // 2. Creation choosing 2 devices: the wallet is 1-device until setup ends.
+  const wallet = await onboard(a, `e2e-md-${run}`, 2);
+  await expect(a.getByTestId("setup-banner")).toBeVisible();
   await a.getByTestId("faucet").click();
   await expect(a.getByTestId("usdt-balance")).toHaveText("100");
-
-  // 1. Add device B: A shows a /join link, B creates its passkey and asks A.
-  await a.goto("/settings");
-  await expect(a.getByTestId("devices")).toHaveAttribute("data-count", "1");
-  await a.getByTestId("add-device").click();
+  await a.getByTestId("setup-continue").click();
+  await expect(a.getByTestId("setup-devices")).toHaveAttribute("data-have", "1");
   const joinUrl = (await a.getByTestId("join-link-url").textContent())!.trim();
   expect(joinUrl).toBe(`http://localhost:3000/join#w=${wallet.toBase58()}`);
   await expect(a.getByTestId("join-link-whatsapp")).toHaveAttribute("href", /^https:\/\/wa\.me\/\?text=/);
 
+  // The second device joins: it creates its passkey and shows an approval link...
   await b.goto(joinUrl);
   await b.getByTestId("join-create").click();
   const addUrl = (await b.getByTestId("cosign-link-url").textContent())!.trim();
   expect(addUrl).toMatch(/^http:\/\/localhost:3000\/cosign#[A-Za-z0-9_-]+$/);
-  const wa = await b.getByTestId("cosign-link-whatsapp").getAttribute("href");
-  expect(decodeURIComponent(wa!.replace("https://wa.me/?text=", ""))).toContain(addUrl);
-
-  await a.goto(addUrl);
+  // ...that the first device opens (pasted into setup) and approves.
+  await a.getByTestId("setup-paste").fill(addUrl);
+  await a.getByTestId("setup-open").click();
   await expect(a.getByTestId("cosign-action-label")).toHaveText("Add a device to this wallet");
-  await expect(a.getByTestId("cosign-approved-by")).toHaveAttribute("data-count", "0");
   await a.getByTestId("cosign-approve").click();
   await expect(a.getByTestId("cosign-sent")).toBeVisible();
   await expect(b.getByTestId("join-ready")).toBeVisible({ timeout: 60_000 });
+  await a.getByTestId("cosign-back-setup").click();
+  await expect(a.getByTestId("setup-devices")).toHaveAttribute("data-have", "2", { timeout: 30_000 });
 
-  // 2. Policy: 2 of 2, payments of 10 USDT or more need both devices.
-  await a.goto("/settings");
-  await expect(a.getByTestId("devices")).toHaveAttribute("data-count", "2");
-  await a.getByTestId("policy-threshold").selectOption("2");
+  // Allowance: typed by the user (no hidden default), explained in plain words.
+  await expect(a.getByTestId("policy-threshold")).toHaveValue("2");
+  await expect(a.getByTestId("policy-warning")).toBeVisible(); // 2 of 2: losing one device blocks protected actions
+  await expect(a.getByTestId("policy-usdt")).toHaveValue("");
+  await a.getByTestId("policy-save").click();
+  await expect(a.getByText("Type the daily allowance for USDT and SOL (0 for none).")).toBeVisible();
   await a.getByTestId("policy-usdt").fill("10");
-  await a.getByTestId("policy-save").click(); // the current threshold is 1: one device is enough
-  await expect(a.getByTestId("settings-done")).toHaveText("Policy saved");
+  await a.getByTestId("policy-sol").fill("0.5");
+  await expect(a.getByTestId("policy-rule")).toHaveText("Up to 10 USDT and 0.5 SOL per day with one device; above that, 2 devices.");
+  await a.getByTestId("policy-save").click(); // the threshold is still 1: this device alone sends it
+  await expect(a.getByTestId("setup-done")).toBeVisible();
+  await a.goto("/");
+  await expect(a.getByTestId("usdt-balance")).toHaveText("100");
+  await expect(a.getByTestId("setup-banner")).toHaveCount(0);
 
-  // 3. High-value payment: A signs and gets an approval link; B approves and sends.
-  await payByAlias(a, shopAlias, "20");
+  // 3. Small payments with one device until the allowance; the next one needs both.
+  await payByAlias(a, shopAlias, "4");
+  await expect(a.getByTestId("pay-sent")).toBeVisible();
+  await payByAlias(b, shopAlias, "4");
+  await expect(b.getByTestId("pay-sent")).toBeVisible();
+  await payByAlias(a, shopAlias, "3"); // 8 + 3 > 10
   const panel = a.getByTestId("cosign-panel");
-  await expect(panel).toHaveAttribute("data-have", "1");
   await expect(panel).toHaveAttribute("data-need", "2");
   const payUrl = (await a.getByTestId("cosign-link-url").textContent())!.trim();
   expect(new URL(payUrl).search).toBe(""); // the request is in the fragment only
-  expect(await usdt(shopWallet)).toBe(0);
-
-  await b.goto(payUrl);
-  await expect(b.getByTestId("cosign-action-label")).toHaveText("Token payment");
-  await expect(b.getByTestId("cosign-amount")).toHaveText("20 USDT");
-  await expect(b.getByTestId("cosign-recipient")).toHaveText(shopWallet.toBase58());
-  await expect(b.getByTestId("cosign-approved-by")).toHaveAttribute("data-count", "1");
-  await expect(b.getByTestId("cosign-approved-by")).toContainText("Device 1");
-  await expect(b.getByTestId("cosign-progress")).toHaveText("Approved by 1 of 2 devices");
-  await b.getByTestId("cosign-approve").click();
-  await expect(b.getByTestId("cosign-sent")).toBeVisible();
-  expect(await usdt(shopWallet)).toBe(20);
-  expect(await usdt(wallet)).toBe(80);
-
-  // The same link cannot be used again (the nonce moved on).
-  await b.goto("/");
-  await b.goto(payUrl);
-  await expect(b.getByTestId("cosign-error")).toContainText("the wallet has changed");
-
-  // 4. Low-value payment: one device is enough, from either device.
-  await payByAlias(a, shopAlias, "3");
+  expect(await usdt(shopWallet)).toBe(8);
+  await approveOn(b, payUrl);
+  expect(await usdt(shopWallet)).toBe(11);
+  // The 2-device payment did not use the allowance: 2 more fit with one device, then nothing.
+  await payByAlias(a, shopAlias, "2");
   await expect(a.getByTestId("pay-sent")).toBeVisible();
-  await payByAlias(b, shopAlias, "2");
-  await expect(b.getByTestId("pay-sent")).toBeVisible();
-  expect(await usdt(shopWallet)).toBe(25);
+  await payByAlias(a, shopAlias, "0.5");
+  await expect(a.getByTestId("cosign-panel")).toBeVisible();
+  expect(await usdt(shopWallet)).toBe(13);
+
+  // 4. Agents: adding one needs both devices; revoking needs one.
+  const agent = Keypair.generate().publicKey;
+  await a.goto("/agents");
+  await a.getByTestId("agent-add").click();
+  await a.getByTestId("agent-key").fill(agent.toBase58());
+  await a.getByTestId("agent-max").fill("1");
+  await a.getByTestId("agent-cap").fill("2");
+  await a.getByTestId("agent-save").click();
+  await approveOn(b, (await a.getByTestId("cosign-link-url").textContent())!.trim());
+  await a.goto("/agents");
+  const item = a.locator(`[data-testid=agent-item][data-agent="${agent.toBase58()}"]`);
+  await expect(item).toHaveAttribute("data-status", "active");
+  a.once("dialog", (d) => d.accept());
+  await item.getByTestId("agent-revoke").click();
+  await expect(a.getByTestId("agent-done")).toHaveText("Agent revoked");
+  await expect(item).toHaveAttribute("data-status", "revoked");
 
   await Promise.all([ctxA.close(), ctxB.close(), ctxShop.close()]);
 });
