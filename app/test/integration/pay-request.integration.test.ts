@@ -21,6 +21,7 @@ const funder = Keypair.generate();
 const buyer = Keypair.generate();
 let wallet: PublicKey;
 
+const refused = (code: string) => (e: unknown) => e instanceof PayRequestError && e.code === code;
 const USDT = (n: number) => BigInt(Math.round(n * 1_000_000));
 const ata = (owner: PublicKey) => associatedTokenAddress(owner, USDT_MINT, TOKEN_2022_PROGRAM_ID);
 async function balance(owner: PublicKey): Promise<bigint> {
@@ -83,13 +84,14 @@ test("the built Token-2022 transaction simulates, then pays the wallet exactly, 
   const found = await c.getSignaturesForAddress(reference, {}, "confirmed");
   assert.deepEqual(found.map((s) => s.signature), [sig]);
 
+  // The same charge asked again after it was paid: refused, nothing built (what /api/pay answers with 409).
+  await assert.rejects(buildPayTransaction(c, params(wallet, "12.5", reference), buyer.publicKey), refused("already-paid"));
+
   // Second payment: the token account exists, CreateIdempotent is a no-op.
   const again = Transaction.from(Buffer.from((await buildPayTransaction(c, params(wallet, "2"), buyer.publicKey)).transaction, "base64"));
   again.partialSign(buyer);
   assert.equal((await c.simulateTransaction(again)).value.err, null);
 });
-
-const refused = (code: string) => (e: unknown) => e instanceof PayRequestError && e.code === code;
 
 test("a recipient that is not a niara_wallet PDA is refused", async () => {
   await assert.rejects(buildPayTransaction(c, params(funder.publicKey, "1"), buyer.publicKey), refused("not-a-wallet"));

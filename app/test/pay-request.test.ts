@@ -12,7 +12,7 @@ import {
   payLink,
   transactionRequestLink,
 } from "../src/lib/pay-request.ts";
-import { buildPayTransaction, parseAccount } from "../src/lib/server/pay-transaction.ts";
+import { ALREADY_PAID, assertChargeUnpaid, buildPayTransaction, parseAccount, payMessage } from "../src/lib/server/pay-transaction.ts";
 
 const recipient = Keypair.generate().publicKey;
 const reference = Keypair.generate().publicKey;
@@ -68,6 +68,7 @@ function fakeConnection(accounts: Map<string, { owner: PublicKey; data: Uint8Arr
       const a = accounts.get(k.toBase58());
       return a ? { ...a, lamports: 1, executable: false, rentEpoch: 0 } : null;
     },
+    getSignaturesForAddress: async () => [],
     getLatestBlockhash: async () => ({ blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: 1 }),
   } as unknown as Connection;
 }
@@ -83,4 +84,38 @@ test("the builder refuses a recipient that is not a Niara wallet", async () => {
   await assert.rejects(buildPayTransaction(fakeConnection(accounts), p, payer), (e: unknown) => e instanceof PayRequestError && e.code === "not-a-wallet");
   await assert.rejects(buildPayTransaction(fakeConnection(accounts), p, recipient), PayRequestError);
   // The transaction it builds is checked on a local validator: test/integration/pay-request.integration.test.ts.
+});
+
+// The duplicate-payment guard, with a mocked RPC (/api/pay maps already-paid to 409 and rpc-unavailable to 503).
+const rpc = (getSignaturesForAddress: (...a: unknown[]) => Promise<unknown>) => ({ getSignaturesForAddress }) as unknown as Connection;
+
+test("a reference with a successful signature is refused as already paid", async () => {
+  let args: unknown[] = [];
+  const c = rpc(async (...a) => ((args = a), [{ signature: "s", err: null }]));
+  await assert.rejects(assertChargeUnpaid(c, reference), (e: unknown) => e instanceof PayRequestError && e.code === "already-paid" && e.message === ALREADY_PAID);
+  assert.ok((args[0] as PublicKey).equals(reference));
+  assert.deepEqual(args[1], { limit: 1 });
+});
+
+test("buildPayTransaction stops at the guard: nothing else is read when the charge is paid", async () => {
+  const c = rpc(async () => [{ signature: "s", err: null }]);
+  await assert.rejects(buildPayTransaction(c, parsePayParams(q(good)), Keypair.generate().publicKey), (e: unknown) => e instanceof PayRequestError && e.code === "already-paid");
+});
+
+test("an unpaid reference (none, or only a failed attempt) passes the guard", async () => {
+  await assertChargeUnpaid(rpc(async () => []), reference);
+  await assertChargeUnpaid(rpc(async () => [{ signature: "s", err: { InstructionError: [0, "Custom"] } }]), reference);
+});
+
+test("if the RPC fails the guard fails closed", async () => {
+  const c = rpc(async () => {
+    throw new Error("503 from https://rpc.example/?api-key=SECRET");
+  });
+  await assert.rejects(assertChargeUnpaid(c, reference), (e: unknown) => e instanceof PayRequestError && e.code === "rpc-unavailable" && !e.message.includes("SECRET"));
+  await assert.rejects(buildPayTransaction(c, parsePayParams(q(good)), Keypair.generate().publicKey), (e: unknown) => e instanceof PayRequestError && e.code === "rpc-unavailable");
+});
+
+test("the response message says what is being paid", () => {
+  assert.equal(payMessage(parsePayParams(q(good))), "Paying 12.5 USDT to Niara Wallet");
+  assert.equal(payMessage(parsePayParams(q({ ...good, message: "Lunch" }))), "Paying 12.5 USDT to Niara Wallet: Lunch");
 });
