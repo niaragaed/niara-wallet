@@ -1,0 +1,354 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { AtSign, ClipboardPaste, ScanLine } from "lucide-react";
+import type { PublicKey } from "@solana/web3.js";
+import { SOL_DECIMALS, USDT_MINT, USDT_SYMBOL } from "@/lib/config";
+import { aliasesOf, fetchBalances, fetchMint, resolveAlias, connection, type TokenMeta } from "@/lib/chain";
+import { errorText } from "@/lib/error-text";
+import { associatedTokenAddress, decodeTokenAccount } from "@/lib/spl";
+import { normalizeHandle, type WalletAction } from "@/lib/niara";
+import { runOwnerAction, tokenTransferPlan } from "@/lib/owner";
+import { parseSolanaPayUrl, SolanaPayError, type TransferRequest } from "@/lib/solana-pay";
+import { formatUnits, toBaseUnits } from "@/lib/units";
+import type { Session } from "@/lib/session";
+import { useI18n } from "./providers";
+import { QrScanner } from "./qr";
+import { Button, Card, Field, Input, Mono, Notice, PageTitle, Row, TxLink, short } from "./ui";
+
+type Tab = "scan" | "paste" | "alias";
+
+interface Draft {
+  request: TransferRequest;
+  /** Payment key the user typed, or the recipient's own key if it has one. */
+  recipientAlias: string | null;
+  token: TokenMeta | null; // null = SOL
+  /** Amount fixed by the link (base units), if any. */
+  fixedAmount: bigint | null;
+}
+
+function symbolOf(token: TokenMeta | null): string {
+  if (!token) return "SOL";
+  return token.mint.equals(USDT_MINT) ? USDT_SYMBOL : short(token.mint.toBase58());
+}
+
+export function PayScreen({ session }: { session: Session }) {
+  const { t } = useI18n();
+  const [tab, setTab] = useState<Tab>("paste");
+  const [link, setLink] = useState("");
+  const [aliasInput, setAliasInput] = useState("");
+  const [aliasAsset, setAliasAsset] = useState<"USDT" | "SOL">("USDT");
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [amountInput, setAmountInput] = useState("");
+  const [balance, setBalance] = useState<bigint | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [sent, setSent] = useState<string | null>(null);
+  const [cameraFailed, setCameraFailed] = useState(false);
+
+  const openRequest = useCallback(
+    async (request: TransferRequest, typedAlias: string | null) => {
+      setError(null);
+      setSent(null);
+      try {
+        if (request.references.length > 1) throw new Error(t.pay.multipleReferences);
+        if (request.recipient.equals(session.wallet)) throw new Error(t.pay.selfPayment);
+        let token: TokenMeta | null = null;
+        if (request.splToken) {
+          try {
+            token = await fetchMint(request.splToken);
+          } catch {
+            throw new Error(t.pay.unsupportedToken);
+          }
+        }
+        const decimals = token ? token.decimals : SOL_DECIMALS;
+        const fixedAmount = request.amount !== undefined ? toBaseUnits(request.amount, decimals) : null;
+        const recipientAlias = typedAlias ?? (await aliasesOf(request.recipient).catch(() => []))[0]?.handle ?? null;
+        setDraft({ request, recipientAlias, token, fixedAmount });
+        setAmountInput("");
+      } catch (e) {
+        setError(errorText(e, t));
+      }
+    },
+    [session.wallet, t],
+  );
+
+  function readLink(text: string) {
+    try {
+      openRequest(parseSolanaPayUrl(text), null);
+    } catch (e) {
+      if (e instanceof SolanaPayError) {
+        setError(e.code === "transaction-request" ? t.pay.transactionRequest : t.pay.invalidLink);
+      } else setError(t.pay.invalidLink);
+    }
+  }
+
+  const onScan = useCallback((text: string) => {
+    setTab("paste");
+    setLink(text);
+    readLink(text);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const onCameraError = useCallback(() => setCameraFailed(true), []);
+
+  async function findAlias() {
+    setError(null);
+    let handle: string;
+    try {
+      handle = normalizeHandle(aliasInput.trim().replace(/^@/, ""));
+    } catch {
+      setError(t.onboarding.aliasInvalid);
+      return;
+    }
+    const a = await resolveAlias(handle).catch(() => null);
+    if (!a) {
+      setError(t.pay.aliasNotFound);
+      return;
+    }
+    openRequest({ recipient: a.wallet, references: [], splToken: aliasAsset === "USDT" ? USDT_MINT : undefined }, handle);
+  }
+
+  // Balance of the asset being paid.
+  useEffect(() => {
+    if (!draft) return;
+    let live = true;
+    (async () => {
+      if (draft.token) {
+        const ata = associatedTokenAddress(session.wallet, draft.token.mint, draft.token.tokenProgram);
+        const info = await connection().getAccountInfo(ata);
+        if (live) setBalance(info ? decodeTokenAccount(info.data).amount : 0n);
+      } else {
+        const b = await fetchBalances(session.wallet);
+        if (live) setBalance(b.lamports > b.rentReserve ? b.lamports - b.rentReserve : 0n);
+      }
+    })().catch(() => live && setBalance(null));
+    return () => {
+      live = false;
+    };
+  }, [draft, session.wallet]);
+
+  const decimals = draft ? (draft.token ? draft.token.decimals : SOL_DECIMALS) : 0;
+  let amount: bigint | null = draft?.fixedAmount ?? null;
+  if (draft && draft.fixedAmount === null && amountInput.trim() !== "") {
+    try {
+      amount = toBaseUnits(amountInput.replace(",", "."), decimals);
+    } catch {
+      amount = null;
+    }
+  }
+  const insufficient = amount !== null && balance !== null && amount > balance;
+
+  async function pay() {
+    if (!draft || amount === null || amount <= 0n) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const reference = draft.request.references[0] ?? null;
+      const recipient: PublicKey = draft.request.recipient;
+      let sig: string;
+      if (draft.token) {
+        const plan = await tokenTransferPlan(session.wallet, recipient, draft.token.mint);
+        const action: WalletAction = {
+          kind: "transferToken",
+          mint: draft.token.mint,
+          recipient,
+          amount,
+          decimals: draft.token.decimals,
+          reference,
+        };
+        sig = await runOwnerAction(session, action, { accounts: plan.accounts, before: plan.before });
+      } else {
+        sig = await runOwnerAction(session, { kind: "transferSol", recipient, lamports: amount, reference });
+      }
+      setSent(sig);
+    } catch (e) {
+      setError(errorText(e, t));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const tabs: { key: Tab; label: string; icon: typeof ScanLine }[] = [
+    { key: "scan", label: t.pay.scan, icon: ScanLine },
+    { key: "paste", label: t.pay.paste, icon: ClipboardPaste },
+    { key: "alias", label: t.pay.alias, icon: AtSign },
+  ];
+
+  return (
+    <div className="mx-auto max-w-xl space-y-6">
+      <PageTitle>{t.pay.title}</PageTitle>
+
+      {!draft ? (
+        <Card>
+          <div role="tablist" className="mb-5 grid grid-cols-3 gap-1 rounded-md bg-bg-base p-1">
+            {tabs.map(({ key, label, icon: Icon }) => (
+              <button
+                key={key}
+                role="tab"
+                type="button"
+                aria-selected={tab === key}
+                onClick={() => {
+                  setTab(key);
+                  setError(null);
+                  setCameraFailed(false);
+                }}
+                className={`flex items-center justify-center gap-1.5 rounded-sm px-2 py-2 text-sm ${
+                  tab === key ? "bg-bg-elevated text-text-primary" : "text-text-muted hover:text-text-primary"
+                }`}
+                data-testid={`pay-tab-${key}`}
+              >
+                <Icon className="h-4 w-4" aria-hidden="true" />
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {tab === "scan" ? (
+            <div className="space-y-3">
+              <p className="text-sm text-text-secondary">{t.pay.scanHelp}</p>
+              {cameraFailed ? <Notice kind="warning">{t.pay.cameraError}</Notice> : <QrScanner onResult={onScan} onError={onCameraError} />}
+            </div>
+          ) : null}
+
+          {tab === "paste" ? (
+            <form
+              className="space-y-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                readLink(link);
+              }}
+            >
+              <Input value={link} onChange={(e) => setLink(e.target.value)} placeholder={t.pay.pastePlaceholder} className="font-mono text-sm" data-testid="pay-link" />
+              <Button type="submit" disabled={!link.trim()} data-testid="pay-link-continue">
+                {t.pay.readLink}
+              </Button>
+            </form>
+          ) : null}
+
+          {tab === "alias" ? (
+            <form
+              className="space-y-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                findAlias();
+              }}
+            >
+              <div className="grid grid-cols-[1fr_auto] gap-2">
+                <Input
+                  value={aliasInput}
+                  onChange={(e) => setAliasInput(e.target.value)}
+                  placeholder={t.pay.aliasPlaceholder}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  data-testid="pay-alias"
+                />
+                <select
+                  value={aliasAsset}
+                  onChange={(e) => setAliasAsset(e.target.value as "USDT" | "SOL")}
+                  className="rounded-md border border-border bg-bg-base px-3 text-text-primary"
+                  aria-label={t.common.token}
+                  data-testid="pay-alias-asset"
+                >
+                  <option value="USDT">USDT</option>
+                  <option value="SOL">SOL</option>
+                </select>
+              </div>
+              <Button type="submit" disabled={aliasInput.trim().length < 3} data-testid="pay-alias-find">
+                {t.pay.findAlias}
+              </Button>
+            </form>
+          ) : null}
+
+          {error ? (
+            <div className="mt-4">
+              <Notice kind="error">{error}</Notice>
+            </div>
+          ) : null}
+        </Card>
+      ) : (
+        <Card title={t.pay.review}>
+          <dl>
+            <Row label={t.pay.youPay}>
+              {draft.fixedAmount !== null ? (
+                <Mono className="text-2xl font-semibold" data-testid="pay-amount">
+                  {formatUnits(draft.fixedAmount, decimals)} {symbolOf(draft.token)}
+                </Mono>
+              ) : (
+                <span className="flex items-center justify-end gap-2">
+                  <Input
+                    inputMode="decimal"
+                    value={amountInput}
+                    onChange={(e) => setAmountInput(e.target.value)}
+                    placeholder="0.00"
+                    aria-label={t.pay.enterAmount}
+                    className="max-w-40 text-right"
+                    data-testid="pay-amount-input"
+                  />
+                  <span>{symbolOf(draft.token)}</span>
+                </span>
+              )}
+            </Row>
+            <Row label={t.pay.to}>
+              {draft.recipientAlias ? <span className="block font-mono text-base" data-testid="pay-recipient-alias">{draft.recipientAlias}</span> : null}
+              <Mono className="text-xs" data-testid="pay-recipient">
+                {draft.request.recipient.toBase58()}
+              </Mono>
+            </Row>
+            {draft.request.label ? <Row label={t.common.label}>{draft.request.label}</Row> : null}
+            {draft.request.message ? <Row label={t.common.message}><span data-testid="pay-message">{draft.request.message}</span></Row> : null}
+            {draft.request.memo ? (
+              <Row label={t.common.memo}>
+                {draft.request.memo}
+                <span className="block text-xs text-text-muted">{t.pay.memoNote}</span>
+              </Row>
+            ) : null}
+            {draft.request.references[0] ? (
+              <Row label={t.common.reference}>
+                <Mono className="text-xs">{draft.request.references[0].toBase58()}</Mono>
+              </Row>
+            ) : null}
+            {balance !== null ? (
+              <Row label={t.home.balances}>
+                <Mono>
+                  {formatUnits(balance, decimals)} {symbolOf(draft.token)}
+                </Mono>
+              </Row>
+            ) : null}
+          </dl>
+
+          <div className="mt-5 space-y-3">
+            {insufficient ? <Notice kind="warning">{t.pay.insufficient}</Notice> : null}
+            {error ? <Notice kind="error">{error}</Notice> : null}
+            {sent ? (
+              <Notice kind="success">
+                <span data-testid="pay-sent">{t.pay.paid}</span> · <TxLink signature={sent} />
+              </Notice>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                <Button onClick={pay} busy={busy} disabled={amount === null || amount <= 0n || insufficient} data-testid="pay-confirm">
+                  {busy ? t.common.signing : t.common.signWithPasskey}
+                </Button>
+                <Button variant="ghost" onClick={() => setDraft(null)} disabled={busy}>
+                  {t.common.cancel}
+                </Button>
+              </div>
+            )}
+            {sent ? (
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setDraft(null);
+                  setSent(null);
+                  setLink("");
+                }}
+              >
+                {t.common.done}
+              </Button>
+            ) : null}
+          </div>
+        </Card>
+      )}
+    </div>
+  );
+}
