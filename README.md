@@ -39,7 +39,7 @@ a hardware key...) and never leaves it.
 | Account | Seeds | Holds |
 |---|---|---|
 | `Config` | `["config"]` | admin, chain tag (e.g. `solana:devnet`, fixed at init), up to 4 (`rpIdHash`, origin) pairs. Created by the program's upgrade authority. |
-| `Wallet` | `["wallet", sha256(first passkey pubkey)]` | up to 4 passkeys (33-byte compressed P-256 key + sha256 of the credential id), `nonce`, bump. Holds SOL and owns its token accounts. |
+| `Wallet` | `["wallet", sha256(first passkey pubkey)]` | up to 4 passkeys (33-byte compressed P-256 key + sha256 of the credential id), `nonce`, bump, approval threshold, high-value amounts (SOL and up to 4 mints). Holds SOL and owns its token accounts. |
 | `AgentPolicy` | `["agent", wallet, agent_pubkey]` | limits for one agent key (below). |
 | `Alias` | `["alias", sha256(lowercase handle)]` | wallet the handle points to, the handle, who paid the rent. |
 
@@ -51,19 +51,20 @@ The wallet address never changes, even after the first passkey is removed
 An owner action is a transaction with two instructions:
 
 1. a **secp256r1 precompile** instruction
-   (`Secp256r1SigVerify1111111111111111111111111`) verifying the passkey's
-   signature over `authenticatorData || sha256(clientDataJSON)`;
-2. `execute(action, nonce, expires_at, webauthn)`.
+   (`Secp256r1SigVerify1111111111111111111111111`) verifying 1 to 4 passkey
+   signatures, each over its own `authenticatorData || sha256(clientDataJSON)`;
+2. `execute(action, nonce, expires_at, client_data)`, with one clientDataJSON
+   per signature (raw, or a compact form the program rebuilds byte for byte).
 
 `execute` reads the precompile instruction through the instructions sysvar and
 checks, on-chain:
 
-- the transaction has **exactly one** secp256r1 instruction, with exactly one
-  signature whose data is inline (no pointers into other instructions), and
+- the transaction has **exactly one** secp256r1 instruction, with 1 to 4
+  signatures whose data is inline (no pointers into other instructions), and
   **exactly one** `execute`; `execute` must be top-level (no CPI);
-- the precompile's public key is one of the wallet's passkeys;
-- the signed message is exactly `authenticatorData || sha256(clientDataJSON)`
-  as passed to `execute`;
+- each signature's public key is a **different** passkey of the wallet;
+- each signed message is exactly `authenticatorData || sha256(clientDataJSON)`
+  for its clientDataJSON entry; every check below runs for every assertion;
 - `clientDataJSON.type == "webauthn.get"`, no cross-origin;
 - `clientDataJSON.challenge == base64url(sha256(payload))`, where
   `payload = "niara-wallet:execute:v2" || u32 len(chain_tag) || chain_tag || program id || wallet || u32 len(action) || borsh(action) || u64 nonce || i64 expires_at`,
@@ -72,7 +73,19 @@ checks, on-chain:
   is that same pair's hash (an origin cannot borrow another pair's rpId);
 - the UP (user present) and UV (user verified) flags are set;
 - `nonce == wallet.nonce` (then the nonce is incremented) and the request has
-  not expired.
+  not expired;
+- the number of distinct passkeys is at least what the action needs (below).
+
+**Approval threshold.** `SetPolicy(threshold, sol_high_value, high_values)`
+sets how many distinct passkeys *protected* actions need: `AddPasskey`,
+`RemovePasskey`, `AddAgent`, `UpdateAgentLimits`, `RevokeAgent`, `Approve`,
+`SetPolicy` itself, and any transfer at or above its mint's (or SOL's)
+high-value amount. Everything else needs one. The threshold is 1 to the
+number of passkeys; `RemovePasskey` refuses to go below it. New wallets start
+at threshold 1 with no high-value amounts. Wallets created before this
+version are read the same way and grown to the new size on their first owner
+action. Agent payments (`agent_transfer`) stay governed by the agent's own
+limits, which only a threshold approval can set.
 
 The challenge binds the cluster (chain tag), the program, the wallet, the
 exact action, the nonce and the expiry, so a relayer cannot change anything it
@@ -92,6 +105,7 @@ web app. `scripts/init-config.ts` sets them with the `solana:devnet` tag.
 | `AddPasskey` / `RemovePasskey` | up to 4 passkeys; the last one can never be removed |
 | `AddAgent` / `UpdateAgentLimits` / `RevokeAgent` | manage agent policies |
 | `RegisterAlias` / `ReleaseAlias` | claim or free a payment key |
+| `SetPolicy` | approval threshold and high-value amounts (protected) |
 
 ### Agent path: `agent_transfer`
 
@@ -133,7 +147,7 @@ paid it, and the handle is free to claim again.
 | Risk | What happens |
 |---|---|
 | **All passkeys lost** | The wallet is lost. There is no admin override and no Niara recovery, by design. **The recovery path is synced passkeys** (iCloud Keychain, Google Password Manager, a password manager) **and a second device or security key** added with `AddPasskey`. Add one right after creating the wallet. |
-| **A device is stolen** | The thief also needs the device unlock / biometric (UV is required). Remove that device's passkey from another one with `RemovePasskey`. |
+| **A device is stolen** | The thief also needs the device unlock / biometric (UV is required). Remove that device's passkey from another one with `RemovePasskey`. With a threshold of 2 or more, one device alone cannot add keys, change agents or the policy, or make a high-value payment. |
 | **Agent key leaked** | The attacker can spend only within that agent's policy (allowed mints, per-payment max, daily cap, allowlist, expiry) until the owner sends `RevokeAgent`. Keep caps small and expiries short. |
 | **Relayer is malicious** | It can refuse to relay or pay fees, nothing else. It cannot change the signed action, recipient, amount, nonce or expiry; every one is in the challenge. Anyone else can relay instead. |
 | **Phishing site** | The browser only signs for the passkey's rpId, and writes the real origin into clientDataJSON. The program accepts only the configured (rpIdHash, origin) pairs, each origin with its own rpId. |
