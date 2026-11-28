@@ -144,6 +144,7 @@ export const pt: Dictionary = {
     tabTransfer: "Outras carteiras (link de transferência)",
     requestHelp: "Funciona com a Phantom e outras carteiras Solana Pay: a carteira pede à Niara a transação exata, você só aprova.",
     transferHelp: "Para carteiras que montam a transferência sozinhas.",
+    phantomNote: "Phantom: use \"Cobrar\" (ela não consegue montar transferências de USDT de teste a partir deste QR).",
     wrongAmount: "Chegou um pagamento com esta referência, mas não no valor pedido.",
   },
   pay: {

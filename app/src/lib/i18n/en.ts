@@ -142,6 +142,7 @@ export const en = {
     tabTransfer: "Other wallets (transfer link)",
     requestHelp: "Works with Phantom and other Solana Pay wallets: the wallet asks Niara for the exact transaction, you only approve it.",
     transferHelp: "For wallets that build the transfer themselves.",
+    phantomNote: "Phantom: use a Charge (it cannot build test-USDT transfers from this QR).",
     wrongAmount: "A payment with this reference arrived, but not for the requested amount.",
   },
   pay: {

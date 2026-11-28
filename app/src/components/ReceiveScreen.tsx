@@ -144,6 +144,9 @@ export function ReceiveScreen({ session }: { session: Session }) {
             {alias ? <p className="font-mono text-lg text-text-primary">{alias}</p> : null}
             <p className="break-all text-center font-mono text-xs text-text-secondary">{session.wallet.toBase58()}</p>
             <CopyButton value={session.wallet.toBase58()} />
+            <p className="text-center text-xs text-text-muted" data-testid="static-phantom-note">
+              {t.receive.phantomNote}
+            </p>
             {alias ? (
               <label className="flex items-center gap-2 text-sm text-text-secondary">
                 <input type="checkbox" checked={showAlias} onChange={(e) => setShowAlias(e.target.checked)} />
