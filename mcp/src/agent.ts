@@ -211,7 +211,9 @@ export class NiaraAgent {
         };
       });
       lines.push(
-        policy.recipients.length ? `  Allowed recipients: ${policy.recipients.map((r) => r.toBase58()).join(", ")}` : "  Allowed recipients: anyone",
+        policy.recipients.length
+          ? `  Allowed recipients: ${policy.recipients.map((r) => r.toBase58()).join(", ")}`
+          : "  Allowed recipients: any recipient (no allowlist)",
       );
       lines.push("  Anything over these limits needs the owner's passkey approval (pay returns an approval link).");
       policyData = {
@@ -221,6 +223,7 @@ export class NiaraAgent {
         expiresAt: iso(policy.expiresAt),
         mints,
         recipients: policy.recipients.map((r) => r.toBase58()),
+        anyRecipient: policy.recipients.length === 0,
       };
     }
     const lowFuel = BigInt(agentLamports) < LOW_AGENT_LAMPORTS;

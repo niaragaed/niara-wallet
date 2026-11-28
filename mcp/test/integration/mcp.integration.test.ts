@@ -160,6 +160,10 @@ test("wallet_status shows the policy, balances and the wallet found from the age
   const usdt = r.data.policy.mints[0];
   assert.deepEqual([usdt.maxPerPayment, usdt.dailyCap, usdt.spentToday, usdt.leftToday], ["10", "25", "0", "25"]);
   assert.ok(r.data.balances.some((b: any) => b.asset === "USDT" && b.amount === "1,000"));
+  // No allowlist: any recipient.
+  assert.deepEqual(r.data.policy.recipients, []);
+  assert.equal(r.data.policy.anyRecipient, true);
+  assert.match(r.text, /Allowed recipients: any recipient/);
 });
 
 test("within limits: pays, and the money moves", async () => {
