@@ -164,7 +164,7 @@ export const en = {
     insufficient: "Not enough balance",
     paid: "Payment sent",
     unsupportedToken: "This token is not supported by the wallet",
-    transactionRequest: "Transaction requests (links to a website) are not supported. Use a transfer request.",
+    transactionRequest: "Transaction requests (links to a website) are accepted only from Niara Wallet. Use a transfer request.",
     invalidLink: "This is not a valid Solana Pay link",
     multipleReferences: "Links with more than one reference are not supported",
     selfPayment: "You cannot pay your own wallet",

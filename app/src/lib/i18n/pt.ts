@@ -166,7 +166,7 @@ export const pt: Dictionary = {
     insufficient: "Saldo insuficiente",
     paid: "Pagamento enviado",
     unsupportedToken: "Este token não é suportado pela carteira",
-    transactionRequest: "Pedidos de transação (links para um site) não são suportados. Use um pedido de transferência.",
+    transactionRequest: "Pedidos de transação (links para um site) só são aceitos da Niara Wallet. Use um pedido de transferência.",
     invalidLink: "Este não é um link Solana Pay válido",
     multipleReferences: "Links com mais de uma referência não são suportados",
     selfPayment: "Você não pode pagar a sua própria carteira",

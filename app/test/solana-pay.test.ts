@@ -38,10 +38,32 @@ test("invalid links are refused with a reason", () => {
   };
   assert.equal(code("https://example.com"), "not-solana");
   assert.equal(code("solana:https%3A%2F%2Fexample.com%2Fpay"), "transaction-request");
+  assert.equal(code("solana:https://example.com/pay"), "transaction-request");
   assert.equal(code("solana:notakey"), "bad-recipient");
   assert.equal(code(`solana:${recipient.toBase58()}?amount=1e3`), "bad-amount");
   assert.equal(code(`solana:${recipient.toBase58()}?amount=-1`), "bad-amount");
   assert.equal(code(`solana:${recipient.toBase58()}?spl-token=xyz`), "bad-token");
+});
+
+test("transaction requests are read only from Niara's own /api/pay", async () => {
+  const { encodeTransactionRequest, PAY_ORIGIN } = await import("../src/lib/pay-request.ts");
+  const { USDT_MINT } = await import("../src/lib/config.ts");
+  const { Keypair } = await import("@solana/web3.js");
+  const reference = Keypair.generate().publicKey;
+  const p = { recipient, amount: 12_500_000n, reference, label: "maria", message: "Lunch" };
+  const url = encodeTransactionRequest(PAY_ORIGIN, p);
+  const r = parseSolanaPayUrl(url, [PAY_ORIGIN]);
+  assert.ok(r.recipient.equals(recipient) && r.splToken!.equals(USDT_MINT) && r.references[0]!.equals(reference));
+  assert.deepEqual([r.amount, r.label, r.message], ["12.5", "maria", "Lunch"]);
+  const refuse = (u: string, origins = [PAY_ORIGIN]) =>
+    assert.throws(() => parseSolanaPayUrl(u, origins), (e: unknown) => e instanceof SolanaPayError);
+  refuse(url, []); // nothing allowed
+  refuse(encodeTransactionRequest("https://evil.example", p)); // other host
+  refuse(encodeTransactionRequest("https://wallet.niaraglobal.com.evil.example", p));
+  refuse(url.replace("%2Fapi%2Fpay", "%2Fapi%2Frelay")); // other path
+  refuse(url.replace(USDT_MINT.toBase58(), Keypair.generate().publicKey.toBase58())); // wrong mint
+  refuse(url.replace("amount%3D12.5", "amount%3D99999999")); // absurd amount
+  assert.ok(parseSolanaPayUrl(encodeTransactionRequest("http://localhost:3000", p), ["http://localhost:3000"]));
 });
 
 test("decimal amounts are exact", () => {

@@ -10,6 +10,7 @@ import { associatedTokenAddress, decodeTokenAccount } from "@/lib/spl";
 import { normalizeHandle, type WalletAction } from "@/lib/niara";
 import { NeedsApproval, runOwnerAction, tokenTransferPlan } from "@/lib/owner";
 import { parseSolanaPayUrl, SolanaPayError, type TransferRequest } from "@/lib/solana-pay";
+import { PAY_ORIGIN } from "@/lib/pay-request";
 import { formatUnits, toBaseUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
 import { useI18n } from "./providers";
@@ -77,7 +78,8 @@ export function PayScreen({ session }: { session: Session }) {
 
   function readLink(text: string) {
     try {
-      openRequest(parseSolanaPayUrl(text), null);
+      // Transaction requests: only Niara's own /api/pay (production, or this app's origin in development).
+      openRequest(parseSolanaPayUrl(text, [PAY_ORIGIN, window.location.origin]), null);
     } catch (e) {
       if (e instanceof SolanaPayError) {
         setError(e.code === "transaction-request" ? t.pay.transactionRequest : t.pay.invalidLink);

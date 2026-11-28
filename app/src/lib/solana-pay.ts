@@ -1,7 +1,12 @@
 // Solana Pay transfer requests (https://docs.solanapay.com/spec):
 //   solana:<recipient>?amount=<decimal>&spl-token=<mint>&reference=<key>&label=&message=&memo=
-// Transaction requests (solana:https://...) are not supported by this wallet.
+// Transaction requests (solana:https://...) are accepted only from this app's
+// own /api/pay (see pay-request.ts): their parameters are read and paid
+// through the normal passkey flow. Any other host is refused.
 import { PublicKey } from "@solana/web3.js";
+import { USDT_DECIMALS, USDT_MINT } from "./config.ts";
+import { PayRequestError, isOwnPayLink, parsePayParams, transactionRequestLink } from "./pay-request.ts";
+import { formatUnits } from "./units.ts";
 
 export interface TransferRequest {
   recipient: PublicKey;
@@ -32,13 +37,38 @@ function parseKey(s: string, code: SolanaPayError["code"]): PublicKey {
   }
 }
 
-export function parseSolanaPayUrl(input: string): TransferRequest {
+/**
+ * Parses a transfer request, or a transaction request whose link is this
+ * app's /api/pay on one of `payOrigins`.
+ */
+export function parseSolanaPayUrl(input: string, payOrigins: readonly string[] = []): TransferRequest {
   const s = input.trim();
   if (!/^solana:/i.test(s)) throw new SolanaPayError("not-solana", "not a solana: URL");
+  const link = transactionRequestLink(s);
+  if (link) {
+    if (!isOwnPayLink(link, payOrigins)) throw new SolanaPayError("transaction-request", "transaction requests are only accepted from Niara Wallet");
+    try {
+      const p = parsePayParams(link.searchParams);
+      return {
+        recipient: p.recipient,
+        amount: formatUnits(p.amount, USDT_DECIMALS).replace(/,/g, ""),
+        splToken: USDT_MINT,
+        references: [p.reference],
+        label: p.label,
+        message: p.message,
+      };
+    } catch (e) {
+      if (e instanceof PayRequestError) {
+        const code = e.code === "bad-amount" ? "bad-amount" : e.code === "bad-mint" ? "bad-token" : e.code === "bad-reference" ? "bad-reference" : "bad-recipient";
+        throw new SolanaPayError(code, e.message);
+      }
+      throw e;
+    }
+  }
   const rest = s.slice("solana:".length);
   const decoded = decodeURIComponent(rest.split("?")[0] ?? "");
   if (/^https?:/i.test(decoded)) {
-    throw new SolanaPayError("transaction-request", "transaction requests are not supported");
+    throw new SolanaPayError("transaction-request", "transaction requests are only accepted from Niara Wallet");
   }
   const q = rest.indexOf("?");
   const params = new URLSearchParams(q >= 0 ? rest.slice(q + 1) : "");
