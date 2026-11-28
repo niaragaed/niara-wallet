@@ -22,6 +22,7 @@ Account decoders, Solana Pay, approval links and activity parsing are reused fro
 
 - The secret key never leaves `key.json`: it is not printed, logged or returned by any tool. Errors are scrubbed of the RPC URL.
 - A payment the policy does not allow is never sent. The owner gets a signed approval link instead; a revoked, expired or unregistered agent gets a refusal and no link.
+- When the owner's wallet needs several devices for that payment (approval threshold and high-value amounts, see the app's Settings), `pay` says how many approvals are needed (`approvalsRequired`) and the first device that opens the link gets a second link for the next device. Each result with a link also has a `whatsappLink` (https://wa.me/?text=...) to send it.
 - SOL is never paid by the agent (the program only lets agents move tokens): a SOL payment always becomes an approval link.
 - A `solana:` link whose amount or asset disagrees with the arguments is refused.
 - The program re-checks every limit; the pre-check only saves a fee and chooses between sending and asking.

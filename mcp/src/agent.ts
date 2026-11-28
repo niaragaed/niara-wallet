@@ -14,6 +14,9 @@ import { agentTransferIx } from "../../client/src/index.ts";
 import { describeTransaction, fetchActivity, type ActivityItem } from "../../app/src/lib/activity.ts";
 import { spentToday } from "../../app/src/lib/accounts.ts";
 import { encodeProposal, type ApprovableAction } from "../../app/src/lib/approval.ts";
+import { approvalPolicy } from "../../app/src/lib/accounts.ts";
+import { whatsappShareUrl } from "../../app/src/lib/cosign.ts";
+import { requiredApprovals } from "../../client/src/index.ts";
 import { SOL_DECIMALS, USDT_DECIMALS, explorerAddress, explorerTx } from "../../app/src/lib/config.ts";
 import { describeTxError } from "../../app/src/lib/program-errors.ts";
 import { encodeSolanaPayUrl } from "../../app/src/lib/solana-pay.ts";
@@ -23,6 +26,7 @@ import {
   aliasesOf,
   assertDevnet,
   fetchAgentPolicy,
+  fetchWalletAccount,
   fetchMintMeta,
   isNiaraWallet,
   resolveAliasWallet,
@@ -302,7 +306,7 @@ export class NiaraAgent {
       };
     }
     if (decision.verdict === "needs-approval") {
-      return this.approvalOutput(decision, {
+      return await this.approvalOutput(decision, {
         wallet,
         recipient,
         asset: intent.asset,
@@ -317,7 +321,7 @@ export class NiaraAgent {
     return this.send({ wallet, recipient, recipientText, meta: meta!, base, amountText, reference: intent.reference });
   }
 
-  private approvalOutput(
+  private async approvalOutput(
     decision: Extract<PolicyDecision, { verdict: "needs-approval" }>,
     p: {
       wallet: PublicKey;
@@ -330,7 +334,7 @@ export class NiaraAgent {
       amountText: string;
       recipientText: string;
     },
-  ): ToolOutput {
+  ): Promise<ToolOutput> {
     const action: ApprovableAction =
       p.asset.kind === "sol"
         ? { kind: "transferSol", recipient: p.recipient, lamports: p.base, reference: p.reference }
@@ -345,11 +349,22 @@ export class NiaraAgent {
     const expiresAt = BigInt(Math.floor(Date.now() / 1000) + APPROVAL_TTL_SECONDS);
     const a = encodeProposal({ wallet: p.wallet, agent: this.agentKey, action, expiresAt, note: p.note }, this.keypair.secretKey);
     const link = `${this.settings.appUrl}/approve?a=${a}`;
+    // The owner's own policy decides how many of their devices must approve.
+    const owner = await fetchWalletAccount(this.connection, p.wallet);
+    const approvalsRequired = owner ? requiredApprovals(approvalPolicy(owner), action) : 1;
+    const devices = owner?.passkeys.length ?? 1;
+    const whatsapp = whatsappShareUrl(`Approval request from my AI agent: ${p.amountText} to ${p.recipientText}. ${link}`);
+    const howMany =
+      approvalsRequired > 1
+        ? `The owner's wallet requires ${approvalsRequired} approvals (${approvalsRequired} of its ${devices} devices) for this payment: the first device approves and gets a second link to open on another device of the wallet; the payment is sent when ${approvalsRequired} devices have approved.`
+        : "The owner's wallet requires 1 approval (one device) for this payment.";
     return {
       text: [
         `NOT SENT. Nothing moved. ${decision.message}`,
         `The owner can approve this payment of ${p.amountText} to ${p.recipientText} with their passkey. Give the owner this link and tell them to open it and approve it:`,
         link,
+        howMany,
+        `To send it on WhatsApp: ${whatsapp}`,
         `The link is signed by this agent and expires at ${iso(expiresAt)}. The payment only happens if the owner approves it in the app.`,
         "Do not split the payment into smaller ones to get under a limit, and do not retry.",
       ].join("\n"),
@@ -357,6 +372,8 @@ export class NiaraAgent {
         status: "approval_required",
         reasons: decision.reasons,
         approvalLink: link,
+        approvalsRequired,
+        whatsappLink: whatsapp,
         expiresAt: iso(expiresAt),
         wallet: p.wallet.toBase58(),
         recipient: p.recipient.toBase58(),

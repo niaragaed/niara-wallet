@@ -78,6 +78,8 @@ export class SoftPasskey {
 export interface TestWallet {
   address: PublicKey;
   passkey: SoftPasskey;
+  /** Other devices added later; ownerExecute signs with all of them too. */
+  cosigners?: SoftPasskey[];
 }
 
 export async function createWallet(c: Connection, payer: Keypair): Promise<TestWallet> {
@@ -87,7 +89,7 @@ export async function createWallet(c: Connection, payer: Keypair): Promise<TestW
   return { address, passkey };
 }
 
-/** One owner action signed with the passkey and sent in a transaction paid by `payer`. */
+/** One owner action signed with the passkey (and every cosigner) and sent in a transaction paid by `payer`. */
 export async function ownerExecute(
   c: Connection,
   payer: Keypair,
@@ -105,8 +107,7 @@ export async function ownerExecute(
     action,
     nonce,
     expiresAt,
-    passkeyPubkey: w.passkey.pubkey,
-    assertion: w.passkey.assertion(challenge),
+    approvals: [w.passkey, ...(w.cosigners ?? [])].map((k) => ({ passkeyPubkey: k.pubkey, assertion: k.assertion(challenge) })),
     accounts,
   });
   return send(c, [pre, exec], [payer]);

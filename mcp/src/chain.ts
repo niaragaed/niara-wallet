@@ -10,6 +10,7 @@ import {
   decodeWallet,
   type AgentPolicyAccount,
   type AliasAccount,
+  type WalletAccount,
 } from "../../app/src/lib/accounts.ts";
 import { base58Encode } from "../../app/src/lib/bytes.ts";
 import { DEVNET_GENESIS_HASH } from "../../app/src/lib/config.ts";
@@ -63,6 +64,17 @@ export async function aliasesOf(c: Connection, wallet: PublicKey): Promise<Alias
     ],
   });
   return accs.map((a) => decodeAlias(a.account.data)).sort((a, b) => a.handle.localeCompare(b.handle));
+}
+
+/** The owner's wallet account (either layout), or null. */
+export async function fetchWalletAccount(c: Connection, wallet: PublicKey): Promise<WalletAccount | null> {
+  const info = await c.getAccountInfo(wallet);
+  if (!info || !info.owner.equals(PROGRAM_ID)) return null;
+  try {
+    return decodeWallet(info.data);
+  } catch {
+    return null;
+  }
 }
 
 export async function isNiaraWallet(c: Connection, key: PublicKey): Promise<boolean> {

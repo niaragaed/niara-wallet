@@ -25,6 +25,7 @@ import {
   mintUsdt,
   ownerExecute,
   payWithReference,
+  SoftPasskey,
   policyOf,
   revokeAgent,
   usdtBalance,
@@ -258,6 +259,42 @@ test("recent_activity lists the agent's payments", async () => {
   const types = r.data.activity.map((a: any) => a.type);
   assert.ok(types.includes("agent"), r.text);
   assert.ok(types.includes("received"), r.text);
+});
+
+test("2-of-2 owner wallet: pay says how many approvals the owner needs", async () => {
+  // A second device, then threshold 2 with a 20 USDT high-value amount.
+  const second = new SoftPasskey();
+  await ownerExecute(c, payer, wallet, { kind: "addPasskey", passkey: { pubkey: second.pubkey, credentialIdHash: new Uint8Array(32).fill(4) } });
+  await ownerExecute(c, payer, wallet, { kind: "setPolicy", threshold: 2, solHighValue: null, highValues: [{ mint: USDT_MINT, amount: USDT(20) }] });
+  wallet.cosigners = [second];
+
+  // Over the agent's limit but below the owner's high value: one device.
+  const low = await call("pay", { target: outsider.publicKey.toBase58(), amount: "11" });
+  assert.equal(low.data.status, "approval_required");
+  assert.equal(low.data.approvalsRequired, 1);
+  assert.match(low.text, /requires 1 approval/);
+
+  // At the high value: two devices, and the text says so.
+  const before = await usdtBalance(c, wallet.address);
+  const high = await call("pay", { target: outsider.publicKey.toBase58(), amount: "20", note: "server rack" });
+  assert.equal(high.data.status, "approval_required");
+  assert.equal(high.data.approvalsRequired, 2);
+  assert.match(high.text, /requires 2 approvals \(2 of its 2 devices\)/);
+  assert.match(high.text, /second link/);
+  assert.match(high.data.approvalLink, /^http:\/\/localhost:3000\/approve\?a=/);
+  const wa = new URL(high.data.whatsappLink);
+  assert.equal(wa.origin + wa.pathname, "https://wa.me/");
+  assert.ok(wa.searchParams.get("text")!.includes(high.data.approvalLink));
+  assert.equal(await usdtBalance(c, wallet.address), before);
+
+  // Both devices approve the agent's request: the payment goes through.
+  const proposal = decodeProposal(new URL(high.data.approvalLink).searchParams.get("a")!, Math.floor(Date.now() / 1000));
+  await ownerExecute(c, payer, wallet, proposal.action, {
+    source: ata(wallet.address),
+    destination: ata(outsider.publicKey),
+    tokenProgram: new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"),
+  });
+  assert.equal(await usdtBalance(c, wallet.address), before - USDT(20));
 });
 
 test("revoked agent: refused, nothing moves, and no approval link", async () => {
