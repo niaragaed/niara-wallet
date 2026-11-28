@@ -30,13 +30,28 @@ export function secretKeypair(name: "RELAYER_SECRET_KEY" | "FAUCET_SECRET_KEY"):
   return kp;
 }
 
+/**
+ * End-to-end tests only: a local solana-test-validator (its genesis differs on
+ * every reset). Needs both NIARA_ALLOW_LOCAL_VALIDATOR=1 and an RPC on
+ * 127.0.0.1/localhost, so it can never point at a public cluster.
+ */
+export function localValidatorAllowed(): boolean {
+  if (process.env.NIARA_ALLOW_LOCAL_VALIDATOR !== "1") return false;
+  try {
+    const host = new URL(serverRpcUrl()).hostname;
+    return host === "127.0.0.1" || host === "localhost";
+  } catch {
+    return false;
+  }
+}
+
 let devnetChecked: Promise<void> | null = null;
 /** Refuses to run against anything but devnet (checked once per server instance). */
 export function ensureDevnet(): Promise<void> {
   devnetChecked ??= serverConnection()
     .getGenesisHash()
     .then((h) => {
-      if (h !== DEVNET_GENESIS_HASH) throw new Error(`RPC is not Solana devnet (genesis ${h})`);
+      if (h !== DEVNET_GENESIS_HASH && !localValidatorAllowed()) throw new Error(`RPC is not Solana devnet (genesis ${h})`);
     })
     .catch((e) => {
       devnetChecked = null;

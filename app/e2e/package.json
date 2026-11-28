@@ -1,0 +1,14 @@
+{
+  "name": "niara-wallet-e2e",
+  "private": true,
+  "description": "End-to-end tests: Chrome with a virtual WebAuthn authenticator against http://localhost:3000 on devnet",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@noble/curves": "1.9.7",
+    "@solana/web3.js": "1.98.4"
+  }
+}

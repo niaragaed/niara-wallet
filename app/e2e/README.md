@@ -1,0 +1,63 @@
+# End-to-end tests
+
+Chrome (Playwright) with a virtual WebAuthn authenticator, driving the app on
+`http://localhost:3000`, the only local origin the program's config accepts.
+One spec (`wallet.spec.ts`) covers:
+
+- onboarding two wallets with passkeys, including a payment key each;
+- the faucet, and its once-a-day refusal;
+- Charge → Pay by pasted link, in USDT and in SOL, until the charge shows Paid;
+- paying by payment key;
+- an agent added, updated, paying within its limits and refused above them;
+- an approval link for the over-limit payment, approved with the passkey;
+- a tampered approval link, which is refused;
+- revoking the agent;
+- activity parsed from the program's events;
+- finding the wallet again on a new device from the passkey alone;
+- the Portuguese UI.
+
+It can run against devnet or a local validator.
+
+## Against a local validator (no devnet SOL needed)
+
+The validator loads the real program binary (`target/deploy/niara_wallet.so`)
+at its devnet address, plus two copies of devnet accounts:
+
+- the deployed config (chain tag `solana:devnet`, both relying-party pairs);
+- the mock USDT mint, with its mint authority replaced by a throwaway local key.
+
+You get the config and mint copies with `solana account <address> --url devnet --output json-compact -o <file>`. For the mint, patch bytes 0..36 (`COption<Pubkey>` mint authority) to the local key.
+
+```bash
+solana-test-validator --reset --quiet --ledger /tmp/niara-ledger \
+  --upgradeable-program 62hYjowYhyhzWNTxMeoNi4fzABn6LaS3qvGeCfitXYSA ../../target/deploy/niara_wallet.so <any authority> \
+  --account ASijCij4LL39FnWPjYSUorwuikBgrkSwYJPHGVGmvasA config.json \
+  --account 8iWQ7VxYrkUv471vEoZ664eLwDzWinPiCJpRvcTUA24y mint.json
+
+npm ci && npx playwright install chromium
+node setup-local.ts <relayer.json> <faucet.json> <local-mint-authority.json>
+
+# in app/: build for the local RPC and start on port 3000
+NEXT_PUBLIC_SOLANA_RPC_URL=http://127.0.0.1:8899 npx next build
+RELAYER_SECRET_KEY="$(cat <relayer.json>)" FAUCET_SECRET_KEY="$(cat <faucet.json>)" \
+  SOLANA_RPC_URL=http://127.0.0.1:8899 NIARA_ALLOW_LOCAL_VALIDATOR=1 npx next start --port 3000
+
+# in app/e2e/
+npx playwright test
+```
+
+## Against devnet
+
+You need:
+
+- a relayer key with about 0.1 devnet SOL;
+- a faucet funded with `scripts/fund-faucet.ts`.
+
+Start the app with `RELAYER_SECRET_KEY` and `FAUCET_SECRET_KEY`, and no RPC overrides. Then run:
+
+```bash
+E2E_RPC_URL=https://api.devnet.solana.com npx playwright test
+```
+
+The test airdrops SOL to a wallet and to the agent, so the public devnet
+faucet must not be rate-limited for your IP.
