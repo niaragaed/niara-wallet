@@ -620,8 +620,10 @@ impl Env {
                 nonce: l.nonce,
                 bump: l.bump,
                 approval_threshold: 1,
-                sol_high_value: None,
-                high_values: vec![],
+                day_index: 0,
+                sol_daily_allowance: 0,
+                sol_spent_today: 0,
+                allowances: vec![],
             }
         } else {
             self.fetch(key)

@@ -49,10 +49,10 @@ const VECTOR_AGENT: WalletAction = {
 const VECTOR_POLICY: WalletAction = {
   kind: "setPolicy",
   threshold: 2,
-  solHighValue: 1_000_000_000n,
-  highValues: [{ mint: key(1), amount: 500_000_000n }],
+  solDailyAllowance: 1_000_000_000n,
+  allowances: [{ mint: key(1), amount: 500_000_000n }],
 };
-const VECTOR_POLICY_HASH = "3dd5a076e0d2d6e86eb39602036222b5b1e734c7dbd6d895372765069829f0a7";
+const VECTOR_POLICY_HASH = "05d4f7d65df75229a8a9dce414c154f5ca7d795705d2343c18fd8434f1018480";
 const VECTOR_EXPIRES = 1_795_781_100n;
 const VECTOR_TRANSFER_HASH = "db992b5396eb60e305d0d82fe6c02eb36a9109621d2cd7bd5b5ca5bad464779d";
 const VECTOR_AGENT_HASH = "7a7de30763fab2e843e3e239f0f3ad2264e414456d765ad7b33731cc5f7b7858";
@@ -67,34 +67,46 @@ test("payload hash vectors match the Rust program", async () => {
 
 test("required approvals follow the program's rules", () => {
   const mint = key(1);
-  const p: ApprovalPolicy = { passkeys: 2, approvalThreshold: 2, solHighValue: 1_000n, highValues: [{ mint, amount: 500n }] };
+  const now = 20_000 * 86_400 + 100;
+  const p: ApprovalPolicy = {
+    passkeys: 2,
+    approvalThreshold: 2,
+    dayIndex: 20_000n,
+    solDailyAllowance: 1_000n,
+    solSpentToday: 400n,
+    allowances: [{ mint, amount: 500n, spentToday: 200n }],
+  };
   const sol = (lamports: bigint): WalletAction => ({ kind: "transferSol", recipient: key(2), lamports });
   const tok = (m: PublicKey, amount: bigint): WalletAction => ({ kind: "transferToken", mint: m, recipient: key(2), amount, decimals: 6 });
-  assert.equal(requiredApprovals(p, sol(999n)), 1);
-  assert.equal(requiredApprovals(p, sol(1_000n)), 2);
-  assert.equal(requiredApprovals(p, tok(mint, 499n)), 1);
-  assert.equal(requiredApprovals(p, tok(mint, 500n)), 2);
-  assert.equal(requiredApprovals(p, tok(key(9), 10n ** 12n)), 1);
+  // What is left today: 600 lamports, 300 tokens.
+  assert.equal(requiredApprovals(p, sol(600n), now), 1);
+  assert.equal(requiredApprovals(p, sol(601n), now), 2);
+  assert.equal(requiredApprovals(p, tok(mint, 300n), now), 1);
+  assert.equal(requiredApprovals(p, tok(mint, 301n), now), 2);
+  // No allowance for this mint: every transfer needs the threshold.
+  assert.equal(requiredApprovals(p, tok(key(9), 1n), now), 2);
+  // The next day the counters start again.
+  assert.equal(requiredApprovals(p, tok(mint, 500n), now + 86_400), 1);
   for (const a of [
     { kind: "addPasskey", passkey: { pubkey: new Uint8Array(33), credentialIdHash: new Uint8Array(32) } },
     { kind: "removePasskey", pubkey: new Uint8Array(33) },
-    { kind: "revokeAgent", agent: key(3) },
     { kind: "approve", tokenAccount: key(3), delegate: key(4), amount: 1n, decimals: 6 },
     VECTOR_POLICY,
     VECTOR_AGENT,
   ] as WalletAction[]) {
-    assert.equal(requiredApprovals(p, a), 2, a.kind);
+    assert.equal(requiredApprovals(p, a, now), 2, a.kind);
   }
   for (const a of [{ kind: "revoke", tokenAccount: key(3) }, { kind: "registerAlias", handle: "maria" }] as WalletAction[]) {
-    assert.equal(requiredApprovals(p, a), 1, a.kind);
+    assert.equal(requiredApprovals(p, a, now), 1, a.kind);
   }
   // Threshold 1: everything needs one.
-  assert.equal(requiredApprovals({ ...p, approvalThreshold: 1 }, sol(10n ** 12n)), 1);
-  assert.throws(() => validatePolicy(1, { ...(VECTOR_POLICY as Extract<WalletAction, { kind: "setPolicy" }>) }));
+  assert.equal(requiredApprovals({ ...p, approvalThreshold: 1 }, sol(10n ** 12n), now), 1);
+  assert.throws(() => validatePolicy(1, VECTOR_POLICY as Extract<WalletAction, { kind: "setPolicy" }>));
   validatePolicy(2, VECTOR_POLICY as Extract<WalletAction, { kind: "setPolicy" }>);
-  assert.throws(() => validatePolicy(2, { kind: "setPolicy", threshold: 1, solHighValue: 0n, highValues: [] }));
+  validatePolicy(2, { kind: "setPolicy", threshold: 2, solDailyAllowance: 0n, allowances: [] });
+  assert.throws(() => validatePolicy(2, { kind: "setPolicy", threshold: 1, solDailyAllowance: 0n, allowances: [{ mint, amount: 0n }] }));
   assert.throws(() =>
-    validatePolicy(2, { kind: "setPolicy", threshold: 1, solHighValue: null, highValues: [{ mint, amount: 1n }, { mint, amount: 2n }] }),
+    validatePolicy(2, { kind: "setPolicy", threshold: 1, solDailyAllowance: 0n, allowances: [{ mint, amount: 1n }, { mint, amount: 2n }] }),
   );
 });
 
@@ -246,8 +258,8 @@ test("instruction data matches Anchor's IDL coder", { skip: !existsSync(IDL_PATH
         return {
           SetPolicy: {
             threshold: a.threshold,
-            sol_high_value: a.solHighValue === null ? null : new BN(a.solHighValue.toString()),
-            high_values: a.highValues.map((h) => ({ mint: h.mint, amount: new BN(h.amount.toString()) })),
+            sol_daily_allowance: new BN(a.solDailyAllowance.toString()),
+            allowances: a.allowances.map((h) => ({ mint: h.mint, amount: new BN(h.amount.toString()) })),
           },
         };
       default:
@@ -261,7 +273,7 @@ test("instruction data matches Anchor's IDL coder", { skip: !existsSync(IDL_PATH
     { kind: "registerAlias", handle: "maria" },
     { kind: "removePasskey", pubkey: new Uint8Array(33).fill(3) },
     VECTOR_POLICY,
-    { kind: "setPolicy", threshold: 1, solHighValue: null, highValues: [] },
+    { kind: "setPolicy", threshold: 1, solDailyAllowance: 0n, allowances: [] },
   ];
   for (const a of actions) {
     const ours = await executeIx({

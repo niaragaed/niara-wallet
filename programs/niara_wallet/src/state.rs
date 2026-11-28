@@ -11,8 +11,8 @@ pub const MAX_ORIGIN_LEN: usize = 96;
 pub const MAX_CHAIN_TAG_LEN: usize = 32;
 pub const MAX_AGENT_MINTS: usize = 4;
 pub const MAX_AGENT_RECIPIENTS: usize = 8;
-/// Per-mint high-value amounts a wallet can set (plus one for SOL).
-pub const MAX_HIGH_VALUE_MINTS: usize = 4;
+/// Per-mint daily allowances a wallet can set (plus one for SOL).
+pub const MAX_ALLOWANCE_MINTS: usize = 4;
 pub const MIN_HANDLE_LEN: usize = 3;
 pub const MAX_HANDLE_LEN: usize = 32;
 pub const SECONDS_PER_DAY: i64 = 86_400;
@@ -64,12 +64,22 @@ pub struct Passkey {
     pub credential_id_hash: [u8; 32],
 }
 
-/// Transfers of `mint` of at least `amount` (base units) are protected: they
-/// need `approval_threshold` distinct passkeys.
+/// A daily allowance as the owners sign it in `SetPolicy`: transfers of
+/// `mint` approved by fewer than `approval_threshold` passkeys may total at
+/// most `amount` (base units) per UTC day.
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, InitSpace, Debug)]
-pub struct HighValue {
+pub struct DailyAllowance {
     pub mint: Pubkey,
     pub amount: u64,
+}
+
+/// A daily allowance as stored on the wallet, with today's single-approval
+/// spending (on `Wallet::day_index`).
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, InitSpace, Debug)]
+pub struct AllowanceState {
+    pub mint: Pubkey,
+    pub amount: u64,
+    pub spent_today: u64,
 }
 
 /// Wallet PDA: ["wallet", id], id = sha256(first passkey pubkey). The id is
@@ -89,13 +99,18 @@ pub struct Wallet {
     /// Next nonce the owner path accepts.
     pub nonce: u64,
     pub bump: u8,
-    /// Distinct passkeys a protected action needs (1..=passkeys.len()).
+    /// Distinct passkeys a protected action needs (1..=passkeys.len()), and
+    /// a transfer above its daily allowance.
     pub approval_threshold: u8,
-    /// SOL transfers of at least this many lamports are protected.
-    pub sol_high_value: Option<u64>,
-    /// Token transfers at or above these amounts are protected (unique mints).
-    #[max_len(MAX_HIGH_VALUE_MINTS)]
-    pub high_values: Vec<HighValue>,
+    /// unix_ts / 86400 of the day the `*spent_today` counters refer to.
+    pub day_index: i64,
+    /// Lamports per UTC day that transfers approved by fewer than
+    /// `approval_threshold` passkeys may move (0 = none).
+    pub sol_daily_allowance: u64,
+    pub sol_spent_today: u64,
+    /// Same for tokens (unique mints; a mint not listed has allowance 0).
+    #[max_len(MAX_ALLOWANCE_MINTS)]
+    pub allowances: Vec<AllowanceState>,
 }
 
 /// Account size of every wallet created from now on.
@@ -123,6 +138,52 @@ impl Wallet {
         self.approval_threshold.max(1)
     }
 
+    /// Starts a new UTC day: zeroes every single-approval counter.
+    pub fn roll_day(&mut self, today: i64) {
+        if self.day_index != today {
+            self.day_index = today;
+            self.sol_spent_today = 0;
+            for a in self.allowances.iter_mut() {
+                a.spent_today = 0;
+            }
+        }
+    }
+
+    /// (allowance, spent today) for SOL (`None`) or a mint. Unlisted mints: (0, 0).
+    pub fn allowance(&self, mint: Option<&Pubkey>) -> (u64, u64) {
+        match mint {
+            None => (self.sol_daily_allowance, self.sol_spent_today),
+            Some(m) => self
+                .allowances
+                .iter()
+                .find(|a| &a.mint == m)
+                .map_or((0, 0), |a| (a.amount, a.spent_today)),
+        }
+    }
+
+    /// True if `amount` more fits in today's single-approval allowance.
+    pub fn fits_allowance(&self, mint: Option<&Pubkey>, amount: u64) -> bool {
+        let (allowance, spent) = self.allowance(mint);
+        spent.checked_add(amount).is_some_and(|total| total <= allowance)
+    }
+
+    /// Counts a transfer approved by fewer than `threshold` passkeys.
+    pub fn spend_allowance(&mut self, mint: Option<&Pubkey>, amount: u64) -> Result<()> {
+        require!(self.fits_allowance(mint, amount), crate::error::WalletError::NotEnoughApprovals);
+        match mint {
+            None => self.sol_spent_today += amount,
+            Some(m) => {
+                let a = self
+                    .allowances
+                    .iter_mut()
+                    .find(|a| &a.mint == m)
+                    .ok_or(crate::error::WalletError::NotEnoughApprovals)?;
+                a.spent_today += amount;
+            }
+        }
+        Ok(())
+    }
+
     /// Reads a wallet account of either layout and checks owner,
     /// discriminator and PDA. Returns the wallet and whether it is legacy
     /// (and so must be grown before it is written back).
@@ -147,8 +208,10 @@ impl Wallet {
                 nonce: old.nonce,
                 bump: old.bump,
                 approval_threshold: 1,
-                sol_high_value: None,
-                high_values: Vec::new(),
+                day_index: 0,
+                sol_daily_allowance: 0,
+                sol_spent_today: 0,
+                allowances: Vec::new(),
             }
         } else {
             Wallet::try_deserialize(&mut &data[..])?

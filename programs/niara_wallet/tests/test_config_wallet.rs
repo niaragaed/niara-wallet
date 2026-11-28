@@ -209,7 +209,7 @@ fn create_wallet_seed_must_match_pubkey() {
 #[test]
 fn payload_vectors_match_client() {
     use anchor_lang::prelude::Pubkey;
-    use niara_wallet::{webauthn::execute_payload_hash, AgentLimits, HighValue, MintLimit, WalletAction};
+    use niara_wallet::{webauthn::execute_payload_hash, AgentLimits, DailyAllowance, MintLimit, WalletAction};
     let key = |n: u8| Pubkey::new_from_array([n; 32]);
     let wallet = key(7);
     let transfer = WalletAction::TransferToken {
@@ -229,15 +229,15 @@ fn payload_vectors_match_client() {
     };
     let policy = WalletAction::SetPolicy {
         threshold: 2,
-        sol_high_value: Some(1_000_000_000),
-        high_values: vec![HighValue { mint: key(1), amount: 500_000_000 }],
+        sol_daily_allowance: 1_000_000_000,
+        allowances: vec![DailyAllowance { mint: key(1), amount: 500_000_000 }],
     };
     let hex = |b: [u8; 32]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
     for (tag, action, nonce, expected) in [
         ("solana:devnet", &transfer, 5, "db992b5396eb60e305d0d82fe6c02eb36a9109621d2cd7bd5b5ca5bad464779d"),
         ("solana:devnet", &agent, 0, "7a7de30763fab2e843e3e239f0f3ad2264e414456d765ad7b33731cc5f7b7858"),
         ("solana:mainnet", &transfer, 5, "f5485271f0382ec2f211e47f9428a437ad1bb859c7ba95d875b897aef186afe7"),
-        ("solana:devnet", &policy, 3, "3dd5a076e0d2d6e86eb39602036222b5b1e734c7dbd6d895372765069829f0a7"),
+        ("solana:devnet", &policy, 3, "05d4f7d65df75229a8a9dce414c154f5ca7d795705d2343c18fd8434f1018480"),
     ] {
         let mut bytes = Vec::new();
         anchor_lang::AnchorSerialize::serialize(action, &mut bytes).unwrap();

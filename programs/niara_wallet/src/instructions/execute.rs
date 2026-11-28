@@ -36,10 +36,9 @@ pub fn execute_handler<'info>(
     let wallet_key = wallet_info.key();
     let (mut wallet, legacy) = Wallet::load(wallet_info)?;
     require!(nonce == wallet.nonce, WalletError::BadNonce);
-    require!(
-        Clock::get()?.unix_timestamp <= expires_at,
-        WalletError::Expired
-    );
+    let now = Clock::get()?.unix_timestamp;
+    require!(now <= expires_at, WalletError::Expired);
+    wallet.roll_day(day_index(now));
 
     let mut action_bytes = Vec::new();
     action.serialize(&mut action_bytes)?;
@@ -62,6 +61,14 @@ pub fn execute_handler<'info>(
         approvals >= action.required_approvals(&wallet),
         WalletError::NotEnoughApprovals
     );
+    // A transfer approved by fewer than `threshold` passkeys counts against
+    // today's allowance of its asset; one approved by the threshold does not.
+    if approvals < wallet.threshold() {
+        if let Some((mint, amount)) = action.transfer() {
+            let mint = mint.copied();
+            wallet.spend_allowance(mint.as_ref(), amount)?;
+        }
+    }
 
     // A wallet created before the approval policy is grown to the current
     // size first (the payer adds the rent), so actions see its final size.

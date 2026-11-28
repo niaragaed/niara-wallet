@@ -782,8 +782,8 @@
     },
     {
       "code": 6055,
-      "name": "InvalidHighValues",
-      "msg": "High-value amounts: at most 4 unique mints, every amount greater than zero"
+      "name": "InvalidAllowances",
+      "msg": "Daily allowances: at most 4 unique mints, every amount greater than zero"
     }
   ],
   "types": [
@@ -923,6 +923,30 @@
       }
     },
     {
+      "name": "AllowanceState",
+      "docs": [
+        "A daily allowance as stored on the wallet, with today's single-approval",
+        "spending (on `Wallet::day_index`)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "spent_today",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
       "name": "ClientDataJson",
       "docs": [
         "One assertion's clientDataJSON, as passed to `execute`. The",
@@ -1029,10 +1053,11 @@
       }
     },
     {
-      "name": "HighValue",
+      "name": "DailyAllowance",
       "docs": [
-        "Transfers of `mint` of at least `amount` (base units) are protected: they",
-        "need `approval_threshold` distinct passkeys."
+        "A daily allowance as the owners sign it in `SetPolicy`: transfers of",
+        "`mint` approved by fewer than `approval_threshold` passkeys may total at",
+        "most `amount` (base units) per UTC day."
       ],
       "type": {
         "kind": "struct",
@@ -1208,17 +1233,15 @@
             "type": "u8"
           },
           {
-            "name": "sol_high_value",
-            "type": {
-              "option": "u64"
-            }
+            "name": "sol_daily_allowance",
+            "type": "u64"
           },
           {
-            "name": "high_values",
+            "name": "allowances",
             "type": {
               "vec": {
                 "defined": {
-                  "name": "HighValue"
+                  "name": "DailyAllowance"
                 }
               }
             }
@@ -1307,28 +1330,39 @@
           {
             "name": "approval_threshold",
             "docs": [
-              "Distinct passkeys a protected action needs (1..=passkeys.len())."
+              "Distinct passkeys a protected action needs (1..=passkeys.len()), and",
+              "a transfer above its daily allowance."
             ],
             "type": "u8"
           },
           {
-            "name": "sol_high_value",
+            "name": "day_index",
             "docs": [
-              "SOL transfers of at least this many lamports are protected."
+              "unix_ts / 86400 of the day the `*spent_today` counters refer to."
             ],
-            "type": {
-              "option": "u64"
-            }
+            "type": "i64"
           },
           {
-            "name": "high_values",
+            "name": "sol_daily_allowance",
             "docs": [
-              "Token transfers at or above these amounts are protected (unique mints)."
+              "Lamports per UTC day that transfers approved by fewer than",
+              "`approval_threshold` passkeys may move (0 = none)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "sol_spent_today",
+            "type": "u64"
+          },
+          {
+            "name": "allowances",
+            "docs": [
+              "Same for tokens (unique mints; a mint not listed has allowance 0)."
             ],
             "type": {
               "vec": {
                 "defined": {
-                  "name": "HighValue"
+                  "name": "AllowanceState"
                 }
               }
             }
@@ -1513,17 +1547,15 @@
                 "type": "u8"
               },
               {
-                "name": "sol_high_value",
-                "type": {
-                  "option": "u64"
-                }
+                "name": "sol_daily_allowance",
+                "type": "u64"
               },
               {
-                "name": "high_values",
+                "name": "allowances",
                 "type": {
                   "vec": {
                     "defined": {
-                      "name": "HighValue"
+                      "name": "DailyAllowance"
                     }
                   }
                 }

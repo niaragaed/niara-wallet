@@ -113,6 +113,6 @@ pub enum WalletError {
     InvalidThreshold,
     #[msg("Removing this passkey would leave fewer passkeys than the approval threshold")]
     BelowThreshold,
-    #[msg("High-value amounts: at most 4 unique mints, every amount greater than zero")]
-    InvalidHighValues,
+    #[msg("Daily allowances: at most 4 unique mints, every amount greater than zero")]
+    InvalidAllowances,
 }

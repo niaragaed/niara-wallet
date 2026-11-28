@@ -91,14 +91,17 @@ export interface MintLimit {
   dailyCap: bigint;
 }
 
-/** Transfers of `mint` of at least `amount` (base units) need the approval threshold. */
-export interface HighValue {
+/**
+ * Daily single-approval allowance: transfers of `mint` approved by fewer than
+ * the threshold may total `amount` (base units) per UTC day.
+ */
+export interface DailyAllowance {
   mint: PublicKey;
   amount: bigint;
 }
 
 export const MAX_PASSKEYS = 4;
-export const MAX_HIGH_VALUE_MINTS = 4;
+export const MAX_ALLOWANCE_MINTS = 4;
 /** Most assertions (distinct passkeys) one execute accepts. */
 export const MAX_ASSERTIONS = 4;
 
@@ -129,7 +132,7 @@ export type WalletAction =
   | { kind: "revokeAgent"; agent: PublicKey }
   | { kind: "registerAlias"; handle: string }
   | { kind: "releaseAlias"; handle: string }
-  | { kind: "setPolicy"; threshold: number; solHighValue: bigint | null; highValues: HighValue[] };
+  | { kind: "setPolicy"; threshold: number; solDailyAllowance: bigint; allowances: DailyAllowance[] };
 
 const VARIANT: Record<WalletAction["kind"], number> = {
   transferSol: 0,
@@ -187,10 +190,8 @@ export function encodeAction(a: WalletAction): Uint8Array {
       w.string(a.handle);
       break;
     case "setPolicy":
-      w.u8(a.threshold);
-      if (a.solHighValue === null) w.u8(0);
-      else w.u8(1).u64(a.solHighValue);
-      w.vec(a.highValues, (w, h) => w.pubkey(h.mint).u64(h.amount));
+      w.u8(a.threshold).u64(a.solDailyAllowance);
+      w.vec(a.allowances, (w, h) => w.pubkey(h.mint).u64(h.amount));
       break;
   }
   return w.finish();
@@ -203,36 +204,45 @@ export interface ApprovalPolicy {
   /** Number of passkeys on the wallet. */
   passkeys: number;
   approvalThreshold: number;
-  solHighValue: bigint | null;
-  highValues: HighValue[];
+  /** UTC day (unix / 86400) the spent counters refer to. */
+  dayIndex: bigint;
+  solDailyAllowance: bigint;
+  solSpentToday: bigint;
+  allowances: { mint: PublicKey; amount: bigint; spentToday: bigint }[];
 }
 
 /** Actions that always need the approval threshold (mirrors WalletAction::required_approvals). */
-const PROTECTED_KINDS: readonly WalletAction["kind"][] = [
-  "approve",
-  "addPasskey",
-  "removePasskey",
-  "addAgent",
-  "updateAgentLimits",
-  "revokeAgent",
-  "setPolicy",
-];
+const PROTECTED_KINDS: readonly WalletAction["kind"][] = ["approve", "addPasskey", "removePasskey", "addAgent", "updateAgentLimits", "revokeAgent", "setPolicy"];
 
-/** True if the action is a transfer at or above its high-value amount. */
-export function isHighValue(p: ApprovalPolicy, a: WalletAction): boolean {
-  if (a.kind === "transferSol") return p.solHighValue !== null && a.lamports >= p.solHighValue;
-  if (a.kind === "transferToken") return p.highValues.some((h) => h.mint.equals(a.mint) && a.amount >= h.amount);
-  return false;
+/** Today's single-approval allowance and what is left of it, for SOL (`mint` null) or a token. */
+export function allowanceLeft(p: ApprovalPolicy, mint: PublicKey | null, nowSec: number): { allowance: bigint; spent: bigint; left: bigint } {
+  const sameDay = p.dayIndex === BigInt(Math.floor(nowSec / 86_400));
+  let allowance = 0n;
+  let spent = 0n;
+  if (mint === null) {
+    allowance = p.solDailyAllowance;
+    spent = p.solSpentToday;
+  } else {
+    const a = p.allowances.find((x) => x.mint.equals(mint));
+    if (a) [allowance, spent] = [a.amount, a.spentToday];
+  }
+  if (!sameDay) spent = 0n;
+  return { allowance, spent, left: allowance > spent ? allowance - spent : 0n };
 }
 
 /**
- * Distinct passkeys `a` needs on a wallet with policy `p`, exactly as the
- * program decides it: protected actions and high-value transfers need the
- * threshold, everything else one.
+ * Distinct passkeys `a` needs on a wallet with policy `p` at `nowSec`,
+ * exactly as the program decides it: protected actions need the threshold,
+ * a transfer needs it when it does not fit in today's allowance of its
+ * asset, everything else needs one. Threshold 1: always one.
  */
-export function requiredApprovals(p: ApprovalPolicy, a: WalletAction): number {
+export function requiredApprovals(p: ApprovalPolicy, a: WalletAction, nowSec = Math.floor(Date.now() / 1000)): number {
   const threshold = Math.max(1, p.approvalThreshold);
-  return PROTECTED_KINDS.includes(a.kind) || isHighValue(p, a) ? threshold : 1;
+  if (threshold === 1) return 1;
+  if (PROTECTED_KINDS.includes(a.kind)) return threshold;
+  if (a.kind === "transferSol") return a.lamports <= allowanceLeft(p, null, nowSec).left ? 1 : threshold;
+  if (a.kind === "transferToken") return a.amount <= allowanceLeft(p, a.mint, nowSec).left ? 1 : threshold;
+  return 1;
 }
 
 /** Same rules as the program's set_policy; throws with a readable message. */
@@ -240,13 +250,13 @@ export function validatePolicy(passkeys: number, a: Extract<WalletAction, { kind
   if (!Number.isInteger(a.threshold) || a.threshold < 1 || a.threshold > passkeys) {
     throw new Error(`threshold must be between 1 and ${passkeys}`);
   }
-  if (a.solHighValue !== null && a.solHighValue <= 0n) throw new Error("SOL high-value amount must be greater than zero");
-  if (a.highValues.length > MAX_HIGH_VALUE_MINTS) throw new Error(`at most ${MAX_HIGH_VALUE_MINTS} token high-value amounts`);
+  if (a.solDailyAllowance < 0n) throw new Error("the SOL allowance cannot be negative");
+  if (a.allowances.length > MAX_ALLOWANCE_MINTS) throw new Error(`at most ${MAX_ALLOWANCE_MINTS} token allowances`);
   const seen = new Set<string>();
-  for (const h of a.highValues) {
-    if (h.amount <= 0n) throw new Error("high-value amounts must be greater than zero");
+  for (const h of a.allowances) {
+    if (h.amount <= 0n) throw new Error("token allowances must be greater than zero (leave a token out for none)");
     if (h.mint.equals(PublicKey.default)) throw new Error("invalid mint");
-    if (seen.has(h.mint.toBase58())) throw new Error("one high-value amount per mint");
+    if (seen.has(h.mint.toBase58())) throw new Error("one allowance per mint");
     seen.add(h.mint.toBase58());
   }
 }

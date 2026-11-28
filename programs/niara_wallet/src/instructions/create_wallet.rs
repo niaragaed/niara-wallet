@@ -36,8 +36,10 @@ pub fn create_wallet_handler(
     wallet.nonce = 0;
     wallet.bump = ctx.bumps.wallet;
     wallet.approval_threshold = 1;
-    wallet.sol_high_value = None;
-    wallet.high_values = Vec::new();
+    wallet.day_index = 0;
+    wallet.sol_daily_allowance = 0;
+    wallet.sol_spent_today = 0;
+    wallet.allowances = Vec::new();
     emit!(WalletCreated { wallet: wallet.key(), passkey: pubkey });
     Ok(())
 }

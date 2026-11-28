@@ -60,13 +60,14 @@ pub enum WalletAction {
     RegisterAlias { handle: String },
     /// Accounts: [alias PDA (w), rent payer to refund (w)]
     ReleaseAlias { handle: String },
-    /// Replaces the approval policy. `sol_high_value` None = no SOL limit;
-    /// `high_values` empty = no token limits.
+    /// Replaces the approval policy: the threshold and the daily
+    /// single-approval allowances (lamports for SOL; a mint not listed has
+    /// allowance 0). Today's spending is kept for assets that stay.
     /// Accounts: none
     SetPolicy {
         threshold: u8,
-        sol_high_value: Option<u64>,
-        high_values: Vec<HighValue>,
+        sol_daily_allowance: u64,
+        allowances: Vec<DailyAllowance>,
     },
 }
 
@@ -88,20 +89,28 @@ impl WalletAction {
         }
     }
 
+    /// The asset and amount of a transfer (`None` mint = SOL).
+    pub fn transfer(&self) -> Option<(Option<&Pubkey>, u64)> {
+        match self {
+            WalletAction::TransferSol { lamports, .. } => Some((None, *lamports)),
+            WalletAction::TransferToken { mint, amount, .. } => Some((Some(mint), *amount)),
+            _ => None,
+        }
+    }
+
     /// Distinct passkeys this action needs on `wallet` (as it is before the
-    /// action runs). Protected actions need the wallet's threshold:
-    /// passkey and agent changes, token delegation, policy changes, and
-    /// transfers at or above the mint's (or SOL's) high-value amount.
-    /// Everything else needs one.
+    /// action runs, with its day already rolled). Protected actions need the
+    /// threshold: passkey changes, adding or changing an agent, token
+    /// delegation and policy changes. A transfer needs the threshold when it
+    /// does not fit in today's single-approval allowance of its asset.
+    /// Revoking a delegate and payment keys need one. With threshold 1 everything needs one.
     pub fn required_approvals(&self, wallet: &Wallet) -> u8 {
+        let threshold = wallet.threshold();
         let protected = match self {
-            WalletAction::TransferSol { lamports, .. } => {
-                wallet.sol_high_value.is_some_and(|v| *lamports >= v)
+            WalletAction::TransferSol { .. } | WalletAction::TransferToken { .. } => {
+                let (mint, amount) = self.transfer().unwrap_or((None, 0));
+                !wallet.fits_allowance(mint, amount)
             }
-            WalletAction::TransferToken { mint, amount, .. } => wallet
-                .high_values
-                .iter()
-                .any(|h| h.mint == *mint && *amount >= h.amount),
             WalletAction::Approve { .. }
             | WalletAction::AddPasskey { .. }
             | WalletAction::RemovePasskey { .. }
@@ -114,7 +123,7 @@ impl WalletAction {
             | WalletAction::ReleaseAlias { .. } => false,
         };
         if protected {
-            wallet.threshold()
+            threshold
         } else {
             1
         }
@@ -174,9 +183,9 @@ pub fn run(ctx: &mut ActionCtx, action: WalletAction) -> Result<()> {
         WalletAction::ReleaseAlias { handle } => release_alias(ctx, handle),
         WalletAction::SetPolicy {
             threshold,
-            sol_high_value,
-            high_values,
-        } => set_policy(ctx, threshold, sol_high_value, high_values),
+            sol_daily_allowance,
+            allowances,
+        } => set_policy(ctx, threshold, sol_daily_allowance, allowances),
     }
 }
 
@@ -488,26 +497,21 @@ fn remove_passkey(ctx: &mut ActionCtx, pubkey: [u8; P256_COMPRESSED_LEN]) -> Res
 
 // ---------------------------------------------------------------- policy
 
-pub fn validate_policy(
-    passkeys: usize,
-    threshold: u8,
-    sol_high_value: Option<u64>,
-    high_values: &[HighValue],
-) -> Result<()> {
+pub fn validate_policy(passkeys: usize, threshold: u8, allowances: &[DailyAllowance]) -> Result<()> {
     require!(
         threshold >= 1 && threshold as usize <= passkeys,
         WalletError::InvalidThreshold
     );
     require!(
-        sol_high_value != Some(0) && high_values.len() <= MAX_HIGH_VALUE_MINTS,
-        WalletError::InvalidHighValues
+        allowances.len() <= MAX_ALLOWANCE_MINTS,
+        WalletError::InvalidAllowances
     );
-    for (i, h) in high_values.iter().enumerate() {
+    for (i, a) in allowances.iter().enumerate() {
         require!(
-            h.amount > 0
-                && h.mint != Pubkey::default()
-                && high_values[..i].iter().all(|o| o.mint != h.mint),
-            WalletError::InvalidHighValues
+            a.amount > 0
+                && a.mint != Pubkey::default()
+                && allowances[..i].iter().all(|o| o.mint != a.mint),
+            WalletError::InvalidAllowances
         );
     }
     Ok(())
@@ -516,19 +520,29 @@ pub fn validate_policy(
 fn set_policy(
     ctx: &mut ActionCtx,
     threshold: u8,
-    sol_high_value: Option<u64>,
-    high_values: Vec<HighValue>,
+    sol_daily_allowance: u64,
+    allowances: Vec<DailyAllowance>,
 ) -> Result<()> {
     ctx.expect_len(0)?;
-    validate_policy(ctx.wallet.passkeys.len(), threshold, sol_high_value, &high_values)?;
-    ctx.wallet.approval_threshold = threshold;
-    ctx.wallet.sol_high_value = sol_high_value;
-    ctx.wallet.high_values = high_values.clone();
+    validate_policy(ctx.wallet.passkeys.len(), threshold, &allowances)?;
+    let w = &mut *ctx.wallet;
+    w.approval_threshold = threshold;
+    w.sol_daily_allowance = sol_daily_allowance;
+    // Keep today's spending for mints that stay, so a policy change never
+    // resets a counter (execute already rolled the day).
+    w.allowances = allowances
+        .iter()
+        .map(|a| AllowanceState {
+            mint: a.mint,
+            amount: a.amount,
+            spent_today: w.allowance(Some(&a.mint)).1,
+        })
+        .collect();
     emit!(PolicyUpdated {
         wallet: ctx.wallet_info.key(),
         approval_threshold: threshold,
-        sol_high_value,
-        high_values,
+        sol_daily_allowance,
+        allowances,
     });
     Ok(())
 }

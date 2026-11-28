@@ -1,6 +1,6 @@
 use anchor_lang::prelude::*;
 
-use crate::state::{HighValue, RelyingParty};
+use crate::state::{DailyAllowance, RelyingParty};
 
 #[event]
 pub struct ConfigUpdated {
@@ -30,8 +30,8 @@ pub struct OwnerActionExecuted {
 pub struct PolicyUpdated {
     pub wallet: Pubkey,
     pub approval_threshold: u8,
-    pub sol_high_value: Option<u64>,
-    pub high_values: Vec<HighValue>,
+    pub sol_daily_allowance: u64,
+    pub allowances: Vec<DailyAllowance>,
 }
 
 /// Owner SOL or token transfer. `mint` is None for SOL.

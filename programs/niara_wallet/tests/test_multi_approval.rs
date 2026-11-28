@@ -6,15 +6,19 @@ use anchor_lang::{prelude::Pubkey, solana_program::instruction::AccountMeta, Anc
 use common::*;
 use litesvm::types::TransactionResult;
 use niara_wallet::{
-    accounts, error::WalletError, instruction, AgentLimits, ClientDataJson, HighValue, MintLimit,
+    accounts, error::WalletError, instruction, AgentLimits, ClientDataJson, DailyAllowance, MintLimit,
     WalletAction, LEGACY_WALLET_SPACE, WALLET_SPACE,
 };
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 
 const SOL: u64 = 1_000_000_000;
-const HIGH_SOL: u64 = SOL;
-const HIGH_TOKEN: u64 = 1_000_000;
+/// Daily single-approval allowances set by `policy()`.
+const ALLOW_SOL: u64 = SOL;
+const ALLOW_TOKEN: u64 = 1_000_000;
+/// One base unit over the allowance: needs the threshold.
+const OVER_SOL: u64 = ALLOW_SOL + 1;
+const OVER_TOKEN: u64 = ALLOW_TOKEN + 1;
 
 struct Fixture {
     env: Env,
@@ -35,7 +39,7 @@ fn one_device() -> Fixture {
     let wallet = env.create_wallet(&a);
     let program = spl_token_id();
     let mint = env.create_mint(&program, 6);
-    let source = env.create_token_account(&program, &mint, &wallet, 100 * HIGH_TOKEN);
+    let source = env.create_token_account(&program, &mint, &wallet, 100 * ALLOW_TOKEN);
     let merchant = Pubkey::new_unique();
     let merchant_ata = env.create_token_account(&program, &mint, &merchant, 0);
     Fixture { env, a, b, wallet, mint, source, merchant, merchant_ata }
@@ -48,8 +52,9 @@ fn two_of_two() -> Fixture {
     assert_ok(f.by(&["a"], f.policy(2), vec![]));
     let w = f.env.wallet(&f.wallet);
     assert_eq!(w.approval_threshold, 2);
-    assert_eq!(w.sol_high_value, Some(HIGH_SOL));
-    assert_eq!(w.high_values, vec![HighValue { mint: f.mint, amount: HIGH_TOKEN }]);
+    assert_eq!(w.sol_daily_allowance, ALLOW_SOL);
+    assert_eq!(w.allowances.len(), 1);
+    assert_eq!((w.allowances[0].mint, w.allowances[0].amount, w.allowances[0].spent_today), (f.mint, ALLOW_TOKEN, 0));
     f
 }
 
@@ -72,8 +77,8 @@ impl Fixture {
     fn policy(&self, threshold: u8) -> WalletAction {
         WalletAction::SetPolicy {
             threshold,
-            sol_high_value: Some(HIGH_SOL),
-            high_values: vec![HighValue { mint: self.mint, amount: HIGH_TOKEN }],
+            sol_daily_allowance: ALLOW_SOL,
+            allowances: vec![DailyAllowance { mint: self.mint, amount: ALLOW_TOKEN }],
         }
     }
 
@@ -114,12 +119,12 @@ fn one_of_one_unchanged() {
     // everything, including protected actions and large transfers.
     let mut f = one_device();
     let w = f.env.wallet(&f.wallet);
-    assert_eq!((w.approval_threshold, w.sol_high_value, w.high_values.len()), (1, None, 0));
+    assert_eq!((w.approval_threshold, w.sol_daily_allowance, w.allowances.len()), (1, 0, 0));
     assert_eq!(f.env.svm.get_account(&f.wallet).unwrap().data.len(), WALLET_SPACE);
 
     let (a, rem) = f.pay_sol(3 * SOL);
     assert_ok(f.by(&["a"], a, rem));
-    let (a, rem) = f.pay_token(50 * HIGH_TOKEN);
+    let (a, rem) = f.pay_token(50 * ALLOW_TOKEN);
     assert_ok(f.by(&["a"], a, rem));
     assert_ok(f.by(&["a"], WalletAction::AddPasskey { passkey: f.b.record() }, vec![]));
     assert_ok(f.by(&["a"], WalletAction::RemovePasskey { pubkey: f.b.pubkey }, vec![]));
@@ -127,12 +132,19 @@ fn one_of_one_unchanged() {
 }
 
 #[test]
-fn one_of_one_with_high_values_needs_only_one() {
-    // Threshold 1 with high values set: the high value changes nothing.
+fn threshold_one_is_unaffected_by_allowances() {
+    // Threshold 1 with allowances set: every transfer has one approval, the
+    // allowances never apply and nothing is counted.
     let mut f = one_device();
     assert_ok(f.by(&["a"], f.policy(1), vec![]));
-    let (a, rem) = f.pay_token(2 * HIGH_TOKEN);
-    assert_ok(f.by(&["a"], a, rem));
+    for _ in 0..3 {
+        let (a, rem) = f.pay_token(2 * ALLOW_TOKEN);
+        assert_ok(f.by(&["a"], a, rem));
+        let (a, rem) = f.pay_sol(OVER_SOL);
+        assert_ok(f.by(&["a"], a, rem));
+    }
+    let w = f.env.wallet(&f.wallet);
+    assert_eq!((w.sol_spent_today, w.allowances[0].spent_today), (0, 0));
 }
 
 // ------------------------------------------------------------ 2-of-2
@@ -142,7 +154,7 @@ fn two_of_two_with_one_signature_refused() {
     let mut f = two_of_two();
     let nonce = f.nonce();
     for who in [["a"], ["b"]] {
-        let (a, rem) = f.pay_sol(HIGH_SOL);
+        let (a, rem) = f.pay_sol(OVER_SOL);
         assert_wallet_err(f.by(&who, a, rem), WalletError::NotEnoughApprovals);
         let a = WalletAction::AddPasskey { passkey: TestPasskey::new("c").record() };
         assert_wallet_err(f.by(&who, a, vec![]), WalletError::NotEnoughApprovals);
@@ -151,17 +163,17 @@ fn two_of_two_with_one_signature_refused() {
     assert_eq!(f.env.lamports(&f.merchant), 0);
 
     // Both devices, in either order.
-    let (a, rem) = f.pay_sol(HIGH_SOL);
+    let (a, rem) = f.pay_sol(OVER_SOL);
     assert_ok(f.by(&["a", "b"], a, rem));
-    let (a, rem) = f.pay_sol(HIGH_SOL);
+    let (a, rem) = f.pay_sol(OVER_SOL);
     assert_ok(f.by(&["b", "a"], a, rem));
-    assert_eq!(f.env.lamports(&f.merchant), 2 * HIGH_SOL);
+    assert_eq!(f.env.lamports(&f.merchant), 2 * OVER_SOL);
 }
 
 #[test]
 fn same_passkey_twice_refused() {
     let mut f = two_of_two();
-    let (a, rem) = f.pay_sol(HIGH_SOL);
+    let (a, rem) = f.pay_sol(OVER_SOL);
     assert_wallet_err(f.by(&["a", "a"], a, rem), WalletError::DuplicateSigner);
     let (a, rem) = f.pay_sol(1);
     assert_wallet_err(f.by(&["b", "b"], a, rem), WalletError::DuplicateSigner);
@@ -169,39 +181,98 @@ fn same_passkey_twice_refused() {
 }
 
 #[test]
-fn below_high_value_needs_one_at_or_above_needs_two() {
+fn small_single_approval_transfers_stop_at_the_allowance() {
+    // The stolen-device case: many transfers, each small, from one device.
     let mut f = two_of_two();
-    // SOL
-    let (a, rem) = f.pay_sol(HIGH_SOL - 1);
+    let step = ALLOW_TOKEN / 4;
+    for _ in 0..4 {
+        let (a, rem) = f.pay_token(step);
+        assert_ok(f.by(&["a"], a, rem));
+    }
+    assert_eq!(f.env.wallet(&f.wallet).allowances[0].spent_today, ALLOW_TOKEN);
+    // The allowance is used up: even one base unit needs both devices now.
+    let (a, rem) = f.pay_token(1);
+    assert_wallet_err(f.by(&["a"], a.clone(), rem.clone()), WalletError::NotEnoughApprovals);
+    assert_wallet_err(f.by(&["b"], a.clone(), rem.clone()), WalletError::NotEnoughApprovals);
+    assert_ok(f.by(&["a", "b"], a, rem));
+    assert_eq!(f.env.token(&f.merchant_ata).amount, ALLOW_TOKEN + 1);
+
+    // Exactly the allowance in one transfer fits; one unit more does not.
+    let mut g = two_of_two();
+    let (a, rem) = g.pay_token(OVER_TOKEN);
+    assert_wallet_err(g.by(&["a"], a, rem), WalletError::NotEnoughApprovals);
+    let (a, rem) = g.pay_token(ALLOW_TOKEN);
+    assert_ok(g.by(&["b"], a, rem));
+}
+
+#[test]
+fn the_next_day_resets_the_allowance() {
+    let mut f = two_of_two();
+    let (a, rem) = f.pay_token(ALLOW_TOKEN);
     assert_ok(f.by(&["a"], a, rem));
-    let (a, rem) = f.pay_sol(HIGH_SOL);
-    assert_wallet_err(f.by(&["b"], a, rem), WalletError::NotEnoughApprovals);
-    let (a, rem) = f.pay_sol(HIGH_SOL);
-    assert_ok(f.by(&["a", "b"], a, rem));
-    assert_eq!(f.env.lamports(&f.merchant), 2 * HIGH_SOL - 1);
-
-    // Token
-    let (a, rem) = f.pay_token(HIGH_TOKEN - 1);
-    assert_ok(f.by(&["b"], a, rem));
-    let (a, rem) = f.pay_token(HIGH_TOKEN);
+    let (a, rem) = f.pay_token(1);
     assert_wallet_err(f.by(&["a"], a, rem), WalletError::NotEnoughApprovals);
-    let (a, rem) = f.pay_token(HIGH_TOKEN);
-    assert_ok(f.by(&["a", "b"], a, rem));
-    assert_eq!(f.env.token(&f.merchant_ata).amount, 2 * HIGH_TOKEN - 1);
+    // Next UTC day: the counter starts again.
+    let now = f.env.now();
+    f.env.set_time((now / DAY + 1) * DAY + 5);
+    let (a, rem) = f.pay_token(ALLOW_TOKEN);
+    assert_ok(f.by(&["a"], a, rem));
+    let w = f.env.wallet(&f.wallet);
+    assert_eq!(w.day_index, f.env.now() / DAY);
+    assert_eq!(w.allowances[0].spent_today, ALLOW_TOKEN);
+}
 
-    // A mint without a high-value amount: any amount needs one.
+#[test]
+fn threshold_approved_transfers_do_not_consume_the_allowance() {
+    let mut f = two_of_two();
+    let (a, rem) = f.pay_token(5 * ALLOW_TOKEN);
+    assert_ok(f.by(&["a", "b"], a, rem));
+    let (a, rem) = f.pay_sol(2 * SOL);
+    assert_ok(f.by(&["b", "a"], a, rem));
+    let w = f.env.wallet(&f.wallet);
+    assert_eq!((w.sol_spent_today, w.allowances[0].spent_today), (0, 0));
+    // The whole allowance is still there for one device.
+    let (a, rem) = f.pay_token(ALLOW_TOKEN);
+    assert_ok(f.by(&["a"], a, rem));
+}
+
+#[test]
+fn sol_and_tokens_are_tracked_separately() {
+    let mut f = two_of_two();
+    let (a, rem) = f.pay_token(ALLOW_TOKEN);
+    assert_ok(f.by(&["a"], a, rem));
+    // Tokens used up; SOL untouched.
+    let (a, rem) = f.pay_sol(ALLOW_SOL);
+    assert_ok(f.by(&["a"], a, rem));
+    let state = f.env.wallet(&f.wallet);
+    assert_eq!((state.sol_spent_today, state.allowances[0].spent_today), (ALLOW_SOL, ALLOW_TOKEN));
+    let (a, rem) = f.pay_sol(1);
+    assert_wallet_err(f.by(&["b"], a, rem), WalletError::NotEnoughApprovals);
+
+    // A mint without an allowance has none: every single-device transfer needs both.
     let other = f.env.create_mint(&spl_token_id(), 6);
     let wallet = f.wallet;
-    let src = f.env.create_token_account(&spl_token_id(), &other, &wallet, 10 * HIGH_TOKEN);
+    let src = f.env.create_token_account(&spl_token_id(), &other, &wallet, 10 * ALLOW_TOKEN);
     let dst = f.env.create_token_account(&spl_token_id(), &other, &f.merchant, 0);
-    let a = WalletAction::TransferToken {
-        mint: other,
-        recipient: f.merchant,
-        amount: 10 * HIGH_TOKEN,
-        decimals: 6,
-        reference: None,
-    };
-    assert_ok(f.by(&["a"], a, vec![w(src), r(other), w(dst), r(spl_token_id())]));
+    let a = WalletAction::TransferToken { mint: other, recipient: f.merchant, amount: 1, decimals: 6, reference: None };
+    let rem = vec![w(src), r(other), w(dst), r(spl_token_id())];
+    assert_wallet_err(f.by(&["a"], a.clone(), rem.clone()), WalletError::NotEnoughApprovals);
+    assert_ok(f.by(&["a", "b"], a, rem));
+}
+
+#[test]
+fn a_policy_change_keeps_todays_spending() {
+    let mut f = two_of_two();
+    let (a, rem) = f.pay_token(ALLOW_TOKEN);
+    assert_ok(f.by(&["a"], a, rem));
+    let (a, rem) = f.pay_sol(ALLOW_SOL / 2);
+    assert_ok(f.by(&["a"], a, rem));
+    // Same policy set again (both devices): counters are not reset.
+    assert_ok(f.by(&["a", "b"], f.policy(2), vec![]));
+    let w = f.env.wallet(&f.wallet);
+    assert_eq!((w.sol_spent_today, w.allowances[0].spent_today), (ALLOW_SOL / 2, ALLOW_TOKEN));
+    let (a, rem) = f.pay_token(1);
+    assert_wallet_err(f.by(&["a"], a, rem), WalletError::NotEnoughApprovals);
 }
 
 #[test]
@@ -233,12 +304,12 @@ fn protected_actions_need_two() {
         assert_eq!(f.nonce(), before, "{action:?} ran with one approval");
         assert_ok(f.by(&["a", "b"], action, rem));
     }
-    assert!(f.env.policy(&policy).revoked);
     assert_eq!(
         f.env.token(&f.source).delegate,
         anchor_lang::solana_program::program_option::COption::Some(agent)
     );
 
+    assert!(f.env.policy(&policy).revoked);
     // Unprotected: revoking a delegation and alias changes need one.
     let src = f.source;
     assert_ok(f.by(&["b"], WalletAction::Revoke { token_account: src }, vec![w(src), r(spl_token_id())]));
@@ -252,7 +323,7 @@ fn more_approvals_than_needed_are_fine() {
     let c = TestPasskey::new("device C");
     assert_ok(f.by(&["a", "b"], WalletAction::AddPasskey { passkey: c.record() }, vec![]));
     let wallet = f.wallet;
-    let (a, rem) = f.pay_sol(HIGH_SOL);
+    let (a, rem) = f.pay_sol(OVER_SOL);
     let (pa, pb) = (clone_pk(&f.a), clone_pk(&f.b));
     assert_ok(f.env.exec_by(&[&c, &pa, &pb], &wallet, a, rem));
     // A low-value payment with three signatures also works.
@@ -264,7 +335,7 @@ fn more_approvals_than_needed_are_fine() {
 fn every_assertion_is_fully_checked() {
     let mut f = two_of_two();
     let wallet = f.wallet;
-    let (action, rem) = f.pay_sol(HIGH_SOL);
+    let (action, rem) = f.pay_sol(OVER_SOL);
     let good = Opts::default();
     let bad_cases: Vec<(Opts, WalletError)> = vec![
         (Opts { origin: "https://evil.example".into(), ..Opts::default() }, WalletError::OriginNotAllowed),
@@ -294,7 +365,7 @@ fn every_assertion_is_fully_checked() {
 fn client_data_count_must_match_signatures() {
     let mut f = two_of_two();
     let wallet = f.wallet;
-    let (action, rem) = f.pay_sol(HIGH_SOL);
+    let (action, rem) = f.pay_sol(OVER_SOL);
     let opts = Opts::default();
     let s = f.env.sign_execute_by(&[(&f.a, &opts), (&f.b, &opts)], &wallet, &action, rem.clone());
     // Drop the second clientDataJSON.
@@ -321,7 +392,7 @@ fn shared_message_bytes_in_precompile_accepted() {
     // Two signatures over identical messages may point at the same bytes.
     let mut f = two_of_two();
     let wallet = f.wallet;
-    let (action, rem) = f.pay_sol(HIGH_SOL);
+    let (action, rem) = f.pay_sol(OVER_SOL);
     let opts = Opts::default();
     let nonce = f.nonce();
     let exp = f.env.now() + 300;
@@ -346,7 +417,7 @@ fn shared_message_bytes_in_precompile_accepted() {
     let pre = anchor_lang::solana_program::instruction::Instruction::new_with_bytes(SECP256R1_ID, &data, vec![]);
     let exec = f.env.execute_ix(&wallet, &action, nonce, exp, vec![ca, cb], rem);
     assert_ok(f.env.relay(&[pre, exec]));
-    assert_eq!(f.env.lamports(&f.merchant), HIGH_SOL);
+    assert_eq!(f.env.lamports(&f.merchant), OVER_SOL);
 }
 
 // ------------------------------------------------------------ compact clientDataJSON
@@ -355,14 +426,14 @@ fn shared_message_bytes_in_precompile_accepted() {
 fn compact_client_data_accepted_and_checked() {
     let mut f = two_of_two();
     let wallet = f.wallet;
-    let (action, rem) = f.pay_sol(HIGH_SOL);
+    let (action, rem) = f.pay_sol(OVER_SOL);
     // relying party 0 is (niaraglobal.com, https://wallet.niaraglobal.com).
     let compact = Opts { compact: Some(0), ..Opts::default() };
     let s = f.env.sign_execute_by(&[(&f.a, &compact), (&f.b, &Opts::default())], &wallet, &action, rem.clone());
     assert_ok(f.env.relay(&[s.precompile, s.execute]));
 
     // The rebuilt bytes must be what was signed: wrong relying party number.
-    let (action, rem) = f.pay_sol(HIGH_SOL);
+    let (action, rem) = f.pay_sol(OVER_SOL);
     let wrong = Opts { compact: Some(1), ..Opts::default() };
     let s = f.env.sign_execute_by(&[(&f.a, &wrong), (&f.b, &compact)], &wallet, &action, rem.clone());
     assert_wallet_err(f.env.relay(&[s.precompile, s.execute]), WalletError::MessageMismatch);
@@ -418,7 +489,7 @@ fn compact_client_data_accepted_and_checked() {
 fn same_client_data_reused_and_checked() {
     let mut f = two_of_two();
     let wallet = f.wallet;
-    let (action, rem) = f.pay_sol(HIGH_SOL);
+    let (action, rem) = f.pay_sol(OVER_SOL);
     let opts = Opts::default();
     let nonce = f.nonce();
     let exp = f.env.now() + 300;
@@ -431,7 +502,7 @@ fn same_client_data_reused_and_checked() {
     }
     let exec = f.env.execute_ix(&wallet, &action, nonce, exp, vec![ca, ClientDataJson::Same(0)], rem);
     assert_ok(f.env.relay(&[secp256r1_multi_ix(&[sa, sb]), exec]));
-    assert_eq!(f.env.lamports(&f.merchant), HIGH_SOL);
+    assert_eq!(f.env.lamports(&f.merchant), OVER_SOL);
 }
 
 // ------------------------------------------------------------ policy rules
@@ -455,38 +526,38 @@ fn remove_below_threshold_refused() {
 fn set_policy_validation() {
     let mut f = one_device();
     let m = f.mint;
-    let hv = |amount| HighValue { mint: m, amount };
-    let cases: Vec<(u8, Option<u64>, Vec<HighValue>, WalletError)> = vec![
-        (0, None, vec![], WalletError::InvalidThreshold),
-        (2, None, vec![], WalletError::InvalidThreshold),
-        (1, Some(0), vec![], WalletError::InvalidHighValues),
-        (1, None, vec![hv(0)], WalletError::InvalidHighValues),
-        (1, None, vec![hv(5), hv(6)], WalletError::InvalidHighValues),
-        (1, None, vec![HighValue { mint: Pubkey::default(), amount: 1 }], WalletError::InvalidHighValues),
+    let al = |amount| DailyAllowance { mint: m, amount };
+    let cases: Vec<(u8, Vec<DailyAllowance>, WalletError)> = vec![
+        (0, vec![], WalletError::InvalidThreshold),
+        (2, vec![], WalletError::InvalidThreshold),
+        (1, vec![al(0)], WalletError::InvalidAllowances),
+        (1, vec![al(5), al(6)], WalletError::InvalidAllowances),
+        (1, vec![DailyAllowance { mint: Pubkey::default(), amount: 1 }], WalletError::InvalidAllowances),
         (
             1,
-            None,
-            (0..5).map(|_| HighValue { mint: Pubkey::new_unique(), amount: 1 }).collect(),
-            WalletError::InvalidHighValues,
+            (0..5).map(|_| DailyAllowance { mint: Pubkey::new_unique(), amount: 1 }).collect(),
+            WalletError::InvalidAllowances,
         ),
     ];
-    for (threshold, sol_high_value, high_values, err) in cases {
-        let a = WalletAction::SetPolicy { threshold, sol_high_value, high_values };
+    for (threshold, allowances, err) in cases {
+        let a = WalletAction::SetPolicy { threshold, sol_daily_allowance: 0, allowances };
         assert_wallet_err(f.by(&["a"], a, vec![]), err);
     }
     assert_wallet_err(
         f.by(&["a"], f.policy(1), vec![w(Pubkey::new_unique())]),
         WalletError::UnexpectedAccounts,
     );
-    // Four mints and a SOL amount, then clear everything.
-    let four: Vec<HighValue> = (0..4).map(|i| HighValue { mint: Pubkey::new_unique(), amount: i + 1 }).collect();
-    let a = WalletAction::SetPolicy { threshold: 1, sol_high_value: Some(7), high_values: four.clone() };
-    assert_ok(f.by(&["a"], a, vec![]));
-    assert_eq!(f.env.wallet(&f.wallet).high_values, four);
-    let a = WalletAction::SetPolicy { threshold: 1, sol_high_value: None, high_values: vec![] };
+    // Four mints and a SOL allowance, then clear everything.
+    let four: Vec<DailyAllowance> = (0..4).map(|i| DailyAllowance { mint: Pubkey::new_unique(), amount: i + 1 }).collect();
+    let a = WalletAction::SetPolicy { threshold: 1, sol_daily_allowance: 7, allowances: four.clone() };
     assert_ok(f.by(&["a"], a, vec![]));
     let w = f.env.wallet(&f.wallet);
-    assert_eq!((w.sol_high_value, w.high_values.len()), (None, 0));
+    assert_eq!(w.allowances.iter().map(|x| (x.mint, x.amount)).collect::<Vec<_>>(), four.iter().map(|x| (x.mint, x.amount)).collect::<Vec<_>>());
+    assert_eq!(w.sol_daily_allowance, 7);
+    let a = WalletAction::SetPolicy { threshold: 1, sol_daily_allowance: 0, allowances: vec![] };
+    assert_ok(f.by(&["a"], a, vec![]));
+    let w = f.env.wallet(&f.wallet);
+    assert_eq!((w.sol_daily_allowance, w.allowances.len()), (0, 0));
 }
 
 #[test]
@@ -494,7 +565,7 @@ fn lowering_the_threshold_needs_the_current_threshold() {
     let mut f = two_of_two();
     assert_wallet_err(f.by(&["b"], f.policy(1), vec![]), WalletError::NotEnoughApprovals);
     assert_ok(f.by(&["b", "a"], f.policy(1), vec![]));
-    let (a, rem) = f.pay_sol(HIGH_SOL);
+    let (a, rem) = f.pay_sol(OVER_SOL);
     assert_ok(f.by(&["b"], a, rem));
 }
 
@@ -521,7 +592,7 @@ fn existing_wallet_migrated() {
     f.env.make_legacy(&wallet, 0xAB);
     let legacy_rent = f.env.svm.minimum_balance_for_rent_exemption(LEGACY_WALLET_SPACE);
     let mut acc = f.env.svm.get_account(&wallet).unwrap();
-    acc.lamports = legacy_rent + 2 * SOL;
+    acc.lamports = legacy_rent + 3 * SOL;
     f.env.svm.set_account(wallet, acc).unwrap();
     let before = f.env.wallet(&wallet);
     assert_eq!(f.env.svm.get_account(&wallet).unwrap().data.len(), LEGACY_WALLET_SPACE);
@@ -554,7 +625,7 @@ fn existing_wallet_migrated() {
     let acc = f.env.svm.get_account(&wallet).unwrap();
     assert_eq!(acc.data.len(), WALLET_SPACE);
     let new_rent = f.env.svm.minimum_balance_for_rent_exemption(WALLET_SPACE);
-    assert_eq!(acc.lamports, new_rent + SOL);
+    assert_eq!(acc.lamports, new_rent + 2 * SOL);
     let relayer_paid = relayer_before - f.env.lamports(&f.env.relayer.pubkey());
     assert!(relayer_paid >= new_rent - legacy_rent && relayer_paid <= new_rent - legacy_rent + 20_000);
     let after: niara_wallet::Wallet = f.env.fetch(&wallet);
@@ -562,11 +633,15 @@ fn existing_wallet_migrated() {
     assert_eq!(after.passkeys, before.passkeys);
     assert_eq!(after.bump, before.bump);
     assert_eq!(after.nonce, before.nonce + 1);
-    assert_eq!((after.approval_threshold, after.sol_high_value, after.high_values.len()), (1, None, 0));
+    assert_eq!((after.approval_threshold, after.sol_daily_allowance, after.allowances.len()), (1, 0, 0));
 
-    // The migrated wallet takes a policy like any other.
+    // The migrated wallet takes a policy like any other, allowances included.
     assert_ok(f.by(&["a"], f.policy(2), vec![]));
-    let (a, rem) = f.pay_sol(HIGH_SOL);
+    let (a, rem) = f.pay_token(ALLOW_TOKEN);
+    assert_ok(f.by(&["b"], a, rem));
+    let (a, rem) = f.pay_token(1);
+    assert_wallet_err(f.by(&["b"], a, rem), WalletError::NotEnoughApprovals);
+    let (a, rem) = f.pay_sol(OVER_SOL);
     assert_wallet_err(f.by(&["a"], a.clone(), rem.clone()), WalletError::NotEnoughApprovals);
     assert_ok(f.by(&["a", "b"], a, rem));
     let pay_ix = ix(
@@ -597,12 +672,12 @@ fn full_legacy_wallet_migrated() {
     }
     let wallet = f.wallet;
     f.env.make_legacy(&wallet, 0);
-    let a = WalletAction::SetPolicy { threshold: 3, sol_high_value: Some(HIGH_SOL), high_values: vec![] };
+    let a = WalletAction::SetPolicy { threshold: 3, sol_daily_allowance: ALLOW_SOL, allowances: vec![] };
     assert_ok(f.env.exec(&keys[2], &wallet, a, vec![]));
     let after: niara_wallet::Wallet = f.env.fetch(&wallet);
     assert_eq!(after.passkeys.len(), 4);
     assert_eq!(after.approval_threshold, 3);
-    let (a, rem) = f.pay_sol(HIGH_SOL);
+    let (a, rem) = f.pay_sol(OVER_SOL);
     let pa = clone_pk(&f.a);
     assert_wallet_err(f.env.exec_by(&[&pa, &keys[0]], &wallet, a.clone(), rem.clone()), WalletError::NotEnoughApprovals);
     assert_ok(f.env.exec_by(&[&pa, &keys[0], &keys[1]], &wallet, a, rem));
