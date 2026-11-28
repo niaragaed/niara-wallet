@@ -6,6 +6,7 @@ import { Keypair, type PublicKey } from "@solana/web3.js";
 import { SOL_DECIMALS, USDT_DECIMALS, USDT_MINT, USDT_SYMBOL } from "@/lib/config";
 import { aliasesOf, connection, usdtMeta } from "@/lib/chain";
 import { encodeSolanaPayUrl } from "@/lib/solana-pay";
+import { encodeTransactionRequest } from "@/lib/pay-request";
 import { associatedTokenAddress } from "@/lib/spl";
 import { formatUnits, toBaseUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
@@ -16,7 +17,10 @@ import { Button, Card, CopyButton, Field, Input, Mono, Notice, PageTitle, TxLink
 type Asset = "USDT" | "SOL";
 
 interface Charge {
+  /** Solana Pay transfer request (any wallet that builds Token-2022 transfers). */
   url: string;
+  /** Transaction request built by /api/pay (USDT only): the default QR. */
+  requestUrl: string | null;
   reference: PublicKey;
   asset: Asset;
   amount: bigint;
@@ -59,6 +63,7 @@ export function ReceiveScreen({ session }: { session: Session }) {
   const [amount, setAmount] = useState("");
   const [message, setMessage] = useState("");
   const [charge, setCharge] = useState<Charge | null>(null);
+  const [chargeTab, setChargeTab] = useState<"request" | "transfer">("request");
   const [paid, setPaid] = useState<{ signature: string; ok: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -114,7 +119,18 @@ export function ReceiveScreen({ session }: { session: Session }) {
       label: alias ?? "Niara Wallet",
       message: message.trim() || undefined,
     });
-    setCharge({ url, reference, asset, amount: units, display });
+    const requestUrl =
+      asset === "USDT"
+        ? encodeTransactionRequest(window.location.origin, {
+            recipient: session.wallet,
+            amount: units,
+            reference,
+            label: alias ?? "Niara Wallet",
+            message: message.trim() || undefined,
+          })
+        : null;
+    setChargeTab("request");
+    setCharge({ url, requestUrl, reference, asset, amount: units, display });
   }
 
   return (
@@ -177,9 +193,37 @@ export function ReceiveScreen({ session }: { session: Session }) {
                 <Mono>{charge.display}</Mono>
               </p>
               {message ? <p className="text-sm text-text-secondary">{message}</p> : null}
-              <QrCode value={charge.url} label={t.receive.chargeTitle} />
-              <CopyButton value={charge.url} label={t.receive.copyLink} />
-              <input type="hidden" value={charge.url} data-testid="charge-url" readOnly />
+              {charge.requestUrl ? (
+                <div role="tablist" className="grid w-full grid-cols-2 gap-1 rounded-md bg-bg-base p-1 text-sm">
+                  {(["request", "transfer"] as const).map((k) => (
+                    <button
+                      key={k}
+                      role="tab"
+                      type="button"
+                      aria-selected={chargeTab === k}
+                      onClick={() => setChargeTab(k)}
+                      className={`rounded-sm px-2 py-2 ${chargeTab === k ? "bg-bg-elevated text-text-primary" : "text-text-muted hover:text-text-primary"}`}
+                      data-testid={`charge-tab-${k}`}
+                    >
+                      {k === "request" ? t.receive.tabRequest : t.receive.tabTransfer}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              {(() => {
+                const shown = charge.requestUrl && chargeTab === "request" ? charge.requestUrl : charge.url;
+                return (
+                  <>
+                    <QrCode value={shown} label={t.receive.chargeTitle} ecl={shown.length > 300 ? "L" : "M"} />
+                    <p className="text-center text-xs text-text-muted">
+                      {charge.requestUrl && chargeTab === "request" ? t.receive.requestHelp : t.receive.transferHelp}
+                    </p>
+                    <CopyButton value={shown} label={t.receive.copyLink} />
+                  </>
+                );
+              })()}
+              <input type="hidden" value={charge.requestUrl ?? charge.url} data-testid="charge-url" readOnly />
+              <input type="hidden" value={charge.url} data-testid="charge-transfer-url" readOnly />
               {paid?.ok ? (
                 <Notice kind="success">
                   <span className="flex flex-wrap items-center gap-2" data-testid="charge-paid">

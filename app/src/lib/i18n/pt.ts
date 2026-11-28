@@ -140,6 +140,10 @@ export const pt: Dictionary = {
     paidText: (amount: string) => `${amount} recebido.`,
     newCharge: "Nova cobrança",
     copyLink: "Copiar link de pagamento",
+    tabRequest: "App de carteira (recomendado)",
+    tabTransfer: "Outras carteiras (link de transferência)",
+    requestHelp: "Funciona com a Phantom e outras carteiras Solana Pay: a carteira pede à Niara a transação exata, você só aprova.",
+    transferHelp: "Para carteiras que montam a transferência sozinhas.",
     wrongAmount: "Chegou um pagamento com esta referência, mas não no valor pedido.",
   },
   pay: {
