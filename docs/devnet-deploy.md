@@ -1,7 +1,16 @@
-# Devnet deploy (not done yet)
+# Devnet deploy
 
-Nothing in this repo deploys automatically. These are the steps for a manual
-devnet deploy. Keys stay outside the repo.
+**State: deployed to devnet.** Program ID `62hYjowYhyhzWNTxMeoNi4fzABn6LaS3qvGeCfitXYSA`
+(an upgradeable program account, executable; checked with `getAccountInfo` on
+2026-11-28). The latest upgrade, the newest transaction on its program-data
+account at that check, is
+[`64KZoYnG…rxxD`](https://explorer.solana.com/tx/64KZoYnGB1LgbmaDfTTTC4YbK8YzLqyNDu92JF984gGZnLYVY5MExnvBzLGFSo1rjp6RcGGceQVpS1dayygVrxxD?cluster=devnet)
+(2026-11-28 13:27 UTC, succeeded, logs `Upgraded program 62hY…`).
+
+Nothing in this repo deploys automatically. The steps below are the manual
+procedure: sections 0 to 4 are the first deploy (already done on devnet; use
+them to deploy somewhere else), and the upgrade section is what to run for a
+new binary. Keys stay outside the repo.
 
 ## 0. Prerequisites
 
