@@ -6,6 +6,8 @@ import { SOL_DECIMALS, USDT_MINT, USDT_SYMBOL } from "@/lib/config";
 import { aliasesOf, connection, fetchMint } from "@/lib/chain";
 import { decodeAgentPolicy } from "@/lib/accounts";
 import { ApprovalError, decodeProposal, type Proposal } from "@/lib/approval";
+import { approveBlock, type AgentStatus, type RefState } from "@/lib/approval-gate";
+import { checkReference } from "@/lib/reference";
 import { errorText } from "@/lib/error-text";
 import { PROGRAM_ID, agentPda } from "@/lib/niara";
 import { NeedsApproval, runOwnerAction, tokenTransferPlan } from "@/lib/owner";
@@ -15,8 +17,6 @@ import type { PublicKey } from "@solana/web3.js";
 import { useI18n } from "./providers";
 import { CosignPanel, ShareLink } from "./share";
 import { Button, Card, Mono, Notice, PageTitle, Row, TxLink, short } from "./ui";
-
-type AgentStatus = "registered" | "revoked" | "expired" | "unknown";
 
 export function ApproveScreen({ session, encoded }: { session: Session; encoded: string | null }) {
   const { t, lang } = useI18n();
@@ -29,6 +29,7 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{ kind: "approved"; sig: string } | { kind: "declined" } | null>(null);
   const [pending, setPending] = useState<NeedsApproval | null>(null);
+  const [recheck, setRecheck] = useState(0);
 
   const { proposal, linkError } = useMemo((): { proposal: Proposal | null; linkError: string | null } => {
     if (!encoded) return { proposal: null, linkError: t.approve.noLink };
@@ -40,6 +41,30 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
       return { proposal: null, linkError: e instanceof ApprovalError ? e.message : t.approve.noLink };
     }
   }, [encoded, openedAt, session.wallet, t]);
+
+  // The payment reference (an account of the execute transaction): the chain says whether it was already paid.
+  const reference = useMemo(() => {
+    const a = proposal?.action;
+    return a && a.kind !== "updateAgentLimits" ? a.reference ?? null : null;
+  }, [proposal]);
+  const isTransfer = proposal ? proposal.action.kind !== "updateAgentLimits" : false;
+  // The answer is stored with the lookup it belongs to, so a retry (or another request) reads as "checking" until it answers.
+  const lookupKey = `${reference?.toBase58() ?? ""}:${recheck}`;
+  const [lookup, setLookup] = useState<{ key: string; value: RefState } | null>(null);
+  const looked: RefState = lookup && lookup.key === lookupKey ? lookup.value : { kind: "checking" };
+  const ref: RefState = !proposal ? { kind: "checking" } : !isTransfer ? { kind: "na" } : !reference ? { kind: "none" } : looked;
+
+  useEffect(() => {
+    if (!reference) return;
+    let live = true;
+    checkReference(connection(), reference).then(
+      (r) => live && setLookup({ key: lookupKey, value: { kind: "result", ...r } }),
+      () => live && setLookup({ key: lookupKey, value: { kind: "error" } }), // fail closed: Approve stays off
+    );
+    return () => {
+      live = false;
+    };
+  }, [reference, lookupKey]);
 
   useEffect(() => {
     if (!proposal) return;
@@ -89,6 +114,14 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
         sig = await runOwnerAction(session, a);
       }
       setResult({ kind: "approved", sig });
+      if (reference) {
+        // Best effort: lets /a/<id> answer "already paid" without an RPC call. The chain stays the source of truth.
+        fetch("/api/short/used", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ reference: reference.toBase58() }),
+        }).catch(() => {});
+      }
     } catch (e) {
       if (e instanceof NeedsApproval) {
         // Carry the agent's note so the next device sees who asked.
@@ -121,6 +154,9 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
   } else if (a.kind === "updateAgentLimits") {
     headline = t.approve.kinds.updateAgentLimits;
   }
+
+  const block = approveBlock({ ref, agent: agentStatus, decimalsReady: decimals !== null });
+  const paidSignature = ref.kind === "result" && ref.state === "paid" ? ref.signature : null;
 
   const statusNotice: Record<AgentStatus, { kind: "success" | "warning" | "error"; text: string }> = {
     registered: { kind: "success", text: t.approve.agentRegistered },
@@ -197,6 +233,37 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
 
         <div className="mt-5 space-y-3">
           {error ? <Notice kind="error">{error}</Notice> : null}
+          {!result && block === "paid" && paidSignature ? (
+            <Notice kind="warning">
+              <span data-testid="approve-paid">
+                <strong>{t.common.alreadyPaid}.</strong> {t.approve.alreadyPaidText} <TxLink signature={paidSignature} />
+              </span>
+            </Notice>
+          ) : null}
+          {!result && block === "agent-revoked" ? (
+            <Notice kind="error">
+              <span data-testid="approve-agent-blocked">{t.approve.agentRevokedBlocked}</span>
+            </Notice>
+          ) : null}
+          {!result && block === "agent-expired" ? (
+            <Notice kind="warning">
+              <span data-testid="approve-agent-blocked">{t.approve.agentExpiredBlocked}</span>
+            </Notice>
+          ) : null}
+          {!result && block === "check-failed" ? (
+            <Notice kind="error">
+              <span data-testid="approve-ref-error">{t.approve.checkFailed}</span>{" "}
+              <Button variant="ghost" onClick={() => setRecheck((n) => n + 1)} data-testid="approve-retry">
+                {t.approve.checkAgain}
+              </Button>
+            </Notice>
+          ) : null}
+          {!result && block === "loading" && ref.kind === "checking" ? <p className="text-sm text-text-muted">{t.approve.checkingPaid}</p> : null}
+          {!result && ref.kind === "none" ? (
+            <Notice kind="warning">
+              <span data-testid="approve-no-reference">{t.approve.noReference}</span>
+            </Notice>
+          ) : null}
           {result?.kind === "approved" ? (
             <Notice kind="success">
               <span data-testid="approve-done">{t.approve.approved}</span> · <TxLink signature={result.sig} />
@@ -207,7 +274,7 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
             <CosignPanel pending={pending} />
           ) : (
             <div className="flex flex-wrap gap-2">
-              <Button onClick={approve} busy={busy} disabled={agentStatus === null || decimals === null} data-testid="approve-confirm">
+              <Button onClick={approve} busy={busy} disabled={block !== null} data-testid="approve-confirm">
                 <ShieldAlert className="h-4 w-4" aria-hidden="true" />
                 {busy ? t.common.signing : t.approve.approveButton}
               </Button>

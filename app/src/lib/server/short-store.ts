@@ -2,7 +2,7 @@
 // (shared by every server instance), else this instance's memory: fine for
 // local development and the e2e tests, not for production on Vercel.
 import "server-only";
-import { redisConfig } from "./rate-limit";
+import { redisConfig } from "./rate-limit.ts";
 import type { ShortTarget } from "../short-link";
 
 const memory = new Map<string, { value: string; expiresAt: number }>();
@@ -50,4 +50,41 @@ export async function getShort(id: string): Promise<ShortTarget | null> {
     // fall through
   }
   return null;
+}
+
+// ---------------------------------------------------------------- paid markers
+
+/** How long "this reference was paid" is remembered (a cache: the chain stays the source of truth). */
+export const PAID_MARKER_TTL_SEC = 24 * 60 * 60;
+const paidKey = (reference: string) => `niara-wallet:paid:${reference}`;
+const paidMemory = new Map<string, { signature: string; expiresAt: number }>();
+
+/**
+ * Remembers that `reference` has a successful payment (`signature`). Only call this after checking
+ * the chain: /a/<id> trusts the marker and answers "already paid" without an RPC call.
+ */
+export async function markPaid(reference: string, signature: string): Promise<void> {
+  const cfg = redisConfig();
+  if (cfg) {
+    await redis(cfg, ["SET", paidKey(reference), signature, "EX", String(PAID_MARKER_TTL_SEC)]);
+    return;
+  }
+  const now = Date.now();
+  paidMemory.set(reference, { signature, expiresAt: now + PAID_MARKER_TTL_SEC * 1000 });
+  if (paidMemory.size > 10_000) for (const [k, v] of paidMemory) if (v.expiresAt <= now) paidMemory.delete(k);
+}
+
+/** The signature of the payment that was marked, or null. A store failure reads as null (the page then checks the chain). */
+export async function getPaid(reference: string): Promise<string | null> {
+  try {
+    const cfg = redisConfig();
+    if (cfg) {
+      const raw = await redis(cfg, ["GET", paidKey(reference)]);
+      return typeof raw === "string" && /^[1-9A-HJ-NP-Za-km-z]{60,100}$/.test(raw) ? raw : null;
+    }
+    const cur = paidMemory.get(reference);
+    return cur && cur.expiresAt > Date.now() ? cur.signature : null;
+  } catch {
+    return null;
+  }
 }

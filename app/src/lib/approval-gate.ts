@@ -1,0 +1,27 @@
+// When the /approve page may offer "Approve with passkey". Pure, so it is tested without a browser.
+//
+// The program does not look at the proposing agent when the owner approves (the passkey
+// authorizes the transfer itself), and it does not remember that a proposal was approved. So the
+// page is the gate: on-chain facts, read through the RPC proxy, decide.
+import type { ReferenceStatus } from "./reference.ts";
+
+export type AgentStatus = "registered" | "revoked" | "expired" | "unknown";
+
+/** State of the reference lookup. `none`: an older link without a reference; `na`: nothing to look up. */
+export type RefState =
+  | { kind: "na" }
+  | { kind: "none" }
+  | { kind: "checking" }
+  | { kind: "error" }
+  | ({ kind: "result" } & ReferenceStatus);
+
+export type ApproveBlock = "paid" | "agent-revoked" | "agent-expired" | "check-failed" | "loading" | null;
+
+export function approveBlock(p: { ref: RefState; agent: AgentStatus | null; decimalsReady: boolean }): ApproveBlock {
+  if (p.ref.kind === "result" && p.ref.state === "paid") return "paid";
+  if (p.agent === "revoked") return "agent-revoked";
+  if (p.agent === "expired") return "agent-expired";
+  if (p.ref.kind === "error") return "check-failed";
+  if (p.ref.kind === "checking" || p.agent === null || !p.decimalsReady) return "loading";
+  return null;
+}
