@@ -1,10 +1,11 @@
-// Browser-side reads from devnet (public RPC) and the relayer client.
+// Browser-side chain reads (through the same-origin /api/rpc proxy) and the relayer client.
 import {
   Connection,
   PublicKey,
   type TransactionInstruction,
 } from "@solana/web3.js";
-import { PUBLIC_RPC_URL, USDT_MINT } from "./config.ts";
+import { USDT_MINT } from "./config.ts";
+import { retryingFetch } from "./rpc/backoff.ts";
 import {
   DISC,
   SIZE,
@@ -21,9 +22,17 @@ import { associatedTokenAddress, decodeMint, decodeTokenAccount, isTokenProgram 
 import { PROGRAM_ID, aliasPda, configPda, normalizeHandle } from "./niara.ts";
 import { toWire, type RelayResponse } from "./wire.ts";
 
+/** Same-origin proxy to the server's private RPC. The browser never talks to an RPC node directly. */
+export const RPC_PROXY_PATH = "/api/rpc";
+
 let conn: Connection | null = null;
 export function connection(): Connection {
-  conn ??= new Connection(PUBLIC_RPC_URL, "confirmed");
+  // web3.js needs an absolute URL. No WebSocket is ever opened: confirmation polls (see confirm()).
+  conn ??= new Connection(`${window.location.origin}${RPC_PROXY_PATH}`, {
+    commitment: "confirmed",
+    disableRetryOnRateLimit: true,
+    fetch: retryingFetch(fetch.bind(globalThis)),
+  });
   return conn;
 }
 
@@ -172,13 +181,22 @@ export function relayerPubkey(): Promise<PublicKey> {
   return relayerKey;
 }
 
+/** Waits for "confirmed" by polling getSignatureStatuses through the proxy (no WebSocket). */
 async function confirm(r: Extract<RelayResponse, { ok: true }>): Promise<string> {
-  const res = await connection().confirmTransaction(
-    { signature: r.signature, blockhash: r.blockhash, lastValidBlockHeight: r.lastValidBlockHeight },
-    "confirmed",
-  );
-  if (res.value.err) throw new RelayError("failed", "The transaction failed on-chain");
-  return r.signature;
+  const c = connection();
+  for (let i = 0; ; i++) {
+    const { value } = await c.getSignatureStatuses([r.signature]);
+    const st = value[0];
+    if (st?.err) throw new RelayError("failed", "The transaction failed on-chain");
+    if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) return r.signature;
+    // Every few polls: has the blockhash expired (the transaction can no longer land)?
+    if (i % 5 === 4 && (await c.getBlockHeight()) > r.lastValidBlockHeight) {
+      const last = (await c.getSignatureStatuses([r.signature], { searchTransactionHistory: true })).value[0];
+      if (last && !last.err && last.confirmationStatus !== "processed") return r.signature;
+      throw new RelayError("expired", "The transaction expired before it was confirmed; try again");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+  }
 }
 
 async function post(url: string, body: unknown): Promise<string> {

@@ -1,28 +1,10 @@
 // Content-Security-Policy, built per request by src/proxy.ts with a fresh nonce.
-// connect-src lists only what the app calls: its own API routes and the public
-// devnet RPC (HTTPS, plus WebSocket for transaction confirmation).
-import { PUBLIC_RPC_URL } from "../config.ts";
+// connect-src is 'self' only: the browser reads the chain through the
+// same-origin /api/rpc proxy, so no RPC origin (HTTPS or WebSocket) is listed.
 
-export function originOf(url: string): string | null {
-  try {
-    const u = new URL(url);
-    return ["https:", "http:", "wss:", "ws:"].includes(u.protocol) ? u.origin : null;
-  } catch {
-    return null;
-  }
-}
-
-/** The WebSocket origin @solana/web3.js derives from an HTTP(S) RPC URL. */
-export function wsOriginOf(url: string): string | null {
-  if (!originOf(url)) return null;
-  const u = new URL(url);
-  if (u.protocol === "ws:" || u.protocol === "wss:") return u.origin;
-  const scheme = u.protocol === "https:" ? "wss:" : "ws:";
-  return `${scheme}//${u.hostname}${u.port ? `:${Number(u.port) + 1}` : ""}`;
-}
-
+/** Extra connect-src origins: none. */
 export function connectOrigins(): string[] {
-  return [originOf(PUBLIC_RPC_URL), wsOriginOf(PUBLIC_RPC_URL)].filter((o): o is string => o !== null);
+  return [];
 }
 
 export function buildCsp({

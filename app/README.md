@@ -79,6 +79,10 @@ An agent's approval link is about 560 characters, and a multi-device link longer
 
 To make one: `node app/scripts/approval-link.ts <agent.json> --wallet <w> --to <r> --usdt 8 --note "…"`.
 
+## Browser RPC proxy (`/api/rpc`)
+
+The browser never calls an RPC node: its chain reads go to the same-origin `POST /api/rpc`, which forwards to `SOLANA_RPC_URL` (so the CSP `connect-src` is `'self'` and there is no WebSocket; transaction confirmation polls `getSignatureStatuses`). Accepted JSON-RPC methods: `getAccountInfo`, `getMultipleAccounts`, `getMinimumBalanceForRentExemption`, `getProgramAccounts` (only the niara_wallet program, always filtered), `getSignaturesForAddress` (limit 1 to 25), `getTransaction`, `getSignatureStatuses`, `getBlockHeight`. Anything else (including `sendTransaction`) is refused with 403, batches with 400, bodies over 4 KB with 413. Limit: 240 requests per IP per minute (shared through Upstash when it is configured, per instance otherwise).
+
 ## Environment variables (Vercel: Project → Settings → Environment Variables)
 
 | Name | Kind | Required | Notes |
@@ -87,7 +91,6 @@ To make one: `node app/scripts/approval-link.ts <agent.json> --wallet <w> --to <
 | `FAUCET_SECRET_KEY` | **secret** | for the faucet | Holds test USDT and a little SOL. Never a mint authority. Fill it with `scripts/fund-faucet.ts`. |
 | `SOLANA_RPC_URL` | **secret** | **yes in production** | The only RPC URL of the app: relayer, faucet, `/api/pay` and the `/api/rpc` proxy the browser uses. A private endpoint (it may include an API key). Never `NEXT_PUBLIC_*`. Only when it is missing does the server fall back to `https://api.devnet.solana.com`, whose per-method rate limit returns 429. 429/5xx are retried with exponential backoff and jitter. |
 | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | **secret** | no (yes for short links in production) | Shared rate-limit counters and the short-link store. Vercel's Upstash integration sets `KV_REST_API_URL` and `KV_REST_API_TOKEN`, which work too. Without them, limits are per instance. The daily caps that cost SOL are on-chain and don't depend on this. |
-| `NEXT_PUBLIC_SOLANA_RPC_URL` | public | no | Browser RPC. Must be a public endpoint. Default: `https://api.devnet.solana.com`. |
 | `NEXT_PUBLIC_USDT_MINT` | public | no | Default `8iWQ7VxYrkUv471vEoZ664eLwDzWinPiCJpRvcTUA24y`, the Exchange's mock USDT (Token-2022, 6 decimals). |
 | `NIARA_ALLOW_LOCAL_VALIDATOR` | test only | **never on Vercel** | Lets the relayer use a local validator, and only when `SOLANA_RPC_URL` is on 127.0.0.1. |
 

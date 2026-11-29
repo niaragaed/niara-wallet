@@ -4,9 +4,6 @@ import { PublicKey } from "@solana/web3.js";
 
 const env = (v: string | undefined) => (v && v.trim() !== "" ? v.trim() : undefined);
 
-/** Browser RPC: the public devnet endpoint unless overridden with another public URL. */
-export const PUBLIC_RPC_URL = env(process.env.NEXT_PUBLIC_SOLANA_RPC_URL) ?? "https://api.devnet.solana.com";
-
 /** The Exchange's mock USDT on devnet (Token-2022, 6 decimals, no real value). */
 export const USDT_MINT = new PublicKey(
   env(process.env.NEXT_PUBLIC_USDT_MINT) ?? "8iWQ7VxYrkUv471vEoZ664eLwDzWinPiCJpRvcTUA24y",

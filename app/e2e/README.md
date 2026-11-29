@@ -44,8 +44,8 @@ solana-test-validator --reset --quiet --ledger /tmp/niara-ledger \
 npm ci && npx playwright install chromium
 node setup-local.ts <relayer.json> <faucet.json> <local-mint-authority.json>
 
-# in app/: build for the local RPC and start on port 3000
-NEXT_PUBLIC_SOLANA_RPC_URL=http://127.0.0.1:8899 npx next build
+# in app/: build, then start on port 3000 (the browser reads through /api/rpc, which forwards to SOLANA_RPC_URL)
+npx next build
 RELAYER_SECRET_KEY="$(cat <relayer.json>)" FAUCET_SECRET_KEY="$(cat <faucet.json>)" \
   SOLANA_RPC_URL=http://127.0.0.1:8899 NIARA_ALLOW_LOCAL_VALIDATOR=1 npx next start --port 3000
 
