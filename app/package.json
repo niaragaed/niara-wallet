@@ -9,7 +9,7 @@
     "start": "next start --port 3000",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test": "node --test test/*.test.ts",
+    "test": "node --conditions=react-server --test test/*.test.ts",
     "e2e": "npm --prefix e2e test",
     "test:integration": "bash test/integration/run-local.sh"
   },

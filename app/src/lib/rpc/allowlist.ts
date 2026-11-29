@@ -7,6 +7,9 @@ import { PROGRAM_ID } from "../niara.ts";
 /** Largest request body the proxy reads, in bytes. */
 export const MAX_RPC_BODY_BYTES = 4096;
 
+/** Requests per IP per minute through the proxy. A home load is about 20; polling adds a few per minute. */
+export const RPC_LIMIT_PER_MINUTE = 240;
+
 type Check = (params: unknown[]) => string | null;
 
 const MAX_SIGNATURES = 25;

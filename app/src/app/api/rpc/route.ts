@@ -4,16 +4,13 @@
 // server. Only the read methods in lib/rpc/allowlist.ts pass, one request per
 // call (no batches), with a per-IP rate limit and a body size limit.
 import { NextResponse } from "next/server";
-import { checkRpcBody, MAX_RPC_BODY_BYTES } from "@/lib/rpc/allowlist";
+import { checkRpcBody, MAX_RPC_BODY_BYTES, RPC_LIMIT_PER_MINUTE } from "@/lib/rpc/allowlist";
 import { RpcBusyError, retryingFetch } from "@/lib/rpc/backoff";
 import { clientIp, serverRpcUrl } from "@/lib/server/env";
 import { hit } from "@/lib/server/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-/** Requests per IP per minute. A home load is about 20; polling adds a few per minute. */
-export const RPC_LIMIT_PER_MINUTE = 240;
 
 const upstream = retryingFetch(fetch, { retries: 3, baseMs: 300, capMs: 3_000 });
 
