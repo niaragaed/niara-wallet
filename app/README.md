@@ -85,7 +85,7 @@ To make one: `node app/scripts/approval-link.ts <agent.json> --wallet <w> --to <
 |---|---|---|---|
 | `RELAYER_SECRET_KEY` | **secret** | yes | Fee payer key, as a JSON array or base58. Devnet only. Keep about 1 devnet SOL on it. |
 | `FAUCET_SECRET_KEY` | **secret** | for the faucet | Holds test USDT and a little SOL. Never a mint authority. Fill it with `scripts/fund-faucet.ts`. |
-| `SOLANA_RPC_URL` | **secret** | no | Server RPC for the relayer and faucet; may include an API key. Default: `https://api.devnet.solana.com`. |
+| `SOLANA_RPC_URL` | **secret** | **yes in production** | The only RPC URL of the app: relayer, faucet, `/api/pay` and the `/api/rpc` proxy the browser uses. A private endpoint (it may include an API key). Never `NEXT_PUBLIC_*`. Only when it is missing does the server fall back to `https://api.devnet.solana.com`, whose per-method rate limit returns 429. 429/5xx are retried with exponential backoff and jitter. |
 | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | **secret** | no (yes for short links in production) | Shared rate-limit counters and the short-link store. Vercel's Upstash integration sets `KV_REST_API_URL` and `KV_REST_API_TOKEN`, which work too. Without them, limits are per instance. The daily caps that cost SOL are on-chain and don't depend on this. |
 | `NEXT_PUBLIC_SOLANA_RPC_URL` | public | no | Browser RPC. Must be a public endpoint. Default: `https://api.devnet.solana.com`. |
 | `NEXT_PUBLIC_USDT_MINT` | public | no | Default `8iWQ7VxYrkUv471vEoZ664eLwDzWinPiCJpRvcTUA24y`, the Exchange's mock USDT (Token-2022, 6 decimals). |

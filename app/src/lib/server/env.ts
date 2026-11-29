@@ -6,16 +6,29 @@ import { parseSecretKey } from "./secret-key.ts";
 import { DISC, isWalletSize } from "../accounts.ts";
 import { equalBytes } from "../bytes.ts";
 import { PROGRAM_ID } from "../niara.ts";
+import { retryingFetch } from "../rpc/backoff.ts";
 
-/** Relayer/faucet RPC: SOLANA_RPC_URL (may hold an API key: secret) or public devnet. */
+export const PUBLIC_DEVNET_RPC = "https://api.devnet.solana.com";
+
+/**
+ * The one RPC URL of the server: relayer, faucet, /api/pay and the /api/rpc
+ * proxy. SOLANA_RPC_URL is server-only (it may hold an API key: a secret, never
+ * NEXT_PUBLIC_*). The public devnet endpoint is only the fallback when it is
+ * missing, and it rate-limits per method: set a private URL in production.
+ */
 export function serverRpcUrl(): string {
   const v = process.env.SOLANA_RPC_URL?.trim();
-  return v ? v : "https://api.devnet.solana.com";
+  return v ? v : PUBLIC_DEVNET_RPC;
 }
 
 let connection: Connection | null = null;
 export function serverConnection(): Connection {
-  connection ??= new Connection(serverRpcUrl(), "confirmed");
+  // Our own 429/5xx retry (backoff + jitter) replaces web3.js's fixed-step one.
+  connection ??= new Connection(serverRpcUrl(), {
+    commitment: "confirmed",
+    disableRetryOnRateLimit: true,
+    fetch: retryingFetch(fetch),
+  });
   return connection;
 }
 
