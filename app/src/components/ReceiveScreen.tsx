@@ -11,6 +11,7 @@ import { startPolling } from "@/lib/rpc/poll";
 import { associatedTokenAddress } from "@/lib/spl";
 import { formatUnits, toBaseUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
+import { REFERENCE_LOOKUP_LIMIT } from "@/lib/reference";
 import { useI18n } from "./providers";
 import { QrCode } from "./qr";
 import { Button, Card, CopyButton, Field, Input, Mono, Notice, PageTitle, TxLink } from "./ui";
@@ -34,7 +35,7 @@ interface Charge {
  */
 async function findPayment(c: Charge, wallet: PublicKey): Promise<{ signature: string; ok: boolean } | null> {
   const conn = connection();
-  const sigs = await conn.getSignaturesForAddress(c.reference, { limit: 10 }, "confirmed");
+  const sigs = await conn.getSignaturesForAddress(c.reference, { limit: REFERENCE_LOOKUP_LIMIT }, "confirmed");
   for (const s of sigs.filter((x) => x.err === null).reverse()) {
     const tx = await conn.getTransaction(s.signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
     if (!tx?.meta || tx.meta.err) continue;
@@ -196,7 +197,7 @@ export function ReceiveScreen({ session }: { session: Session }) {
                 <Mono>{charge.display}</Mono>
               </p>
               {message ? <p className="text-sm text-text-secondary">{message}</p> : null}
-              {charge.requestUrl ? (
+              {charge.requestUrl && !paid ? (
                 <div role="tablist" className="grid w-full grid-cols-2 gap-1 rounded-md bg-bg-base p-1 text-sm">
                   {(["request", "transfer"] as const).map((k) => (
                     <button
@@ -213,7 +214,7 @@ export function ReceiveScreen({ session }: { session: Session }) {
                   ))}
                 </div>
               ) : null}
-              {(() => {
+              {paid ? null : (() => {
                 const shown = charge.requestUrl && chargeTab === "request" ? charge.requestUrl : charge.url;
                 return (
                   <>
@@ -231,12 +232,12 @@ export function ReceiveScreen({ session }: { session: Session }) {
                 <Notice kind="success">
                   <span className="flex flex-wrap items-center gap-2" data-testid="charge-paid">
                     <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                    <strong>{t.receive.paid}</strong> {t.receive.paidText(charge.display)} <TxLink signature={paid.signature} />
+                    <strong>{t.receive.paid}</strong> {t.receive.paidText(charge.display)} {t.common.alreadyPaid}. <TxLink signature={paid.signature} />
                   </span>
                 </Notice>
               ) : paid ? (
                 <Notice kind="warning">
-                  {t.receive.wrongAmount} <TxLink signature={paid.signature} />
+                  {t.receive.wrongAmount} {t.common.alreadyPaid}. <TxLink signature={paid.signature} />
                 </Notice>
               ) : (
                 <p className="flex items-center gap-2 text-sm text-text-secondary" data-testid="charge-waiting">

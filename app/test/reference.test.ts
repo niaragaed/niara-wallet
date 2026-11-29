@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Keypair } from "@solana/web3.js";
 import { REFERENCE_LOOKUP_LIMIT, checkReference, type SignatureSource } from "../src/lib/reference.ts";
-import { approveBlock, type RefState } from "../src/lib/approval-gate.ts";
+import { approveBlock, chargeBlock, type RefState } from "../src/lib/approval-gate.ts";
 import { PAID_MARKER_TTL_SEC, getPaid, markPaid } from "../src/lib/server/short-store.ts";
 
 // No Upstash variables in the unit tests: the in-memory store is used.
@@ -88,4 +88,12 @@ test("paid markers: remembered after markPaid, unknown references read as null",
   assert.equal(await getPaid(r), sig);
   assert.equal(await getPaid(Keypair.generate().publicKey.toBase58()), null);
   assert.equal(PAID_MARKER_TTL_SEC, 86_400);
+});
+
+test("a charge opened to be paid follows the same rule", () => {
+  assert.equal(chargeBlock({ kind: "na" }), null, "a link without a reference cannot be checked and stays payable");
+  assert.equal(chargeBlock(unpaid), null);
+  assert.equal(chargeBlock(paid), "paid");
+  assert.equal(chargeBlock({ kind: "error" }), "check-failed");
+  assert.equal(chargeBlock({ kind: "checking" }), "loading");
 });

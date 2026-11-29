@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { AtSign, ClipboardPaste, ScanLine } from "lucide-react";
 import type { PublicKey } from "@solana/web3.js";
 import { SOL_DECIMALS, USDT_MINT, USDT_SYMBOL } from "@/lib/config";
@@ -11,6 +11,9 @@ import { normalizeHandle, type WalletAction } from "@/lib/niara";
 import { NeedsApproval, runOwnerAction, tokenTransferPlan } from "@/lib/owner";
 import { parseSolanaPayUrl, SolanaPayError, type TransferRequest } from "@/lib/solana-pay";
 import { PAY_ORIGIN } from "@/lib/pay-request";
+import { chargeBlock } from "@/lib/approval-gate";
+import type { RefState } from "@/lib/approval-gate";
+import { checkReference } from "@/lib/reference";
 import { formatUnits, toBaseUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
 import { useI18n } from "./providers";
@@ -48,6 +51,26 @@ export function PayScreen({ session }: { session: Session }) {
   const [sent, setSent] = useState<string | null>(null);
   const [pending, setPending] = useState<NeedsApproval | null>(null);
   const [cameraFailed, setCameraFailed] = useState(false);
+  const [recheck, setRecheck] = useState(0);
+
+  // A charge carries a reference: the chain says whether it was already paid. Fails closed.
+  const reference = useMemo(() => draft?.request.references[0] ?? null, [draft]);
+  const lookupKey = `${reference?.toBase58() ?? ""}:${recheck}`;
+  const [lookup, setLookup] = useState<{ key: string; value: RefState } | null>(null);
+  const ref: RefState = !reference ? { kind: "na" } : lookup && lookup.key === lookupKey ? lookup.value : { kind: "checking" };
+  useEffect(() => {
+    if (!reference) return;
+    let live = true;
+    checkReference(connection(), reference).then(
+      (r) => live && setLookup({ key: lookupKey, value: { kind: "result", ...r } }),
+      () => live && setLookup({ key: lookupKey, value: { kind: "error" } }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [reference, lookupKey]);
+  const block = chargeBlock(ref);
+  const paidSignature = ref.kind === "result" && ref.state === "paid" ? ref.signature : null;
 
   const openRequest = useCallback(
     async (request: TransferRequest, typedAlias: string | null) => {
@@ -326,6 +349,22 @@ export function PayScreen({ session }: { session: Session }) {
           <div className="mt-5 space-y-3">
             {insufficient ? <Notice kind="warning">{t.pay.insufficient}</Notice> : null}
             {error ? <Notice kind="error">{error}</Notice> : null}
+            {!sent && block === "paid" && paidSignature ? (
+              <Notice kind="warning">
+                <span data-testid="pay-already-paid">
+                  <strong>{t.common.alreadyPaid}.</strong> {t.pay.alreadyPaidText} <TxLink signature={paidSignature} />
+                </span>
+              </Notice>
+            ) : null}
+            {!sent && block === "check-failed" ? (
+              <Notice kind="error">
+                <span data-testid="pay-ref-error">{t.pay.checkFailed}</span>{" "}
+                <Button variant="ghost" onClick={() => setRecheck((n) => n + 1)} data-testid="pay-retry">
+                  {t.pay.checkAgain}
+                </Button>
+              </Notice>
+            ) : null}
+            {!sent && block === "loading" ? <p className="text-sm text-text-muted">{t.pay.checkingPaid}</p> : null}
             {sent ? (
               <Notice kind="success">
                 <span data-testid="pay-sent">{t.pay.paid}</span> · <TxLink signature={sent} />
@@ -334,7 +373,7 @@ export function PayScreen({ session }: { session: Session }) {
               <CosignPanel pending={pending} />
             ) : (
               <div className="flex flex-wrap gap-2">
-                <Button onClick={pay} busy={busy} disabled={amount === null || amount <= 0n || insufficient} data-testid="pay-confirm">
+                <Button onClick={pay} busy={busy} disabled={amount === null || amount <= 0n || insufficient || block !== null} data-testid="pay-confirm">
                   {busy ? t.common.signing : t.common.signWithPasskey}
                 </Button>
                 <Button variant="ghost" onClick={() => setDraft(null)} disabled={busy}>

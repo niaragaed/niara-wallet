@@ -51,9 +51,13 @@ solana:<url-encoded https://wallet.niaraglobal.com/api/pay?recipient=<wallet>&am
 
 ### Security and limitations: duplicate payments
 
-Before building a transaction, `POST /api/pay` asks the configured RPC for the newest signature on the charge `reference` (`getSignaturesForAddress`, limit 1, `confirmed`). If it succeeded the endpoint answers `409 { "error": "This charge has already been paid." }` and builds nothing; if the RPC call fails it answers `503` and builds nothing (fail closed).
+Before building a transaction, `POST /api/pay` asks the configured RPC for the newest 20 signatures on the charge `reference` (`getSignaturesForAddress`, `confirmed`). If any succeeded the endpoint answers `409 { "error": "This charge has already been paid." }` and builds nothing; if the RPC call fails it answers `503` and builds nothing (fail closed).
 
 This guard runs **when the transaction is built**, not when it lands. Two wallets that fetch the transaction and confirm within a few seconds of each other can still both pay, and a wallet that already holds a built transaction can still send it. A full fix needs an on-chain charge account that the transfer program checks and closes atomically (post-hackathon). Until then the MCP `check_payment` tool lists every payment that credited the wallet and says plainly when a charge was paid more than once, with the total received.
+
+The Niara app applies the same rule in the browser, through the `/api/rpc` proxy: **Pay** (a pasted or scanned Solana Pay link with a reference) and **/approve** (an agent's request) look the reference up before offering to pay. If a successful transaction exists, the button is off and the page says "Payment already made" ("Pagamento já efetuado") with the transaction link; if the lookup fails, the button stays off (fail closed). After an approval, the server marks the reference in the same Upstash store as the short links, so `/a/<id>` can answer "already paid" without an RPC call. The marker is only a cache, written after the server itself found the payment on-chain.
+
+**What this cannot do.** The plain **transfer link** (the second tab, "Other wallets") is built by the payer's own wallet and never calls Niara, so a paid charge **cannot be blocked on that path**: that wallet will happily build and send a second transfer. Only the payer-facing pages above and `/api/pay` check the reference; `check_payment` still reports a charge that was paid more than once. Old approval links that carry no reference cannot be checked either; the page says so.
 
 The static Receive QR has no amount, which a transaction request cannot express, so it stays a transfer request with the note "Phantom: use a Charge".
 

@@ -148,6 +148,10 @@ export const en = {
   },
   pay: {
     title: "Pay",
+    alreadyPaidText: "This charge was already paid. Paying it again would pay it twice.",
+    checkingPaid: "Checking whether this charge was already paid…",
+    checkFailed: "Could not check whether this charge was already paid. Paying stays off until the check works.",
+    checkAgain: "Check again",
     scan: "Scan QR",
     paste: "Paste link",
     alias: "Payment key",

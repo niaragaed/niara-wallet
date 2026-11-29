@@ -150,6 +150,10 @@ export const pt: Dictionary = {
   },
   pay: {
     title: "Pagar",
+    alreadyPaidText: "Esta cobrança já foi paga. Pagar de novo pagaria duas vezes.",
+    checkingPaid: "Verificando se esta cobrança já foi paga…",
+    checkFailed: "Não foi possível verificar se esta cobrança já foi paga. O pagamento fica desativado até a verificação funcionar.",
+    checkAgain: "Verificar de novo",
     scan: "Ler QR",
     paste: "Colar link",
     alias: "Chave de pagamento",
