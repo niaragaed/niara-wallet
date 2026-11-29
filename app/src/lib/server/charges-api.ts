@@ -6,6 +6,7 @@ import "server-only";
 import { PublicKey, type Connection } from "@solana/web3.js";
 import {
   CHARGE_CLOCK_SKEW_SEC,
+  CHARGE_SESSION_TTL_SEC,
   ChargeError,
   chargeMessage,
   chargeStatus,
@@ -17,7 +18,7 @@ import {
   type ChargeRecord,
   type SignedWrite,
 } from "../charges.ts";
-import { checkRecord, parseProof, verifiedStatus, verifyWriteProof } from "../charge-verify.ts";
+import { checkRecord, parseDelegation, parseProof, verifiedStatus, verifyDelegation, verifyWriteProof } from "../charge-verify.ts";
 import { toBase64Url } from "../bytes.ts";
 import { DEVNET_CHAIN_TAG } from "../niara.ts";
 import { verifyPayment, type PaymentVerdict } from "../payment-proof.ts";
@@ -29,6 +30,8 @@ export interface ApiResult {
   body: Record<string, unknown>;
   /** The wallet whose owner just proved control with a passkey (the route then opens a session). */
   ownerWallet?: string;
+  /** When that session ends (default: 12 hours from now). */
+  sessionExpiresAt?: number;
 }
 
 const ok = (body: Record<string, unknown>, ownerWallet?: string): ApiResult => ({ status: 200, body: { ok: true, ...body }, ownerWallet });
@@ -57,7 +60,7 @@ async function prove(
   body: Record<string, unknown>,
   action: ChargeAction,
   extra: { fields?: ReturnType<typeof validateFields>; reference?: string },
-  allowAgent: boolean,
+  allow: { agent: boolean; session: boolean },
 ) {
   const wallet = parseKey(body.wallet, "wallet");
   const proof = parseProof(body.proof);
@@ -65,14 +68,16 @@ async function prove(
   const at = signedAt(deps, body.at);
   const message = chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, action, nonce: body.nonce, at, ...extra });
   if (!(await consumeNonce(body.nonce, wallet.toBase58()))) throw new ChargeError("this approval was already used or has expired; try again");
-  const by = await verifyWriteProof(deps.connection, wallet, message, proof, { allowAgent, activeAt: deps.nowSec });
+  // An agent must be active now; a session key's delegation must cover the signed time AND now.
+  if (proof.kind === "session" && deps.nowSec > proof.delegation.expiresAt) throw new ChargeError("the 12-hour charges session has ended; approve with your passkey again");
+  const by = await verifyWriteProof(deps.connection, wallet, message, proof, { allowAgent: allow.agent, allowSession: allow.session, activeAt: proof.kind === "session" ? at : deps.nowSec });
   const signed: SignedWrite = { message: toBase64Url(message), nonce: body.nonce, at, proof };
   return { wallet, by, signed };
 }
 
 export async function createCharge(deps: Deps, body: Record<string, unknown>): Promise<ApiResult> {
   const fields = validateFields(body.fields);
-  const { wallet, by, signed } = await prove(deps, body, "create", { fields }, true);
+  const { wallet, by, signed } = await prove(deps, body, "create", { fields }, { agent: true, session: true });
   const record: ChargeRecord = {
     v: 2,
     ...fields,
@@ -87,7 +92,8 @@ export async function createCharge(deps: Deps, body: Record<string, unknown>): P
     final: null,
   };
   if (!(await insertCharge(record))) return fail(409, "exists", "A charge with this reference already exists");
-  return ok({ charge: record }, by.kind === "owner" ? record.wallet : undefined);
+  // Only a direct passkey assertion opens (or extends) the list session; a session key does not outlive its delegation.
+  return ok({ charge: record }, signed.proof.kind === "passkey" ? record.wallet : undefined);
 }
 
 export async function changeCharge(deps: Deps, reference: string, body: Record<string, unknown>): Promise<ApiResult> {
@@ -96,7 +102,7 @@ export async function changeCharge(deps: Deps, reference: string, body: Record<s
   if (action !== "revoke" && action !== "delete") return fail(400, "bad-request", "action must be revoke or delete");
   const record = await getCharge(reference);
   if (!record) return fail(404, "not-found", "No such charge");
-  const { wallet, by, signed } = await prove(deps, body, action, { reference }, false);
+  const { wallet, by, signed } = await prove(deps, body, action, { reference }, { agent: false, session: false });
   if (record.wallet !== wallet.toBase58()) return fail(403, "not-yours", "This charge belongs to another wallet");
   // A revocation stored without a valid proof (written into the store) is ignored, so the owner can revoke again.
   const status = verifiedStatus(chargeStatus(record), await checkRecord(deps.connection, record));
@@ -113,9 +119,18 @@ export async function changeCharge(deps: Deps, reference: string, body: Record<s
   return ok({ charge: record }, by.kind === "owner" ? record.wallet : undefined);
 }
 
+/**
+ * Opens the owner's 12-hour charges session: `delegation` is one passkey assertion over a
+ * session key the browser generated (lib/charges.ts, SessionDelegation), on a fresh server nonce.
+ * The cookie lasts until the delegation's expiry.
+ */
 export async function openSession(deps: Deps, body: Record<string, unknown>): Promise<ApiResult> {
-  const { wallet } = await prove(deps, body, "session", {}, false);
-  return ok({ wallet: wallet.toBase58() }, wallet.toBase58());
+  const wallet = parseKey(body.wallet, "wallet");
+  const d = parseDelegation(body.delegation);
+  if (d.expiresAt <= deps.nowSec || d.expiresAt > deps.nowSec + CHARGE_SESSION_TTL_SEC + CHARGE_CLOCK_SKEW_SEC) throw new ChargeError("expiresAt: at most 12 hours from now");
+  if (!(await consumeNonce(d.nonce, wallet.toBase58()))) throw new ChargeError("this approval was already used or has expired; try again");
+  await verifyDelegation(deps.connection, wallet, d);
+  return { ...ok({ wallet: wallet.toBase58(), expiresAt: d.expiresAt }, wallet.toBase58()), sessionExpiresAt: d.expiresAt };
 }
 
 /**

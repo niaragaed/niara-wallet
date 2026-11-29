@@ -1,5 +1,5 @@
-// Read access to a wallet's charge list: one passkey assertion opens a session in an httpOnly,
-// HMAC-signed cookie valid for 12 hours. The key is CHARGES_SESSION_SECRET (server only, at
+// Read access to a wallet's charge list: one passkey assertion (the session-key delegation, or a
+// revoke or remove) opens a session in an httpOnly, HMAC-signed cookie valid for up to 12 hours. The key is CHARGES_SESSION_SECRET (server only, at
 // least 32 characters). Without it the list cannot be opened, except on a local validator
 // (NIARA_ALLOW_LOCAL_VALIDATOR=1, the e2e setup), where a random per-process key is used.
 import "server-only";
@@ -19,8 +19,8 @@ export function sessionKey(env: NodeJS.ProcessEnv = process.env): Buffer | null 
 
 const mac = (key: Buffer, payload: string) => toBase64Url(new Uint8Array(createHmac("sha256", key).update(payload).digest()));
 
-export function signSession(key: Buffer, wallet: string, nowSec: number): string {
-  const payload = toBase64Url(new TextEncoder().encode(JSON.stringify({ w: wallet, exp: nowSec + CHARGE_SESSION_TTL_SEC })));
+export function signSession(key: Buffer, wallet: string, nowSec: number, expiresAt: number = nowSec + CHARGE_SESSION_TTL_SEC): string {
+  const payload = toBase64Url(new TextEncoder().encode(JSON.stringify({ w: wallet, exp: Math.min(expiresAt, nowSec + CHARGE_SESSION_TTL_SEC) })));
   return `${payload}.${mac(key, payload)}`;
 }
 

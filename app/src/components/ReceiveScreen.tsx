@@ -12,7 +12,7 @@ import { startPolling } from "@/lib/rpc/poll";
 import { formatUnits, toBaseUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
 import { verifyPayment } from "@/lib/payment-proof";
-import { registerCharge } from "@/lib/charges-client";
+import { hasChargeSession, registerCharge } from "@/lib/charges-client";
 import { errorText } from "@/lib/error-text";
 import { useI18n } from "./providers";
 import { QrCode } from "./qr";
@@ -55,6 +55,19 @@ export function ReceiveScreen({ session }: { session: Session }) {
   const [paid, setPaid] = useState<{ signature: string; ok: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  /** A valid charges session on this device: creating a charge needs no passkey prompt. */
+  const [sessionOpen, setSessionOpen] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    hasChargeSession(session).then(
+      (v) => live && setSessionOpen(v),
+      () => live && setSessionOpen(false),
+    );
+    return () => {
+      live = false;
+    };
+  }, [session, charge]);
 
   useEffect(() => {
     aliasesOf(session.wallet)
@@ -197,6 +210,11 @@ export function ReceiveScreen({ session }: { session: Session }) {
               </Field>
               {error ? <Notice kind="error">{error}</Notice> : null}
               <p className="text-xs text-text-muted" data-testid="charge-privacy-hint">{t.receive.privacyHint}</p>
+              {sessionOpen !== null ? (
+                <p className="text-xs text-text-muted" data-testid={sessionOpen ? "charge-session-open" : "charge-session-needed"}>
+                  {sessionOpen ? t.receive.sessionOpen : t.receive.sessionNeeded}
+                </p>
+              ) : null}
               <Button onClick={createCharge} busy={creating} data-testid="charge-create">
                 {t.receive.createCharge}
               </Button>

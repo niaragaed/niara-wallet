@@ -70,7 +70,7 @@ async function chargeRoute(method: string, pathname: string, body: Record<string
       if (!chargeNonces.delete(body.nonce)) throw new ChargeError("this approval was already used or has expired");
       const message = chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet: w, action: "create", fields, nonce: body.nonce, at: body.at });
       const now = Math.floor(Date.now() / 1000);
-      const by = await verifyWriteProof(c, w, message, parseProof(body.proof), { allowAgent: true, activeAt: now });
+      const by = await verifyWriteProof(c, w, message, parseProof(body.proof), { allowAgent: true, allowSession: false, activeAt: now });
       const record: ChargeRecord = { v: 2, ...fields, wallet: w.toBase58(), createdAt: body.at, createdBy: by, created: { message: toBase64Url(message), nonce: body.nonce, at: body.at, proof: body.proof }, revokedAt: null, deletedAt: null, final: null };
       chargeRecords.set(fields.reference, record);
       return [200, { ok: true, charge: record }];

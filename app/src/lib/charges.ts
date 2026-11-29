@@ -10,11 +10,13 @@
 // Writes are proved by the wallet's own keys; Niara holds none. The signed message is
 //   "niara-wallet:charges:v2" | u32 len | chain tag | wallet (32) | u8 action | body | i64 at | nonce (32)
 // where body is, for create: reference (32) | u64 amount | u8 has-mint | mint (32)? | u8 decimals
-// | u32 len | label | u32 len | message; for revoke and delete: reference (32); for session: empty.
+// | u32 len | label | u32 len | message; for revoke and delete: reference (32).
 // `at` is the signer's clock (unix seconds); the server accepts it within 5 minutes of its own and
 // stores it as createdAt / revokedAt / deletedAt. The owner signs sha256(message) as a WebAuthn
 // challenge with one passkey of the wallet; an agent signs the message itself with its ed25519
-// key. The nonce is issued by the server, single use, valid 5 minutes.
+// key. Inside the owner's 12-hour session, a create is signed instead by a session key the passkey
+// delegated to (SessionDelegation), with no new passkey prompt. The nonce is issued by the server,
+// single use, valid 5 minutes.
 //
 // Every record keeps the exact signed message, the nonce and the proof of its creation, and of its
 // revocation and removal (charge-verify.ts), so the browser can check a record itself against the
@@ -30,7 +32,9 @@ export const CHARGE_DOMAIN = "niara-wallet:charges:v2";
 export const CHARGE_CLOCK_SKEW_SEC = 5 * 60;
 export const CHARGE_NONCE_TTL_SEC = 5 * 60;
 export const CHARGE_SESSION_TTL_SEC = 12 * 60 * 60;
-export const CHARGE_ACTIONS = { create: 1, revoke: 2, delete: 3, session: 4 } as const;
+/** 4 was "open the list" before session keys; the list now opens with a delegation (below). */
+export const CHARGE_ACTIONS = { create: 1, revoke: 2, delete: 3 } as const;
+export const DELEGATION_DOMAIN = "niara-wallet:charges-session:v1";
 export type ChargeAction = keyof typeof CHARGE_ACTIONS;
 
 /** What the signer commits to when creating a charge. Amounts are base units, as decimal strings. */
@@ -44,12 +48,40 @@ export interface ChargeFields {
   message: string;
 }
 
+/** `passkey` is the device key that signed (directly, or the delegation of the session key that signed). */
 export type ChargeCreator = { kind: "owner"; passkey: string } | { kind: "agent"; agent: string };
 
-/** A proof as sent and stored. Binary fields are base64url; `passkey` is the device key (hex, 33 bytes). */
+/** One passkey assertion. Binary fields are base64url; `passkey` is the device key (hex, 33 bytes). */
+export interface PasskeyProof {
+  kind: "passkey";
+  passkey: string;
+  authenticatorData: string;
+  clientDataJSON: string;
+  signature: string;
+}
+
+/**
+ * The owner's 12-hour charges session: one passkey assertion over sha256 of
+ *   "niara-wallet:charges-session:v1" | u32 len | chain tag | wallet (32) | session key (65) | i64 expiresAt | nonce (32)
+ * delegates charge creation to a P-256 key the browser generated (non-extractable, kept only on
+ * that device) until `expiresAt`. Revoking and removing still need a fresh passkey assertion.
+ */
+export interface SessionDelegation {
+  /** Uncompressed P-256 public key (65 bytes), hex. */
+  sessionKey: string;
+  expiresAt: number;
+  nonce: string;
+  /** The exact delegation message (base64url). */
+  message: string;
+  proof: PasskeyProof;
+}
+
+/** A proof as sent and stored. */
 export type WriteProof =
-  | { kind: "passkey"; passkey: string; authenticatorData: string; clientDataJSON: string; signature: string }
-  | { kind: "agent"; agent: string; signature: string };
+  | PasskeyProof
+  | { kind: "agent"; agent: string; signature: string }
+  /** ECDSA P-256 / SHA-256 over the message by the delegated session key; `signature` is r || s (64 bytes). */
+  | { kind: "session"; delegation: SessionDelegation; signature: string };
 
 /** One signed write as stored: the exact signed bytes (base64url), the server nonce, the signer's time and the proof. */
 export interface SignedWrite {
@@ -169,9 +201,16 @@ export function chargeMessage(p: { chainTag: string; wallet: PublicKey; action: 
   } else if (p.action === "revoke" || p.action === "delete") {
     body = parseKey(p.reference, "reference").toBytes();
   } else {
-    body = new Uint8Array(0);
+    throw new ChargeError("action: create, revoke or delete");
   }
   return concat(enc.encode(CHARGE_DOMAIN), str(p.chainTag), p.wallet.toBytes(), new Uint8Array([CHARGE_ACTIONS[p.action]]), body, i64(p.at), parseNonce(p.nonce));
+}
+
+/** The exact bytes a session delegation commits to (see SessionDelegation). */
+export function delegationMessage(p: { chainTag: string; wallet: PublicKey; sessionKey: Uint8Array; expiresAt: number; nonce: string }): Uint8Array {
+  if (p.sessionKey.length !== 65 || p.sessionKey[0] !== 4) throw new ChargeError("session key: an uncompressed P-256 key");
+  if (!Number.isSafeInteger(p.expiresAt) || p.expiresAt < 0) throw new ChargeError("expiresAt: unix seconds");
+  return concat(enc.encode(DELEGATION_DOMAIN), str(p.chainTag), p.wallet.toBytes(), p.sessionKey, i64(p.expiresAt), parseNonce(p.nonce));
 }
 
 /** The 32-byte WebAuthn challenge for an owner write: sha256 of the message. */

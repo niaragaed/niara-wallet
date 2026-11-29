@@ -5,7 +5,7 @@ import { Keypair, PublicKey, type Connection } from "@solana/web3.js";
 import { ed25519 } from "@noble/curves/ed25519";
 import { DISC } from "../src/lib/accounts.ts";
 import { concat, hex, toBase64Url } from "../src/lib/bytes.ts";
-import { ChargeError, chargeChallenge, chargeMessage, chargeStatus, finalFor, validateFields, type ChargeFields, type ChargeRecord } from "../src/lib/charges.ts";
+import { CHARGE_SESSION_TTL_SEC, ChargeError, chargeChallenge, chargeMessage, delegationMessage, chargeStatus, finalFor, validateFields, type ChargeFields, type ChargeRecord } from "../src/lib/charges.ts";
 import { checkRecord, verifiedStatus } from "../src/lib/charge-verify.ts";
 import { chargeBlock } from "../src/lib/approval-gate.ts";
 import { DEVNET_CHAIN_TAG, PROGRAM_ID, agentPda, base64url } from "../src/lib/niara.ts";
@@ -189,15 +189,6 @@ test("revoke, then delete; an open charge cannot be deleted; the list hides dele
   assert.equal(((await publicCharge(f.reference)).body.charge as { status: string }).status, "revoked");
 });
 
-test("opening the list needs a passkey of the wallet", async () => {
-  const n = await nonce();
-  const r = await guard(async () => openSession(deps(), { wallet: wallet.toBase58(), at: NOW, nonce: n, proof: await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "session", nonce: n })) }));
-  assert.equal(r.ownerWallet, wallet.toBase58());
-  const k = await nonce();
-  const byAgent = await guard(() => openSession(deps(), { wallet: wallet.toBase58(), at: NOW, nonce: k, proof: agentProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "session", nonce: k })) }));
-  assert.equal(byAgent.status, 400);
-});
-
 test("session cookies: signed, 12 hours, and no key in production without CHARGES_SESSION_SECRET", () => {
   assert.equal(sessionKey({} as unknown as NodeJS.ProcessEnv), null);
   assert.equal(sessionKey({ CHARGES_SESSION_SECRET: "short" } as unknown as NodeJS.ProcessEnv), null);
@@ -374,4 +365,99 @@ test("a record from before proofs is \"not verified\" and stays payable; an agen
   assert.equal((await checkRecord(chain(null), byAgent)).create, "invalid", "no such agent on the wallet");
   // The chain keeps no revocation time, so a record by an agent revoked since then cannot be verified (fail closed).
   assert.equal((await checkRecord(chain(policyData(BigInt(NOW + 60), true)), byAgent)).create, "invalid");
+});
+
+// ---- point 4: the owner's session key (one passkey tap per 12 hours, not per charge)
+
+const { generateSessionKey, signWithSessionKey } = await import("../src/lib/charge-session-key.ts");
+
+/** What the browser does when the owner opens the session: a WebCrypto key pair and the passkey's delegation. */
+async function openTestSession(expiresAt = NOW + CHARGE_SESSION_TTL_SEC, signer: "passkey" | "agent" = "passkey") {
+  const { privateKey, publicKey } = await generateSessionKey();
+  const n = await nonce();
+  const message = delegationMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, sessionKey: publicKey, expiresAt, nonce: n });
+  const proof = signer === "passkey" ? await passkeyProof(message) : agentProof(message);
+  const delegation = { sessionKey: hex(publicKey), expiresAt, nonce: n, message: toBase64Url(message), proof };
+  return { privateKey, delegation };
+}
+async function sessionCreate(key: Awaited<ReturnType<typeof openTestSession>>, at = NOW, now = NOW) {
+  const f = fields();
+  const n = await nonce();
+  const message = chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at, action: "create", fields: f, nonce: n });
+  const proof = { kind: "session", delegation: key.delegation, signature: toBase64Url(await signWithSessionKey(key.privateKey, message)) };
+  return guard(() => createCharge({ connection: chain(null), nowSec: now }, { wallet: wallet.toBase58(), at, nonce: n, fields: f, proof }));
+}
+
+test("the session opens with one passkey assertion over the delegation; an agent, or more than 12 hours, is refused", async () => {
+  const key = await openTestSession();
+  const r = await guard(() => openSession(deps(), { wallet: wallet.toBase58(), delegation: key.delegation }));
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.ownerWallet, wallet.toBase58());
+  assert.equal(r.sessionExpiresAt, NOW + CHARGE_SESSION_TTL_SEC, "the cookie ends with the delegation");
+  assert.equal((await guard(() => openSession(deps(), { wallet: wallet.toBase58(), delegation: key.delegation }))).status, 400, "its nonce is single use");
+  const agentKey = await openTestSession(NOW + 60, "agent");
+  assert.match(String((await guard(() => openSession(deps(), { wallet: wallet.toBase58(), delegation: agentKey.delegation }))).body.error), /passkey/);
+  const tooLong = await openTestSession(NOW + CHARGE_SESSION_TTL_SEC + 3600);
+  assert.match(String((await guard(() => openSession(deps(), { wallet: wallet.toBase58(), delegation: tooLong.delegation }))).body.error), /12 hours/);
+});
+
+test("a charge created with the session key (no passkey prompt) is accepted, stored with its delegation and verified by the reader", async () => {
+  const key = await openTestSession();
+  const r = await sessionCreate(key, NOW + 3600, NOW + 3600);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const rec = r.body.charge as ChargeRecord;
+  assert.deepEqual(rec.createdBy, { kind: "owner", passkey: hex(passkey) }, "created by the owner: the passkey that delegated");
+  assert.equal(rec.created!.proof.kind, "session");
+  assert.equal(r.ownerWallet, undefined, "a session-key write does not extend the session cookie");
+  // passkey -> delegation -> record, read back against the chain.
+  assert.equal((await checkRecord(chain(null), rec)).create, "verified");
+  assert.equal((await checkRecord(chain(null), publicView(rec))).create, "verified");
+  // A delegation that is not the passkey's (another session key substituted) does not verify.
+  const other = await openTestSession();
+  const swapped = { ...rec, created: { ...rec.created!, proof: { ...(rec.created!.proof as object), delegation: { ...other.delegation, sessionKey: key.delegation.sessionKey } } as never } };
+  assert.equal((await checkRecord(chain(null), swapped)).create, "invalid");
+});
+
+test("a session-key record dated after the delegation's expiry is rejected, at write time and by the reader", async () => {
+  const expiresAt = NOW + 600;
+  const key = await openTestSession(expiresAt);
+  // The server: the delegation has ended now.
+  const late = await sessionCreate(key, expiresAt + 1, expiresAt + 1);
+  assert.equal(late.status, 400);
+  assert.match(String(late.body.error), /session has ended|not valid at this time/);
+  // A record written into the store with createdAt after the expiry (signed by the real session key).
+  const ok = await sessionCreate(key, NOW, NOW);
+  const rec = ok.body.charge as ChargeRecord;
+  const f = { ...fields() };
+  const n = await nonce();
+  const at = expiresAt + 3600;
+  const message = chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at, action: "create", fields: f, nonce: n });
+  const forged: ChargeRecord = {
+    ...rec,
+    ...f,
+    createdAt: at,
+    created: { message: toBase64Url(message), nonce: n, at, proof: { kind: "session", delegation: key.delegation, signature: toBase64Url(await signWithSessionKey(key.privateKey, message)) } as never },
+  };
+  const c = await checkRecord(chain(null), forged);
+  assert.equal(c.create, "invalid");
+  assert.match(String(c.problem), /not valid at this time/);
+  // And one dated before the delegation's 12 hours began.
+  const early = NOW + 600 - CHARGE_SESSION_TTL_SEC - 1;
+  const m2 = chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: early, action: "create", fields: f, nonce: n });
+  const before: ChargeRecord = { ...forged, createdAt: early, created: { message: toBase64Url(m2), nonce: n, at: early, proof: { kind: "session", delegation: key.delegation, signature: toBase64Url(await signWithSessionKey(key.privateKey, m2)) } as never } };
+  assert.equal((await checkRecord(chain(null), before)).create, "invalid");
+});
+
+test("revoke and remove still need a fresh passkey assertion: the session key is refused", async () => {
+  const key = await openTestSession();
+  const rec = (await sessionCreate(key)).body.charge as ChargeRecord;
+  const n = await nonce();
+  const message = chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "revoke", reference: rec.reference, nonce: n });
+  const proof = { kind: "session", delegation: key.delegation, signature: toBase64Url(await signWithSessionKey(key.privateKey, message)) };
+  const r = await guard(() => changeCharge(deps(), rec.reference, { action: "revoke", wallet: wallet.toBase58(), at: NOW, nonce: n, proof }));
+  assert.equal(r.status, 400);
+  assert.match(String(r.body.error), /fresh passkey/);
+  // Written into the store anyway, such a revocation is ignored by readers.
+  const forged = { ...rec, revokedAt: NOW, revocation: { message: toBase64Url(message), nonce: n, at: NOW, proof: proof as never } };
+  assert.equal((await checkRecord(chain(null), forged)).revocation, "invalid");
 });

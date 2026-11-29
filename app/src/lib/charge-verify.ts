@@ -4,27 +4,34 @@
 //  - owner: a WebAuthn assertion over sha256(message) by ONE device key listed in the wallet's
 //    on-chain account (whatever the wallet's threshold: a charge moves no funds);
 //  - agent: an ed25519 signature over the message by an agent whose on-chain policy for this
-//    wallet exists, is not revoked and had not expired at the write's time.
+//    wallet exists, is not revoked and had not expired at the write's time;
+//  - session: a P-256 signature by the owner's session key, plus the passkey's delegation to that
+//    key (checked as an owner assertion), with the write's time inside the delegation's 12 hours.
 // What this protects against: a leaked or misused store token (Upstash). It cannot protect against
 // a compromised Niara server, which also serves this code and the /api/rpc proxy it reads through.
 import { ed25519 } from "@noble/curves/ed25519";
+import { p256 } from "@noble/curves/nist";
 import type { PublicKey } from "@solana/web3.js";
 import { decodeAgentPolicy, decodeWallet, DISC } from "./accounts.ts";
 import { agentStatusOf } from "./approval-gate.ts";
 import { equalBytes, fromBase64Url, fromHex, toBase64Url } from "./bytes.ts";
 import {
+  CHARGE_SESSION_TTL_SEC,
   ChargeError,
   chargeChallenge,
   chargeMessage,
+  delegationMessage,
   parseKey,
   type ChargeCreator,
   type ChargeRecord,
   type ChargeStatus,
+  type PasskeyProof,
   type PublicCharge,
+  type SessionDelegation,
   type SignedWrite,
   type WriteProof,
 } from "./charges.ts";
-import { DEVNET_CHAIN_TAG, PROGRAM_ID, agentPda, base64url } from "./niara.ts";
+import { DEVNET_CHAIN_TAG, PROGRAM_ID, agentPda, base64url, sha256 } from "./niara.ts";
 import { checkAssertion } from "./webauthn-check.ts";
 
 /** The part of web3.js `Connection` the check needs (tests pass a fake). */
@@ -54,22 +61,39 @@ const b64 = (s: unknown, what: string) => {
   return fromBase64Url(s);
 };
 
+function parsePasskey(o: Record<string, unknown>): PasskeyProof {
+  if (o.kind !== "passkey") throw new ChargeError("proof: a passkey assertion");
+  if (typeof o.passkey !== "string" || !/^0[23][0-9a-f]{64}$/.test(o.passkey)) throw new ChargeError("passkey: malformed");
+  b64(o.authenticatorData, "authenticatorData");
+  b64(o.clientDataJSON, "clientDataJSON");
+  b64(o.signature, "signature");
+  return { kind: "passkey", passkey: o.passkey, authenticatorData: o.authenticatorData as string, clientDataJSON: o.clientDataJSON as string, signature: o.signature as string };
+}
+
+/** Checks the shape of a session delegation. Throws ChargeError. */
+export function parseDelegation(d: unknown): SessionDelegation {
+  const o = (d ?? {}) as Record<string, unknown>;
+  if (typeof o.sessionKey !== "string" || !/^04[0-9a-f]{128}$/.test(o.sessionKey)) throw new ChargeError("session key: malformed");
+  if (typeof o.expiresAt !== "number" || !Number.isSafeInteger(o.expiresAt)) throw new ChargeError("expiresAt: unix seconds");
+  if (typeof o.nonce !== "string") throw new ChargeError("nonce: missing");
+  b64(o.message, "delegation message");
+  return { sessionKey: o.sessionKey, expiresAt: o.expiresAt, nonce: o.nonce, message: o.message as string, proof: parsePasskey((o.proof ?? {}) as Record<string, unknown>) };
+}
+
 /** Checks the shape of a proof. Throws ChargeError. */
 export function parseProof(p: unknown): WriteProof {
   const o = (p ?? {}) as Record<string, unknown>;
-  if (o.kind === "passkey") {
-    if (typeof o.passkey !== "string" || !/^0[23][0-9a-f]{64}$/.test(o.passkey)) throw new ChargeError("passkey: malformed");
-    b64(o.authenticatorData, "authenticatorData");
-    b64(o.clientDataJSON, "clientDataJSON");
-    b64(o.signature, "signature");
-    return { kind: "passkey", passkey: o.passkey, authenticatorData: o.authenticatorData as string, clientDataJSON: o.clientDataJSON as string, signature: o.signature as string };
+  if (o.kind === "passkey") return parsePasskey(o);
+  if (o.kind === "session") {
+    if (b64(o.signature, "signature").length !== 64) throw new ChargeError("signature: 64 bytes (r || s)");
+    return { kind: "session", delegation: parseDelegation(o.delegation), signature: o.signature as string };
   }
   if (o.kind === "agent") {
     parseKey(o.agent, "agent");
     if (b64(o.signature, "signature").length !== 64) throw new ChargeError("signature: 64 bytes");
     return { kind: "agent", agent: o.agent as string, signature: o.signature as string };
   }
-  throw new ChargeError("proof: passkey or agent");
+  throw new ChargeError("proof: passkey, session or agent");
 }
 
 /** The wallet's device keys, read from its on-chain account. */
@@ -101,6 +125,31 @@ export async function verifyPasskey(
 }
 
 /**
+ * The passkey's delegation to a session key: the message recomputed from its fields, and the
+ * assertion by a device key of the wallet. Returns the device key (hex). Throws ChargeError.
+ */
+export async function verifyDelegation(chain: AccountReader, wallet: PublicKey, d: SessionDelegation, chainTag: string = DEVNET_CHAIN_TAG): Promise<string> {
+  const expected = delegationMessage({ chainTag, wallet, sessionKey: fromHex(d.sessionKey), expiresAt: d.expiresAt, nonce: d.nonce });
+  if (d.message !== toBase64Url(expected)) throw new ChargeError("the session delegation does not match what was signed");
+  await verifyPasskey(chain, wallet, expected, d.proof);
+  return d.proof.passkey;
+}
+
+/** True when `at` is inside the delegation's validity: the 12 hours ending at its expiry. */
+export function withinDelegation(d: Pick<SessionDelegation, "expiresAt">, at: number): boolean {
+  return at <= d.expiresAt && at >= d.expiresAt - CHARGE_SESSION_TTL_SEC;
+}
+
+/** An ECDSA P-256 / SHA-256 signature (r || s, as WebCrypto returns it) by an uncompressed key. */
+export async function verifySessionSignature(sessionKeyHex: string, message: Uint8Array, signature: Uint8Array): Promise<boolean> {
+  try {
+    return signature.length === 64 && p256.verify(signature, await sha256(message), fromHex(sessionKeyHex), { prehash: false, lowS: false });
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Checks `proof` over `message` for `wallet` against the chain. Returns who signed, or throws
  * ChargeError (an RPC failure is rethrown as is: callers fail closed). `allowAgent` is false for
  * actions only the owner may take; an agent must have been active at `activeAt`.
@@ -110,11 +159,19 @@ export async function verifyWriteProof(
   wallet: PublicKey,
   message: Uint8Array,
   proof: WriteProof,
-  opts: { allowAgent: boolean; activeAt: number },
+  opts: { allowAgent: boolean; allowSession: boolean; activeAt: number },
 ): Promise<ChargeCreator> {
   if (proof.kind === "passkey") {
     await verifyPasskey(chain, wallet, message, proof);
     return { kind: "owner", passkey: proof.passkey };
+  }
+  if (proof.kind === "session") {
+    if (!opts.allowSession) throw new ChargeError("this needs a fresh passkey approval");
+    // passkey -> delegation -> this write, with the write's time inside the delegation's validity.
+    if (!withinDelegation(proof.delegation, opts.activeAt)) throw new ChargeError("the session key was not valid at this time (the 12-hour session had ended)");
+    if (!(await verifySessionSignature(proof.delegation.sessionKey, message, b64(proof.signature, "signature")))) throw new ChargeError("the session key's signature is not valid");
+    const passkey = await verifyDelegation(chain, wallet, proof.delegation);
+    return { kind: "owner", passkey };
   }
   if (proof.kind !== "agent") throw new ChargeError("proof: unknown kind");
   if (!opts.allowAgent) throw new ChargeError("only the wallet's owner can do this");
@@ -150,12 +207,12 @@ async function checkWrite(
   w: SignedWrite,
   expected: Uint8Array,
   at: number,
-  opts: { allowAgent: boolean },
+  opts: { allowAgent: boolean; allowSession: boolean },
 ): Promise<ChargeCreator> {
   if (typeof w !== "object" || w === null) throw new ChargeError("no proof");
   if (w.at !== at) throw new ChargeError("the record's time is not the signed time");
   if (w.message !== toBase64Url(expected)) throw new ChargeError("the record does not match what was signed");
-  return verifyWriteProof(chain, wallet, expected, parseProof(w.proof), { allowAgent: opts.allowAgent, activeAt: at });
+  return verifyWriteProof(chain, wallet, expected, parseProof(w.proof), { ...opts, activeAt: at });
 }
 
 const sameCreator = (a: ChargeCreator, b: ChargeCreator) =>
@@ -192,7 +249,7 @@ export async function checkRecord(chain: AccountReader, r: ChargeRecord | Public
     problem = await verdict(async () => {
       if (!r.created) throw new ChargeError("no proof");
       const expected = chargeMessage({ chainTag, wallet, action: "create", fields: r, nonce: r.created.nonce, at: r.created.at });
-      const by = await checkWrite(chain, wallet, r.created, expected, r.createdAt, { allowAgent: true });
+      const by = await checkWrite(chain, wallet, r.created, expected, r.createdAt, { allowAgent: true, allowSession: true });
       if ("createdBy" in r && !sameCreator(by, r.createdBy)) throw new ChargeError("the record names another signer");
     });
     create = problem ? "invalid" : "verified";
@@ -204,7 +261,7 @@ export async function checkRecord(chain: AccountReader, r: ChargeRecord | Public
     const bad = await verdict(async () => {
       if (!w) throw new ChargeError("no proof");
       const expected = chargeMessage({ chainTag, wallet, action, reference: r.reference, nonce: w.nonce, at: w.at });
-      await checkWrite(chain, wallet, w, expected, at, { allowAgent: false });
+      await checkWrite(chain, wallet, w, expected, at, { allowAgent: false, allowSession: false });
     });
     return bad ? "invalid" : "verified";
   };

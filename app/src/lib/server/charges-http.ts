@@ -13,7 +13,7 @@ const MAX_BODY_BYTES = 8192;
 export function respond(r: ApiResult, request: Request): NextResponse {
   const res = NextResponse.json(r.body, { status: r.status, headers: { "Cache-Control": "no-store" } });
   const key = sessionKey();
-  if (r.ownerWallet && key) res.headers.append("Set-Cookie", sessionCookie(signSession(key, r.ownerWallet, Math.floor(Date.now() / 1000)), request.url));
+  if (r.ownerWallet && key) res.headers.append("Set-Cookie", sessionCookie(signSession(key, r.ownerWallet, Math.floor(Date.now() / 1000), r.sessionExpiresAt), request.url));
   return res;
 }
 
