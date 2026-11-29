@@ -126,9 +126,15 @@ What exists today, with the files that show it.
   record keeps the exact signed message and its proof (and those of its
   revocation and removal), and readers check them again against the chain
   (`lib/charge-verify.ts`; see the threat model for what that covers). The
-  list opens with one passkey assertion, which sets a 12-hour httpOnly session
-  cookie signed with `CHARGES_SESSION_SECRET`. Niara holds no key for any of
-  this.
+  list opens with one passkey assertion, which also signs a delegation to a
+  non-extractable P-256 session key generated in the browser (kept only on that
+  device) and sets an httpOnly session cookie signed with
+  `CHARGES_SESSION_SECRET`, both for 12 hours. Inside the session, charges are
+  signed by the session key with no passkey prompt; revoking and removing still
+  need a fresh passkey assertion. Every charge has a fixed amount. The owner can
+  name agents; a name is signed and shown only when it verifies, as a label,
+  never as identity. `create_charge` fails closed: no registration, no link.
+  Niara holds no key for any of this.
 - **`/api/relay`** (`app/api/relay/route.ts`, `lib/server/relay-policy.ts`). A
   fee relayer holding `RELAYER_SECRET_KEY`. It rebuilds the transaction with
   itself as fee payer and accepts only the instruction shapes in

@@ -63,12 +63,19 @@ function node(args: string[]): string {
 }
 
 test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", async ({ browser }, testInfo) => {
+  // One long walk through the app (charges, session key, agent names, approvals, recovery) on a slow machine.
+  test.setTimeout(15 * 60_000);
   const ctxA = await browser.newContext();
   const ctxB = await browser.newContext();
   const a = await ctxA.newPage();
   const b = await ctxB.newPage();
   const authA = await withAuthenticator(ctxA, a);
-  await withAuthenticator(ctxB, b);
+  const authB = await withAuthenticator(ctxB, b);
+  /** How many assertions B's passkey has made (the virtual authenticator's sign count). */
+  const signCountB = async () => {
+    const { credentials } = await authB.cdp.send("WebAuthn.getCredentials", { authenticatorId: authB.authenticatorId });
+    return credentials.reduce((n, c) => n + c.signCount, 0);
+  };
 
   // 1. Onboarding: passkey -> create_wallet + token account -> payment key.
   const walletA = await onboard(a, aliasA);
@@ -83,11 +90,18 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await expect(a.getByText(/already received test USDT today/)).toBeVisible();
 
   // 3. Charge (B) -> Pay by pasted link (A), watched by reference until Paid.
+  // The first charge without a session asks for one passkey tap, which opens the 12-hour session.
   await b.goto("/receive");
+  await expect(b.getByTestId("charge-session-needed")).toBeVisible();
+  // A charge always has a fixed amount: none is refused before anything is signed.
+  await b.getByTestId("charge-create").click();
+  await expect(b.getByText(/a charge always asks for a fixed amount/)).toBeVisible();
+  const beforeFirst = await signCountB();
   await b.getByTestId("charge-amount").fill("12.5");
   await b.getByTestId("charge-message").fill("Lunch");
   await b.getByTestId("charge-create").click();
   await expect(b.getByTestId("charge-waiting")).toBeVisible();
+  expect(await signCountB()).toBe(beforeFirst + 1);
   // Default QR: a transaction request to this app's /api/pay; the transfer link is the second tab.
   const chargeUrl = await b.getByTestId("charge-url").inputValue();
   expect(chargeUrl).toMatch(/^solana:http%3A%2F%2Flocalhost%3A3000%2Fapi%2Fpay%3F/);
@@ -129,19 +143,33 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   const paidRow = b.getByTestId("charge-row").filter({ hasText: "12.5 USDT" });
   await expect(paidRow.getByTestId("charge-status")).toHaveText("Paid", { timeout: 60_000 });
   await expect(paidRow.getByTestId("tx-link")).toBeVisible();
+  // The record (signed by the session key, with the passkey's delegation) verifies in the browser.
+  await expect(paidRow).toHaveAttribute("data-proof", "verified");
 
+  // Inside the session, the next charge needs no passkey assertion at all.
   await b.goto("/receive");
+  await expect(b.getByTestId("charge-session-open")).toBeVisible();
+  const beforeSecond = await signCountB();
   await b.getByTestId("charge-amount").fill("1");
   await b.getByTestId("charge-create").click();
   await expect(b.getByTestId("charge-waiting")).toBeVisible();
+  expect(await signCountB()).toBe(beforeSecond);
   const revokeUrl = await b.getByTestId("charge-url").inputValue();
   const shortLink = (await b.getByTestId("charge-short-link").textContent())!.trim();
   const revokeRef = shortLink.split("/c/")[1]!;
   await b.goto("/charges");
   const openRow = b.locator(`[data-testid="charge-row"][data-reference="${revokeRef}"]`);
   await expect(openRow.getByTestId("charge-status")).toHaveText("Open");
+  await expect(openRow).toHaveAttribute("data-proof", "verified");
+  // Revoking always asks for a fresh passkey assertion.
+  const beforeRevoke = await signCountB();
   await openRow.getByTestId("charge-revoke").click();
   await expect(b.getByTestId("charges-notice")).toHaveText("Charge revoked");
+  await expect(openRow.getByTestId("charge-status")).toHaveText("Revoked");
+  expect(await signCountB()).toBe(beforeRevoke + 1);
+  // A revoked charge is checked once, and again on request.
+  await expect(b.getByTestId("charges-check-revoked")).toBeVisible();
+  await b.getByTestId("charges-check-revoked").click();
   await expect(openRow.getByTestId("charge-status")).toHaveText("Revoked");
 
   const cancelledPage = await fetch(shortLink, { redirect: "manual" });
@@ -167,6 +195,8 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await a.getByTestId("pay-alias").fill(aliasB.toUpperCase());
   await a.getByTestId("pay-alias-find").click();
   await expect(a.getByTestId("pay-recipient")).toHaveText(walletB.toBase58());
+  // No amount fixed: not a charge, so no "already paid" check.
+  await expect(a.getByTestId("pay-no-amount")).toBeVisible();
   await a.getByTestId("pay-amount-input").fill("2.5");
   await a.getByTestId("pay-confirm").click();
   await expect(a.getByTestId("pay-sent")).toBeVisible();
@@ -203,6 +233,14 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   const item = a.locator(`[data-testid=agent-item][data-agent="${agent.publicKey.toBase58()}"]`);
   await expect(item).toHaveAttribute("data-status", "active");
   await expect(item).toContainText("5 USDT");
+
+  // The owner names the agent: a label it signs, shown only once the signature verifies.
+  await expect(item.getByTestId("agent-name")).toHaveCount(0);
+  await item.getByTestId("agent-name-input").fill("Shop bot");
+  await item.getByTestId("agent-name-save").click();
+  await expect(item.getByTestId("agent-name")).toContainText("Shop bot");
+  await a.reload();
+  await expect(a.locator(`[data-testid=agent-item][data-agent="${agent.publicKey.toBase58()}"]`).getByTestId("agent-name")).toContainText("Shop bot");
 
   // Update: raise the max to 6 (cap 12).
   await item.getByTestId("agent-edit").click();
