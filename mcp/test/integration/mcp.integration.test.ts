@@ -375,13 +375,18 @@ test("a charge paid twice is reported as paid more than once, with both payments
   assert.match(r.text, /PAID MORE THAN ONCE[\s\S]*Total received: 8 USDT/);
 });
 
-test("an underpaid charge is reported as such", async () => {
+test("an underpaid charge is not paid: reference used, payment not valid, and the charge stays open", async () => {
   const d = (await call("create_charge", { amount: "8" })).data;
   await payWithReference(c, outsider, wallet.address, USDT(2), new PublicKey(d.reference));
   const r = await call("check_payment", { reference: d.reference });
-  assert.equal(r.data.found, true);
-  assert.equal(r.data.matchesCharge, false);
-  assert.match(r.text, /UNDERPAID/);
+  assert.equal(r.data.found, false);
+  assert.equal(r.data.transactionsWithoutCredit, 1);
+  assert.match(r.text, /Reference used, payment not valid/);
+  // The exact amount still closes it.
+  await payWithReference(c, outsider, wallet.address, USDT(8), new PublicKey(d.reference));
+  const paid = await call("check_payment", { reference: d.reference });
+  assert.equal(paid.data.found, true, paid.text);
+  assert.equal(paid.data.paidMoreThanOnce, false);
 });
 
 test("recent_activity lists the agent's payments", async () => {

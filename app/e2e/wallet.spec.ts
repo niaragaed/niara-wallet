@@ -121,6 +121,46 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   expect(await usdt(walletA)).toBe(87.5);
   expect(await usdt(walletB)).toBe(112.5);
 
+  // 3b. Charges screen (B): the paid charge is listed as Paid; a second charge is revoked with one
+  // passkey, and then refused everywhere the app opens it.
+  await b.goto("/charges");
+  await expect(b.getByTestId("charges-transfer-note")).toBeVisible();
+  if (await b.getByTestId("charges-open").isVisible().catch(() => false)) await b.getByTestId("charges-open").click();
+  const paidRow = b.getByTestId("charge-row").filter({ hasText: "12.5 USDT" });
+  await expect(paidRow.getByTestId("charge-status")).toHaveText("Paid", { timeout: 60_000 });
+  await expect(paidRow.getByTestId("tx-link")).toBeVisible();
+
+  await b.goto("/receive");
+  await b.getByTestId("charge-amount").fill("1");
+  await b.getByTestId("charge-create").click();
+  await expect(b.getByTestId("charge-waiting")).toBeVisible();
+  const revokeUrl = await b.getByTestId("charge-url").inputValue();
+  const shortLink = (await b.getByTestId("charge-short-link").textContent())!.trim();
+  const revokeRef = shortLink.split("/c/")[1]!;
+  await b.goto("/charges");
+  const openRow = b.locator(`[data-testid="charge-row"][data-reference="${revokeRef}"]`);
+  await expect(openRow.getByTestId("charge-status")).toHaveText("Open");
+  await openRow.getByTestId("charge-revoke").click();
+  await expect(b.getByTestId("charges-notice")).toHaveText("Charge revoked");
+  await expect(openRow.getByTestId("charge-status")).toHaveText("Revoked");
+
+  const cancelledPage = await fetch(shortLink, { redirect: "manual" });
+  expect(cancelledPage.status).toBe(410);
+  expect(await cancelledPage.text()).toContain("Charge cancelled");
+  const cancelledApi = await fetch(decodeURIComponent(revokeUrl.slice("solana:".length)), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ account: Keypair.generate().publicKey.toBase58() }),
+  });
+  expect(cancelledApi.status).toBe(410);
+  expect((await cancelledApi.json()).error).toBe("charge-cancelled");
+  await a.goto("/pay");
+  await a.getByTestId("pay-link").fill(revokeUrl);
+  await a.getByTestId("pay-link-continue").click();
+  await expect(a.getByTestId("pay-charge-cancelled")).toBeVisible();
+  await expect(a.getByTestId("pay-confirm")).toBeDisabled();
+  expect(await usdt(walletA)).toBe(87.5);
+
   // 4. Pay by payment key (A -> B), amount typed by the payer.
   await a.goto("/pay");
   await a.getByTestId("pay-tab-alias").click();

@@ -105,8 +105,27 @@ What exists today, with the files that show it.
   agent, recipient, amount, mint, reference and note.
 - **`/api/pay`** (`app/api/pay/route.ts`). This is a **Solana Pay transaction
   request** for charges: the payer's wallet posts `{ account }` and gets back a
-  transaction that the payer pays and signs. It is stateless and is **not** the
-  MCP `pay` tool; the names only overlap.
+  transaction that the payer pays and signs. It is **not** the MCP `pay` tool;
+  the names only overlap. It refuses a charge that is already paid (by the
+  shared rule below) or that its owner revoked.
+- **The paid rule** (`lib/payment-proof.ts`). A charge or an approval counts as
+  paid only when a successful transaction lists its reference **and** credits
+  exactly the expected amount of the expected mint to the expected recipient
+  account, as in Solana Pay's `validateTransfer`. A transaction that merely
+  includes the (public) reference is reported as "reference used, payment not
+  valid" and never as paid. `/api/pay`, `/approve`, `/api/short/used`,
+  `/cosign`, Pay, Receive, the Charges screen and the MCP `check_payment` all
+  use it.
+- **The charge registry** (`lib/charges.ts`, `lib/server/charge-store.ts`,
+  `/api/charges/*`, `/c/<reference>`, the `/charges` screen). Charges are kept
+  in Upstash keyed by wallet, with **no expiry**: a charge closes only when it
+  is paid with a valid payment or revoked by its owner. Writes are proved by the
+  wallet's own keys over a single-use server nonce: one passkey assertion,
+  checked on the server against a device key read from the wallet's on-chain
+  account, or an ed25519 signature by an agent that is active on-chain. The
+  list opens with one passkey assertion, which sets a 12-hour httpOnly session
+  cookie signed with `CHARGES_SESSION_SECRET`. Niara holds no key for any of
+  this.
 - **`/api/relay`** (`app/api/relay/route.ts`, `lib/server/relay-policy.ts`). A
   fee relayer holding `RELAYER_SECRET_KEY`. It rebuilds the transaction with
   itself as fee payer and accepts only the instruction shapes in
@@ -172,7 +191,10 @@ stay the same: `wallet_status`, `pay`, `create_charge`, `check_payment`,
   are delivered in the LLM chat and on WhatsApp. The user approves with a
   passkey on `/approve`.
 - **What the server stores.** Short links in Upstash for at most 30 minutes,
-  which means the signed request behind each link (section 2.2). It reads only
+  which means the signed request behind each link (section 2.2); the charge
+  registry, with no expiry (amount, mint, label, message, who created it, when
+  it was revoked, its cached final state); single-use write nonces (5 minutes);
+  and "already paid" markers (24 hours). It reads only
   **public on-chain data** (balances, policies, activity) through its RPC. It
   holds no key that can move funds. Any other store (for example a mapping from
   a chat identity to a wallet address) would be new and is an open decision
@@ -322,7 +344,7 @@ running the page):
 | The "expires" row shows the proposal's expiry. | The signed payload's own **nonce and expiry** (created when the user taps approve, `owner.ts`) and the chain tag are not shown. |
 | The agent's note is shown in quotes. | The note is free text from the agent (or the LLM behind it) and is not signed by the passkey; it is not visually marked as untrusted. |
 | A short link opens the page through a server redirect. | For a short link the server sees and serves the request, so the "fragment is never sent to a server" property of a full link does not hold; see the threat model. |
-| An approved link is not marked used. | **Fixed in the app (decision 9):** every new proposal carries a reference that is an account of the execute transaction; before enabling Approve the page looks the reference up through `/api/rpc` (newest 20 signatures, any successful transaction means paid) and shows "Payment already made" with the transaction link. If the lookup fails, Approve stays off. Limits: a link issued before this change has no reference and gets a notice instead of a check; the multi-device `/cosign` page does not run this check; the program still keeps no record of a consumed proposal, so a client that skips the page can still approve twice at the next nonce (measured on a local validator). |
+| An approved link is not marked used. | **Fixed in the app (decision 9):** every new proposal carries a reference that is an account of the execute transaction; before enabling Approve the page looks the reference up through `/api/rpc` (newest 20 signatures; paid means a valid payment: the reference and exactly the requested amount of the mint to the recipient) and shows "Payment already made" with the transaction link. If the lookup fails, Approve stays off. Limits: a link issued before this change has no reference and gets a notice instead of a check; the multi-device `/cosign` page runs the same check; the program still keeps no record of a consumed proposal, so a client that skips the page can still approve twice at the next nonce (measured on a local validator). |
 | The OS passkey prompt shows no transaction details; the challenge is an opaque hash. | This cannot be fixed on the page. The page is the **only** place the user reads what they sign, which is why it must be built from the signed bytes. |
 
 ### 7.3 Verifiable front end (4c, decided)
@@ -358,7 +380,7 @@ by the wallet's balance of each asset.
 
 | Threat | What the attacker can do | Max loss | What limits it |
 |---|---|---|---|
-| **Compromised Niara server** (hosted MCP, `/api/short`, Upstash, relayer; not the front end code) | Read stored proposals (wallet, recipient, amount, note). Swap what a short link points to. Refuse service. Spend the relayer's own fee SOL. | **Zero** user funds without a user approval. If the user approves a swapped request, the amount of that request. Plus the relayer's own fee balance (Niara's money). | No key on the server in Mode A; the passkey is the only authority (`execute`); the relayer has no wallet authority (`relay-policy.ts`); the approval page shows the decoded request (to the extent of the gaps in 7.2). |
+| **Compromised Niara server** (hosted MCP, `/api/short`, Upstash, relayer; not the front end code) | Read stored proposals (wallet, recipient, amount, note). Swap what a short link points to. Refuse service. Spend the relayer's own fee SOL. | **Zero** user funds without a user approval. If the user approves a swapped request, the amount of that request. Plus the relayer's own fee balance (Niara's money). | No key on the server in Mode A; the passkey is the only authority (`execute`); the relayer has no wallet authority (`relay-policy.ts`); the approval page shows the decoded request (to the extent of the gaps in 7.2). **The charge registry:** whoever controls the store can rewrite records directly, without the owner's proof: hide or "revoke" charges, mark one as paid, or change what `/c/<reference>` opens (for example another recipient). Writes through the API need the owner's passkey or an active agent, but records are not re-verified when read. A payer who follows `/c/<reference>` can therefore be sent to the wrong recipient for the charge's amount; the `solana:` links and QR codes do not depend on the registry, and the payer's wallet shows the recipient. |
 | **Compromised Niara domain or front end** | Serve a page that shows one payment and asks the passkey to sign another. The passkey signs an opaque hash, so the OS prompt does not reveal the difference. Also serve different pages to different users. | Whatever the user's passkey approvals move: with threshold 1, up to the full balance per approval. With threshold of 2 or more, one fooled device is limited to the daily single-approval allowance per asset; a larger transfer needs the user to be fooled on that many devices. | The threshold and the daily allowance (`required_approvals`, `fits_allowance`); the rpId binding only stops *other* domains, not the real one; release hashes help auditors detect it afterwards (7.3). Nothing on-chain stops a fooled user. Independent exit (7.1) does not help here, it helps when the site is *down*. |
 | **Compromised user device in Mode B** | Sign `agent_transfer` with the agent key. Cannot change limits (`AddAgent` and `UpdateAgentLimits` need the threshold of passkeys). Cannot move SOL (agents spend tokens only). If the device also holds a passkey, it can use it only with the unlock and, depending on the threshold, only up to the daily allowance. | Per mint: the daily cap, per-payment maximum, allowed recipients, until the expiry or until revoked; plus the SOL the agent key holds for fees. | `AgentPolicy` limits enforced on-chain (`agent_transfer.rs`); mandatory expiry; revocation with one passkey (`RevokeAgent`); non-extractable key or OS keystore only raises the cost of copying the key, it does not stop a compromised device from asking for signatures. |
 | **Malicious or prompt-injected LLM** | In Mode A: propose payments (any recipient, amount, note) and hand the user a link. In Mode B: also cause device-signed payments inside the limits with no prompt. | Mode A: zero without a user approval. Mode B: the on-chain limits per day and per payment, to the allowed recipients. | Mode A: the user must approve with a passkey on a readable page; proposals expire (`APPROVAL_TTL_SECONDS` 1 hour; short links at most 30 minutes). Mode B: the on-chain limits and an optional recipient allowlist. The tool text asking the model to confirm and to treat content as untrusted is a hint, not a control. |
@@ -390,7 +412,8 @@ value, and no recommended values are given.
 8. **Mode B relay and fees:** how requests reach the device (push, long poll,
    socket) and who pays the network fee for device-signed payments.
 9. **Decided: approved links become single use.** Checked on-chain by the
-   proposal's reference, with an Upstash marker as a cache written only after the
+   proposal's reference with the shared paid rule (the reference and exactly the
+   requested amount to the requested account), with an Upstash marker as a cache written only after the
    server itself found the payment on-chain. Implemented in the app for requests
    that carry a reference (7.2); not a program change.
 10. **Open-source license** for the repository (4c). Still open. All Niara

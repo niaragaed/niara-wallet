@@ -192,6 +192,26 @@ over-limit requests, a fee relayer that can only pay fees and rent, and a test
 USDT faucet. Environment variables, the relayer's rules and the tests are
 described in [app/README.md](../app/README.md).
 
+### Charges: no expiry, owner-proved writes
+
+A charge never expires by time. It closes only when it is paid with a valid payment or when its owner revokes it.
+
+**The paid rule** (`app/src/lib/payment-proof.ts`, used by `/api/pay`, `/approve`, `/api/short/used`, `/cosign`, Pay, Receive, the Charges screen and `check_payment`): a successful transaction among the reference's newest 20 that lists the reference **and** credits exactly the expected amount of the expected mint to the expected recipient's associated token account (for SOL, the recipient's lamports). This follows Solana Pay's `validateTransfer`. Anything else that uses the reference is reported as "reference used, payment not valid" and never as paid; it leaves the charge open and payable.
+
+**The registry** (`app/src/lib/charges.ts`, `app/src/lib/server/charge-store.ts`) is the app's existing Upstash store (`KV_REST_API_*` or `UPSTASH_REDIS_REST_*`), with no TTL: `niara-wallet:charges:<wallet>` (a hash of reference → reference, amount in base units, mint, label, message, createdAt, createdBy, revokedAt, deletedAt and a cached final state) and `niara-wallet:charge:<reference>` → wallet. Without Upstash, one server instance's memory is used (local development and tests only).
+
+**Writes are proved by the wallet's own keys; Niara holds none.** The signed message is `"niara-wallet:charges:v1"`, the chain tag, the wallet, the action (create, revoke, delete, session), the charge fields (or the reference) and a server-issued nonce (single use, 5 minutes, `POST /api/charges/nonce`).
+- *Owner* (create, revoke, delete, open the list): a WebAuthn assertion over sha256 of that message, verified on the server like the program verifies one (`app/src/lib/webauthn-check.ts`) against a device public key read from the wallet's on-chain account. One device is enough, whatever the threshold: a charge moves no funds.
+- *Agent* (create only): an ed25519 signature over the message by an agent whose on-chain policy for that wallet exists, is not revoked and has not expired.
+
+**Reading the list:** one passkey assertion (`POST /api/charges/session`) opens a 12-hour session in an httpOnly, `SameSite=Strict`, HMAC-signed cookie scoped to `/api/charges`. The HMAC key is the server-only variable `CHARGES_SESSION_SECRET` (at least 32 random characters). Without it the list cannot be opened, except on a local validator (`NIARA_ALLOW_LOCAL_VALIDATOR=1`), where a random per-process key is used.
+
+**Routes:** `POST /api/charges/nonce`; `GET /api/charges` (the session's list) and `POST /api/charges` (create); `GET /api/charges/<reference>` (the public view a payer needs) and `POST /api/charges/<reference>` (revoke or delete); `POST /api/charges/session`; `POST /api/charges/check` (re-checks the session's open and revoked charges and caches a final state, paid or paid after revocation, which is never queried again); `GET /c/<reference>` (the charge's short link: it resolves from the registry and opens Pay, or answers "Charge cancelled" or "Payment already made"). Writes are rate limited per IP and per wallet (60 per 10 minutes).
+
+**RPC cost:** the Charges screen checks only charges that are not final, only while it is open (every 10 s, slower in a hidden tab), through `/api/rpc`.
+
+**Limits.** The plain transfer link is built by the payer's wallet without Niara, so a revoked charge can still be paid on that path; it then shows as "Paid after revocation". Revoking also does not stop a Solana Pay wallet that already holds a built transaction. The `solana:` links and QR codes do not depend on the registry, but `/c/<reference>` does: whoever controls the server and its store controls what that link opens, so a payer should check the recipient shown by their wallet.
+
 ## AI agent connector (MCP)
 
 `mcp/` is an [MCP](https://modelcontextprotocol.io) server (stdio) that lets an AI client such as Claude Desktop, Claude Code or Gemini CLI use a Niara Wallet **through an agent key, never the owner's passkey**. The model can pay only inside the limits the owner set on-chain. Anything above them comes back as a signed approval link that the owner approves with their passkey. Testnet only: Solana devnet.
@@ -200,8 +220,8 @@ described in [app/README.md](../app/README.md).
 |---|---|
 | `wallet_status` | Wallet address and payment key, balances, and the agent's policy: limits per token, spent and left today, allowed recipients ("any recipient" when the owner set no allowlist), expiry, revoked. |
 | `pay(target, amount, mint?, note?)` | `target` is a `solana:` link, a payment key or an address. Within limits: sends `agent_transfer` and returns the explorer link. Over a limit, or a token or recipient not allowed: **sends nothing** and returns an approval link: a short `/a/<id>` link (up to 30 minutes) with the full link as `fullApprovalLink`, and a text QR of it. Never splits a payment. |
-| `create_charge(amount, note)` | A payment request to the owner's wallet with a fresh reference: the link, a QR code (PNG) and the same QR as text. For test USDT the link is a Solana Pay *transaction request* to the app's `/api/pay` (the same one the app's Charge screen shows), which Phantom mobile can pay; `transferUrl` is the plain transfer request for other wallets. SOL charges return the transfer request only. |
-| `check_payment(reference)` | Whether a charge was paid, with amount, sender and signature. Only a transaction that credited the wallet counts. |
+| `create_charge(amount, note)` | A payment request to the owner's wallet with a fresh reference: the link, a QR code (PNG) and the same QR as text. It is also saved in the owner's charge list, signed by the agent key (the app checks on-chain that the agent is active), and then returns a `/c/<reference>` charge link that never expires. For test USDT the link is a Solana Pay *transaction request* to the app's `/api/pay` (the same one the app's Charge screen shows), which Phantom mobile can pay; `transferUrl` is the plain transfer request for other wallets. SOL charges return the transfer request only. |
+| `check_payment(reference)` | Whether a charge was paid, with amount, sender and signature, by the shared rule: the reference **and** exactly the charge's amount and mint to the wallet. Anything else is "reference used, payment not valid". It reads what the charge asked for from the owner's charge list (or from its own memory for a charge it made). |
 | `recent_activity(limit)` | Recent payments in and out. |
 
 `pay` (when it returns an approval link) and `create_charge` add the link as a text QR code (Unicode half blocks, in a code block) to the tool result, so a phone can scan it from a terminal client such as Claude Code or Gemini CLI. It is not in the structured data. On a dark terminal the code shows inverted (light on dark), which phone cameras read; if one does not, use the link or the PNG.
