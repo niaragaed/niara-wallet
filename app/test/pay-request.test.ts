@@ -12,6 +12,8 @@ import {
   payLink,
   transactionRequestLink,
 } from "../src/lib/pay-request.ts";
+import { associatedTokenAddress } from "../src/lib/spl.ts";
+import { fakeSource, fakeTx } from "./fake-tx.ts";
 import { ALREADY_PAID, assertChargeUnpaid, buildPayTransaction, parseAccount, payMessage } from "../src/lib/server/pay-transaction.ts";
 
 const recipient = Keypair.generate().publicKey;
@@ -87,39 +89,52 @@ test("the builder refuses a recipient that is not a Niara wallet", async () => {
 });
 
 // The duplicate-payment guard, with a mocked RPC (/api/pay maps already-paid to 409 and rpc-unavailable to 503).
-const rpc = (getSignaturesForAddress: (...a: unknown[]) => Promise<unknown>) => ({ getSignaturesForAddress }) as unknown as Connection;
+// The rule itself (lib/payment-proof.ts) is tested in payment-proof.test.ts.
+const T22 = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
+const charge = parsePayParams(q(good));
+const ata = associatedTokenAddress(recipient, USDT_MINT, T22);
+const payerKey = Keypair.generate().publicKey;
+const paying = (amount: bigint) =>
+  fakeTx({
+    keys: [payerKey, ata, reference],
+    tokens: [
+      { index: 0, mint: USDT_MINT, owner: payerKey, pre: 100_000_000n, post: 100_000_000n - amount },
+      { index: 1, mint: USDT_MINT, owner: recipient, pre: 0n, post: amount },
+    ],
+  });
+const asConn = (s: unknown) => s as Connection;
 
-test("a reference with a successful signature is refused as already paid", async () => {
-  let args: unknown[] = [];
-  const c = rpc(async (...a) => ((args = a), [{ signature: "s", err: null }]));
-  await assert.rejects(assertChargeUnpaid(c, reference), (e: unknown) => e instanceof PayRequestError && e.code === "already-paid" && e.message === ALREADY_PAID);
-  assert.ok((args[0] as PublicKey).equals(reference));
-  assert.deepEqual(args[1], { limit: 20 });
-  assert.equal(args[2], "confirmed");
+test("a reference with a valid payment of exactly the amount is refused as already paid", async () => {
+  const src = fakeSource([{ signature: "s", tx: paying(12_500_000n) }]);
+  await assert.rejects(assertChargeUnpaid(asConn(src), charge, T22), (e: unknown) => e instanceof PayRequestError && e.code === "already-paid" && e.message === ALREADY_PAID);
+  assert.deepEqual(src.calls, [{ address: reference.toBase58(), options: { limit: 20 }, commitment: "confirmed" }]);
 });
 
-test("a newer failed signature does not hide an older successful one", async () => {
+test("a transaction that only lists the reference does not make the charge paid", async () => {
+  const fake = fakeTx({ keys: [payerKey, reference], lamports: { pre: [10_000, 0], post: [5_000, 0] } });
+  await assertChargeUnpaid(asConn(fakeSource([{ signature: "spam", tx: fake }])), charge, T22);
+  // Nor does a wrong amount to the right account.
+  await assertChargeUnpaid(asConn(fakeSource([{ signature: "less", tx: paying(12_000_000n) }])), charge, T22);
+});
+
+test("a newer failed signature does not hide an older valid payment", async () => {
   const failed = { signature: "new", err: { InstructionError: [0, "Custom"] } };
-  const c = rpc(async () => [failed, failed, { signature: "old", err: null }]);
-  await assert.rejects(assertChargeUnpaid(c, reference), (e: unknown) => e instanceof PayRequestError && e.code === "already-paid");
-});
-
-test("buildPayTransaction stops at the guard: nothing else is read when the charge is paid", async () => {
-  const c = rpc(async () => [{ signature: "s", err: null }]);
-  await assert.rejects(buildPayTransaction(c, parsePayParams(q(good)), Keypair.generate().publicKey), (e: unknown) => e instanceof PayRequestError && e.code === "already-paid");
+  const src = fakeSource([failed, failed, { signature: "old", tx: paying(12_500_000n) }]);
+  await assert.rejects(assertChargeUnpaid(asConn(src), charge, T22), (e: unknown) => e instanceof PayRequestError && e.code === "already-paid");
 });
 
 test("an unpaid reference (none, or only a failed attempt) passes the guard", async () => {
-  await assertChargeUnpaid(rpc(async () => []), reference);
-  await assertChargeUnpaid(rpc(async () => [{ signature: "s", err: { InstructionError: [0, "Custom"] } }]), reference);
+  await assertChargeUnpaid(asConn(fakeSource([])), charge, T22);
+  await assertChargeUnpaid(asConn(fakeSource([{ signature: "s", err: { InstructionError: [0, "Custom"] } }])), charge, T22);
 });
 
 test("if the RPC fails the guard fails closed", async () => {
-  const c = rpc(async () => {
-    throw new Error("503 from https://rpc.example/?api-key=SECRET");
+  const c = asConn({
+    async getSignaturesForAddress() {
+      throw new Error("503 from https://rpc.example/?api-key=SECRET");
+    },
   });
-  await assert.rejects(assertChargeUnpaid(c, reference), (e: unknown) => e instanceof PayRequestError && e.code === "rpc-unavailable" && !e.message.includes("SECRET"));
-  await assert.rejects(buildPayTransaction(c, parsePayParams(q(good)), Keypair.generate().publicKey), (e: unknown) => e instanceof PayRequestError && e.code === "rpc-unavailable");
+  await assert.rejects(assertChargeUnpaid(c, charge, T22), (e: unknown) => e instanceof PayRequestError && e.code === "rpc-unavailable" && !e.message.includes("SECRET"));
 });
 
 test("the response message says what is being paid", () => {

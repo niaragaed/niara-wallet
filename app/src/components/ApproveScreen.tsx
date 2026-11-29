@@ -6,8 +6,8 @@ import { SOL_DECIMALS, USDT_MINT, USDT_SYMBOL } from "@/lib/config";
 import { aliasesOf, connection, fetchMint } from "@/lib/chain";
 import { decodeAgentPolicy } from "@/lib/accounts";
 import { ApprovalError, decodeProposal, type Proposal } from "@/lib/approval";
-import { agentStatusOf, approveBlock, type AgentStatus, type RefState } from "@/lib/approval-gate";
-import { checkReference } from "@/lib/reference";
+import { agentStatusOf, approveBlock, paidSignatureOf, referenceMisused, type AgentStatus, type RefState } from "@/lib/approval-gate";
+import { expectedForTransfer, verifyPayment } from "@/lib/payment-proof";
 import { errorText } from "@/lib/error-text";
 import { PROGRAM_ID, agentPda } from "@/lib/niara";
 import { NeedsApproval, runOwnerAction, tokenTransferPlan } from "@/lib/owner";
@@ -57,14 +57,19 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
   useEffect(() => {
     if (!reference) return;
     let live = true;
-    checkReference(connection(), reference).then(
+    const a = proposal!.action;
+    (async () => {
+      if (a.kind === "updateAgentLimits") throw new Error("not a transfer");
+      const tokenProgram = a.kind === "transferToken" ? (await fetchMint(a.mint)).tokenProgram : null;
+      return verifyPayment(connection(), expectedForTransfer(a, tokenProgram)!);
+    })().then(
       (r) => live && setLookup({ key: lookupKey, value: { kind: "result", ...r } }),
       () => live && setLookup({ key: lookupKey, value: { kind: "error" } }), // fail closed: Approve stays off
     );
     return () => {
       live = false;
     };
-  }, [reference, lookupKey]);
+  }, [reference, lookupKey, proposal]);
 
   useEffect(() => {
     if (!proposal) return;
@@ -115,7 +120,7 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
         fetch("/api/short/used", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ reference: reference.toBase58() }),
+          body: JSON.stringify({ a: encoded }),
         }).catch(() => {});
       }
     } catch (e) {
@@ -152,7 +157,7 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
   }
 
   const block = approveBlock({ ref, agent: agentStatus, decimalsReady: decimals !== null });
-  const paidSignature = ref.kind === "result" && ref.state === "paid" ? ref.signature : null;
+  const paidSignature = paidSignatureOf(ref);
 
   const statusNotice: Record<AgentStatus, { kind: "success" | "warning" | "error"; text: string }> = {
     registered: { kind: "success", text: t.approve.agentRegistered },
@@ -255,6 +260,11 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
             </Notice>
           ) : null}
           {!result && block === "loading" && ref.kind === "checking" ? <p className="text-sm text-text-muted">{t.approve.checkingPaid}</p> : null}
+          {!result && referenceMisused(ref) ? (
+            <Notice kind="warning">
+              <span data-testid="approve-reference-misused">{t.common.referenceMisused}</span>
+            </Notice>
+          ) : null}
           {!result && ref.kind === "none" ? (
             <Notice kind="warning">
               <span data-testid="approve-no-reference">{t.approve.noReference}</span>

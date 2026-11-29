@@ -11,7 +11,7 @@ import {
   type WalletAction, type RawAssertion,
 } from "../client/src/index.ts";
 
-import { checkReference } from "../app/src/lib/reference.ts";
+import { verifyPayment } from "../app/src/lib/payment-proof.ts";
 import { agentStatusOf, approveBlock, type AgentStatus, type RefState } from "../app/src/lib/approval-gate.ts";
 import { decodeAgentPolicy } from "../app/src/lib/accounts.ts";
 
@@ -156,10 +156,11 @@ rows.push(["6c reference is an account key, read-only, non-signer", meta >= 0 &&
 console.log(rows.at(-2)!.join("  =>  "), "\n", rows.at(-1)!.join("  =>  "));
 
 // 7. page-level gate: what /approve (app/src/lib/approval-gate.ts) decides from on-chain facts alone
-const gate = async (reference: PublicKey | null, agent: PublicKey) => {
+const gate = async (reference: PublicKey | null, agent: PublicKey, amount = 3_000_000n) => {
   let ref: RefState = { kind: "none" };
   if (reference) {
-    const st = await checkReference(c, reference);
+    // The shared paid rule: the reference AND exactly `amount` of the mint to the recipient's token account.
+    const st = await verifyPayment(c, { reference, recipient, asset: { kind: "token", mint: MINT, tokenProgram: T22 }, amount });
     ref = { kind: "result", ...st };
   }
   const info = await c.getAccountInfo(agentPda(wallet, agent));

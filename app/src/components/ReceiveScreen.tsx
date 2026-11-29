@@ -8,10 +8,9 @@ import { aliasesOf, connection, usdtMeta } from "@/lib/chain";
 import { encodeSolanaPayUrl } from "@/lib/solana-pay";
 import { encodeTransactionRequest } from "@/lib/pay-request";
 import { startPolling } from "@/lib/rpc/poll";
-import { associatedTokenAddress } from "@/lib/spl";
 import { formatUnits, toBaseUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
-import { REFERENCE_LOOKUP_LIMIT } from "@/lib/reference";
+import { verifyPayment } from "@/lib/payment-proof";
 import { useI18n } from "./providers";
 import { QrCode } from "./qr";
 import { Button, Card, CopyButton, Field, Input, Mono, Notice, PageTitle, TxLink } from "./ui";
@@ -30,30 +29,14 @@ interface Charge {
 }
 
 /**
- * Finds a successful transaction carrying `reference` that paid `wallet`
- * exactly `amount` (token balance change of its USDT account, or SOL change).
+ * The shared paid rule (lib/payment-proof.ts): a successful transaction with the reference that
+ * credits exactly the amount to this wallet. `ok: false` is "reference used, payment not valid".
  */
 async function findPayment(c: Charge, wallet: PublicKey): Promise<{ signature: string; ok: boolean } | null> {
-  const conn = connection();
-  const sigs = await conn.getSignaturesForAddress(c.reference, { limit: REFERENCE_LOOKUP_LIMIT }, "confirmed");
-  for (const s of sigs.filter((x) => x.err === null).reverse()) {
-    const tx = await conn.getTransaction(s.signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
-    if (!tx?.meta || tx.meta.err) continue;
-    const keys = tx.transaction.message.staticAccountKeys;
-    if (c.asset === "SOL") {
-      const i = keys.findIndex((k) => k.equals(wallet));
-      if (i < 0) continue;
-      const delta = BigInt(tx.meta.postBalances[i] ?? 0) - BigInt(tx.meta.preBalances[i] ?? 0);
-      return { signature: s.signature, ok: delta === c.amount };
-    }
-    const usdt = await usdtMeta();
-    const ata = associatedTokenAddress(wallet, USDT_MINT, usdt.tokenProgram);
-    const i = keys.findIndex((k) => k.equals(ata));
-    if (i < 0) continue;
-    const pre = tx.meta.preTokenBalances?.find((b) => b.accountIndex === i)?.uiTokenAmount.amount ?? "0";
-    const post = tx.meta.postTokenBalances?.find((b) => b.accountIndex === i)?.uiTokenAmount.amount ?? "0";
-    return { signature: s.signature, ok: BigInt(post) - BigInt(pre) === c.amount };
-  }
+  const asset = c.asset === "SOL" ? ({ kind: "sol" } as const) : { kind: "token" as const, mint: USDT_MINT, tokenProgram: (await usdtMeta()).tokenProgram };
+  const v = await verifyPayment(connection(), { reference: c.reference, recipient: wallet, asset, amount: c.amount });
+  if (v.state === "paid") return { signature: v.signature, ok: true };
+  if (v.state === "invalid") return { signature: v.invalid[0]!, ok: false };
   return null;
 }
 
@@ -237,7 +220,7 @@ export function ReceiveScreen({ session }: { session: Session }) {
                 </Notice>
               ) : paid ? (
                 <Notice kind="warning">
-                  {t.receive.wrongAmount} {t.common.alreadyPaid}. <TxLink signature={paid.signature} />
+                  <span data-testid="charge-reference-misused">{t.common.referenceMisused}</span> <TxLink signature={paid.signature} />
                 </Notice>
               ) : (
                 <p className="flex items-center gap-2 text-sm text-text-secondary" data-testid="charge-waiting">

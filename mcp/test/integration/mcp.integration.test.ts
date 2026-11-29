@@ -349,7 +349,7 @@ test("check_payment does not count a transaction that uses the reference without
   assert.equal((await c.getSignaturesForAddress(new PublicKey(d.reference))).length, 1);
   const r = await call("check_payment", { reference: d.reference });
   assert.equal(r.data.found, false);
-  assert.match(r.text, /none credited the wallet/);
+  assert.match(r.text, /Reference used, payment not valid/);
 });
 
 test("a charge paid twice is reported as paid more than once, with both payments and the total", async () => {

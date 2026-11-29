@@ -11,9 +11,8 @@ import { normalizeHandle, type WalletAction } from "@/lib/niara";
 import { NeedsApproval, runOwnerAction, tokenTransferPlan } from "@/lib/owner";
 import { parseSolanaPayUrl, SolanaPayError, type TransferRequest } from "@/lib/solana-pay";
 import { PAY_ORIGIN } from "@/lib/pay-request";
-import { chargeBlock } from "@/lib/approval-gate";
-import type { RefState } from "@/lib/approval-gate";
-import { checkReference } from "@/lib/reference";
+import { chargeBlock, paidSignatureOf, referenceMisused, type RefState } from "@/lib/approval-gate";
+import { verifyPayment } from "@/lib/payment-proof";
 import { formatUnits, toBaseUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
 import { useI18n } from "./providers";
@@ -61,16 +60,22 @@ export function PayScreen({ session }: { session: Session }) {
   useEffect(() => {
     if (!reference) return;
     let live = true;
-    checkReference(connection(), reference).then(
+    const d = draft!;
+    verifyPayment(connection(), {
+      reference,
+      recipient: d.request.recipient,
+      asset: d.token ? { kind: "token", mint: d.token.mint, tokenProgram: d.token.tokenProgram } : { kind: "sol" },
+      amount: d.fixedAmount,
+    }).then(
       (r) => live && setLookup({ key: lookupKey, value: { kind: "result", ...r } }),
       () => live && setLookup({ key: lookupKey, value: { kind: "error" } }),
     );
     return () => {
       live = false;
     };
-  }, [reference, lookupKey]);
+  }, [reference, lookupKey, draft]);
   const block = chargeBlock(ref);
-  const paidSignature = ref.kind === "result" && ref.state === "paid" ? ref.signature : null;
+  const paidSignature = paidSignatureOf(ref);
 
   const openRequest = useCallback(
     async (request: TransferRequest, typedAlias: string | null) => {
@@ -354,6 +359,11 @@ export function PayScreen({ session }: { session: Session }) {
                 <span data-testid="pay-already-paid">
                   <strong>{t.common.alreadyPaid}.</strong> {t.pay.alreadyPaidText} <TxLink signature={paidSignature} />
                 </span>
+              </Notice>
+            ) : null}
+            {!sent && referenceMisused(ref) ? (
+              <Notice kind="warning">
+                <span data-testid="pay-reference-misused">{t.common.referenceMisused}</span>
               </Notice>
             ) : null}
             {!sent && block === "check-failed" ? (

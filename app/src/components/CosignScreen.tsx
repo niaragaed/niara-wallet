@@ -14,6 +14,9 @@ import { equalBytes, hex } from "@/lib/bytes";
 import { CosignError, decodeCosign, type CosignRequest } from "@/lib/cosign";
 import { errorText } from "@/lib/error-text";
 import { checkCosign, cosign } from "@/lib/owner";
+import { connection } from "@/lib/chain";
+import { chargeBlock, paidSignatureOf, referenceMisused, type RefState } from "@/lib/approval-gate";
+import { expectedForTransfer, verifyPayment } from "@/lib/payment-proof";
 import { formatUnits } from "@/lib/units";
 import type { WalletAction } from "@/lib/niara";
 import type { Session } from "@/lib/session";
@@ -166,6 +169,31 @@ export function CosignScreen({ session, fragment }: { session: Session; fragment
     };
   }, [req, openedAt, t]);
 
+  // A transfer with a reference (an agent's request, a charge) may already be paid: the shared rule decides, fail closed.
+  const [recheck, setRecheck] = useState(0);
+  const reference = req && (req.action.kind === "transferSol" || req.action.kind === "transferToken") ? req.action.reference ?? null : null;
+  const lookupKey = `${reference?.toBase58() ?? ""}:${recheck}`;
+  const [lookup, setLookup] = useState<{ key: string; value: RefState } | null>(null);
+  const ref: RefState = !reference ? { kind: "na" } : lookup && lookup.key === lookupKey ? lookup.value : { kind: "checking" };
+  useEffect(() => {
+    if (!reference || !req) return;
+    const a = req.action;
+    if (a.kind !== "transferSol" && a.kind !== "transferToken") return;
+    let live = true;
+    (async () => {
+      const tokenProgram = a.kind === "transferToken" ? (await fetchMint(a.mint)).tokenProgram : null;
+      return verifyPayment(connection(), expectedForTransfer(a, tokenProgram)!);
+    })().then(
+      (v) => live && setLookup({ key: lookupKey, value: { kind: "result", ...v } }),
+      () => live && setLookup({ key: lookupKey, value: { kind: "error" } }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [reference, lookupKey, req]);
+  const block = chargeBlock(ref);
+  const paidSignature = paidSignatureOf(ref);
+
   async function approve() {
     if (!req) return;
     setBusy(true);
@@ -231,6 +259,22 @@ export function CosignScreen({ session, fragment }: { session: Session; fragment
               <span data-testid="cosign-error">{error}</span>
             </Notice>
           ) : null}
+          {!result && block === "paid" && paidSignature ? (
+            <Notice kind="warning">
+              <span data-testid="cosign-paid">
+                <strong>{t.common.alreadyPaid}.</strong> {t.approve.alreadyPaidText} <TxLink signature={paidSignature} />
+              </span>
+            </Notice>
+          ) : null}
+          {!result && referenceMisused(ref) ? <Notice kind="warning">{t.common.referenceMisused}</Notice> : null}
+          {!result && block === "check-failed" ? (
+            <Notice kind="error">
+              <span data-testid="cosign-ref-error">{t.approve.checkFailed}</span>{" "}
+              <Button variant="ghost" onClick={() => setRecheck((n) => n + 1)}>
+                {t.approve.checkAgain}
+              </Button>
+            </Notice>
+          ) : null}
           {result && "signature" in result ? (
             <>
               <Notice kind="success">
@@ -250,7 +294,7 @@ export function CosignScreen({ session, fragment }: { session: Session; fragment
           ) : mine && checked ? (
             <CosignPanel pending={{ request: req, required: checked.required }} />
           ) : (
-            <Button onClick={approve} busy={busy} disabled={!checked || !!error} data-testid="cosign-approve">
+            <Button onClick={approve} busy={busy} disabled={!checked || !!error || block !== null} data-testid="cosign-approve">
               <ShieldCheck className="h-4 w-4" aria-hidden="true" />
               {busy ? t.common.signing : t.cosign.approveButton}
             </Button>

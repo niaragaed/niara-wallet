@@ -14,6 +14,7 @@ export const en = {
     back: "Back",
     retry: "Try again",
     alreadyPaid: "Payment already made",
+    referenceMisused: "Reference used, payment not valid: a transaction lists this reference without paying the expected amount to the expected account. It does not count as paid.",
     close: "Close",
     viewOnExplorer: "View on Solana Explorer",
     address: "Address",

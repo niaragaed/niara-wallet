@@ -3,7 +3,7 @@
 // The program does not look at the proposing agent when the owner approves (the passkey
 // authorizes the transfer itself), and it does not remember that a proposal was approved. So the
 // page is the gate: on-chain facts, read through the RPC proxy, decide.
-import type { ReferenceStatus } from "./reference.ts";
+import type { PaymentVerdict } from "./payment-proof.ts";
 
 export type AgentStatus = "registered" | "revoked" | "expired" | "unknown";
 
@@ -19,7 +19,17 @@ export type RefState =
   | { kind: "none" }
   | { kind: "checking" }
   | { kind: "error" }
-  | ({ kind: "result" } & ReferenceStatus);
+  | ({ kind: "result" } & PaymentVerdict);
+
+/** The first valid payment's signature, if the lookup found one. */
+export function paidSignatureOf(ref: RefState): string | null {
+  return ref.kind === "result" && ref.state === "paid" ? ref.signature : null;
+}
+
+/** True when successful transactions used the reference without paying it (shown, never counted as paid). */
+export function referenceMisused(ref: RefState): boolean {
+  return ref.kind === "result" && ref.state === "invalid";
+}
 
 export type ApproveBlock = "paid" | "agent-revoked" | "agent-expired" | "check-failed" | "loading" | null;
 

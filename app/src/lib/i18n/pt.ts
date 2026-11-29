@@ -15,6 +15,7 @@ export const pt: Dictionary = {
     back: "Voltar",
     retry: "Tentar de novo",
     alreadyPaid: "Pagamento já efetuado",
+    referenceMisused: "Referência usada, pagamento inválido: uma transação usa esta referência sem pagar o valor esperado na conta esperada. Isso não conta como pago.",
     close: "Fechar",
     viewOnExplorer: "Ver no Solana Explorer",
     address: "Endereço",

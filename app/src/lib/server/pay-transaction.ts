@@ -17,6 +17,7 @@ import { USDT_DECIMALS, USDT_MINT } from "../config.ts";
 import { PROGRAM_ID } from "../niara.ts";
 import { formatUnits } from "../units.ts";
 import { PayRequestError, type PayParams } from "../pay-request.ts";
+import { verifyPayment } from "../payment-proof.ts";
 import { associatedTokenAddress, createAtaIdempotentIx, decodeMint, decodeTokenAccount, isTokenProgram, transferCheckedIx } from "../spl.ts";
 
 /** True if `key` is an existing niara_wallet Wallet account (a PDA of the program). */
@@ -55,25 +56,30 @@ export interface BuiltPayment {
 export const ALREADY_PAID = "This charge has already been paid.";
 
 /**
- * Refuses to build a second transaction for a charge whose reference already
- * has a successful transaction among its newest 20 (a later failed attempt must
- * not hide an earlier payment). Fails closed: if the RPC cannot answer, nothing
- * is built. Best effort only: it runs when the transaction is BUILT, so two
- * wallets confirming within seconds can still both pay (see README).
+ * Refuses to build a second transaction for a charge that is already paid, by the shared rule
+ * (lib/payment-proof.ts): a successful transaction among the reference's newest 20 that credits
+ * exactly this amount of test USDT to the recipient's token account. A transaction that only
+ * lists the reference does not count, so it cannot block a charge. Fails closed: if the RPC
+ * cannot answer, nothing is built. Best effort only: it runs when the transaction is BUILT, so
+ * two wallets confirming within seconds can still both pay (see README).
  */
-export async function assertChargeUnpaid(connection: Connection, reference: PublicKey): Promise<void> {
-  let sigs;
+export async function assertChargeUnpaid(connection: Connection, p: PayParams, tokenProgram: PublicKey): Promise<void> {
+  let verdict;
   try {
-    sigs = await connection.getSignaturesForAddress(reference, { limit: 20 }, "confirmed");
+    verdict = await verifyPayment(connection, {
+      reference: p.reference,
+      recipient: p.recipient,
+      asset: { kind: "token", mint: USDT_MINT, tokenProgram },
+      amount: p.amount,
+    });
   } catch (e) {
     console.error("pay guard: could not check the reference", e);
     throw new PayRequestError("rpc-unavailable", "Could not check whether this charge was already paid; try again in a moment.");
   }
-  if (sigs.some((s) => s.err === null)) throw new PayRequestError("already-paid", ALREADY_PAID);
+  if (verdict.state === "paid") throw new PayRequestError("already-paid", ALREADY_PAID);
 }
 
 export async function buildPayTransaction(connection: Connection, p: PayParams, payer: PublicKey): Promise<BuiltPayment> {
-  await assertChargeUnpaid(connection, p.reference);
   if (payer.equals(p.recipient)) throw new PayRequestError("bad-account", "the payer cannot pay itself");
   const [mintInfo, recipientOk] = await Promise.all([connection.getAccountInfo(USDT_MINT), isWalletAccount(connection, p.recipient)]);
   if (!recipientOk) throw new PayRequestError("not-a-wallet", "the recipient is not a Niara wallet");
@@ -81,6 +87,7 @@ export async function buildPayTransaction(connection: Connection, p: PayParams, 
     throw new PayRequestError("bad-mint-account", "the test USDT mint was not found on this cluster");
   }
   const tokenProgram = mintInfo.owner;
+  await assertChargeUnpaid(connection, p, tokenProgram);
   const source = associatedTokenAddress(payer, USDT_MINT, tokenProgram);
   const destination = associatedTokenAddress(p.recipient, USDT_MINT, tokenProgram);
 

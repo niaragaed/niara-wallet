@@ -24,6 +24,7 @@ import { requestShortLink } from "../../app/src/lib/short-link.ts";
 import { encodeSolanaPayUrl } from "../../app/src/lib/solana-pay.ts";
 import { associatedTokenAddress, createAtaIdempotentIx } from "../../app/src/lib/spl.ts";
 import { formatUnits, toBaseUnits } from "../../app/src/lib/units.ts";
+import { verifyPayment } from "../../app/src/lib/payment-proof.ts";
 import {
   aliasesOf,
   assertDevnet,
@@ -593,99 +594,72 @@ export class NiaraAgent {
     }
     const wallet = await this.wallet();
     const c = this.connection;
-    const usdt = await this.usdt();
-    const usdtAccount = associatedTokenAddress(wallet, usdt.mint, usdt.tokenProgram);
-    const sigs = (await c.getSignaturesForAddress(reference, { limit: 25 }, "confirmed")).filter((s) => !s.err);
-    let usedWithoutCredit = 0;
-    const payments: { signature: string; credit: { amount: bigint; mint: PublicKey | null; counterparty: PublicKey | null; time?: number | null }; received: string; decimals: number; asset: string; verdict: string; matches: boolean | null }[] = [];
-    for (const s of sigs.reverse()) {
-      const tx = await c.getTransaction(s.signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
-      if (!tx || tx.meta?.err) continue;
-      // Only a transaction that credits THIS wallet counts: a reference alone proves nothing.
-      const credit = describeTransaction(tx, s.signature, wallet, usdtAccount).find((i) => i.type === "received");
-      if (!credit || credit.type !== "received") {
-        usedWithoutCredit++;
-        continue;
-      }
-      const decimals = credit.mint === null ? SOL_DECIMALS : credit.mint.equals(usdt.mint) ? usdt.decimals : (await fetchMintMeta(c, credit.mint)).decimals;
-      const asset = credit.mint === null ? "SOL" : this.symbol(credit.mint);
-      const received = formatUnits(credit.amount, decimals);
-      const charge = this.charges.get(reference.toBase58());
-      let verdict = "Compare the amount with what you asked for.";
-      let matches: boolean | null = null;
-      if (charge) {
-        const sameAsset = charge.asset.kind === "sol" ? credit.mint === null : credit.mint !== null && charge.asset.kind === "token" && credit.mint.equals(charge.asset.mint);
-        const expected = toBaseUnits(charge.amount, decimals);
-        matches = sameAsset && credit.amount >= expected;
-        verdict = !sameAsset
-          ? `WRONG ASSET: the charge was for ${charge.amount} ${charge.asset.kind === "sol" ? "SOL" : "USDT"}.`
-          : credit.amount >= expected
-            ? `Matches the charge of ${charge.amount} ${asset}.`
-            : `UNDERPAID: the charge was for ${charge.amount} ${asset}.`;
-      }
-      payments.push({ signature: s.signature, credit, received, decimals, asset, verdict, matches });
+    const charge = await this.chargeOf(reference);
+    if (!charge) {
+      return {
+        text:
+          "UNKNOWN CHARGE. This reference is not a charge this connector or the owner's charge list knows, so what it should have paid is unknown and it cannot be confirmed as paid. A reference alone proves nothing: anyone can put it in a transaction.",
+        data: { found: false, unknownCharge: true },
+      };
     }
-    const first = payments[0];
-    if (first && payments.length > 1) {
-      // One charge, several successful payments (e.g. a wallet that builds the transaction again): say so plainly.
-      const assets = new Set(payments.map((p) => p.asset));
-      const total = assets.size === 1 ? `${formatUnits(payments.reduce((n, p) => n + p.credit.amount, 0n), first.decimals)} ${first.asset}` : payments.map((p) => `${p.received} ${p.asset}`).join(" + ");
+    const usdt = await this.usdt();
+    const meta = charge.asset.kind === "sol" ? null : charge.asset.mint.equals(usdt.mint) ? usdt : await fetchMintMeta(c, charge.asset.mint);
+    const decimals = meta ? meta.decimals : SOL_DECIMALS;
+    const asset = meta ? this.symbol(meta.mint) : "SOL";
+    const expected = toBaseUnits(charge.amount, decimals);
+    // The shared rule (app/src/lib/payment-proof.ts): the reference AND exactly this amount of this asset to this wallet.
+    const verdict = await verifyPayment(c, {
+      reference,
+      recipient: wallet,
+      asset: meta ? { kind: "token", mint: meta.mint, tokenProgram: meta.tokenProgram } : { kind: "sol" },
+      amount: expected,
+    });
+    if (verdict.state !== "paid") {
+      const invalid = verdict.state === "invalid" ? verdict.invalid.length : 0;
+      return {
+        text: invalid
+          ? `NOT PAID. Reference used, payment not valid: ${invalid} transaction(s) list this reference but none paid exactly ${charge.amount} ${asset} to the wallet, so they do not count.`
+          : "NOT PAID yet. No transaction with this reference has paid the wallet. Check again in a few seconds.",
+        data: { found: false, transactionsWithoutCredit: invalid, invalidSignatures: verdict.state === "invalid" ? verdict.invalid : [] },
+      };
+    }
+    const row = (p: (typeof verdict.payments)[number]) => ({
+      amount: formatUnits(p.amount, decimals),
+      asset,
+      mint: meta ? meta.mint.toBase58() : null,
+      from: p.from?.toBase58() ?? null,
+      signature: p.signature,
+      explorer: explorerTx(p.signature),
+      time: p.blockTime ? iso(p.blockTime) : null,
+      matchesCharge: true,
+    });
+    const payments = verdict.payments.map(row);
+    const first = payments[0]!;
+    if (payments.length > 1) {
+      // One charge, several valid payments (e.g. a wallet that builds the transaction again): say so plainly.
+      const total = `${formatUnits(verdict.payments.reduce((n, p) => n + p.amount, 0n), decimals)} ${asset}`;
       return {
         text: [
           `PAID MORE THAN ONCE: this charge was paid ${payments.length} times. Total received: ${total}.`,
-          ...payments.map((p, i) => `${i + 1}. ${p.received} ${p.asset}${p.credit.counterparty ? ` from ${p.credit.counterparty.toBase58()}` : ""}: ${explorerTx(p.signature)} (${p.verdict})`),
+          ...payments.map((p, i) => `${i + 1}. ${p.amount} ${p.asset}${p.from ? ` from ${p.from}` : ""}: ${p.explorer}`),
           "Tell the user: the extra payment(s) were not needed and may need to be refunded by the owner.",
         ].join("\n"),
-        data: {
-          found: true,
-          paidMoreThanOnce: true,
-          paymentCount: payments.length,
-          total,
-          payments: payments.map((p) => ({
-            amount: p.received,
-            asset: p.asset,
-            mint: p.credit.mint?.toBase58() ?? null,
-            from: p.credit.counterparty?.toBase58() ?? null,
-            signature: p.signature,
-            explorer: explorerTx(p.signature),
-            time: p.credit.time ? iso(p.credit.time) : null,
-            matchesCharge: p.matches,
-          })),
-          // The first payment, as before, so a caller that reads one payment still works.
-          amount: first.received,
-          asset: first.asset,
-          signature: first.signature,
-        },
-      };
-    }
-    if (first) {
-      const credit = first.credit;
-      return {
-        text: [
-          `PAID: ${first.received} ${first.asset} received${credit.counterparty ? ` from ${credit.counterparty.toBase58()}` : ""}.`,
-          `Transaction: ${explorerTx(first.signature)}`,
-          first.verdict,
-        ].join("\n"),
-        data: {
-          found: true,
-          paidMoreThanOnce: false,
-          amount: first.received,
-          asset: first.asset,
-          mint: credit.mint?.toBase58() ?? null,
-          from: credit.counterparty?.toBase58() ?? null,
-          signature: first.signature,
-          explorer: explorerTx(first.signature),
-          time: credit.time ? iso(credit.time) : null,
-          matchesCharge: first.matches,
-        },
+        data: { found: true, paidMoreThanOnce: true, paymentCount: payments.length, total, payments, ...first },
       };
     }
     return {
-      text: usedWithoutCredit
-        ? `NOT PAID. ${usedWithoutCredit} transaction(s) mention this reference but none credited the wallet, so they do not count.`
-        : "NOT PAID yet. No transaction with this reference has reached the wallet. Check again in a few seconds.",
-      data: { found: false, transactionsWithoutCredit: usedWithoutCredit },
+      text: [
+        `PAID: ${first.amount} ${first.asset} received${first.from ? ` from ${first.from}` : ""}, exactly the charge.`,
+        `Transaction: ${first.explorer}`,
+        ...(verdict.invalid.length ? [`${verdict.invalid.length} other transaction(s) list this reference without paying it; they do not count.`] : []),
+      ].join("\n"),
+      data: { found: true, paidMoreThanOnce: false, ...first },
     };
+  }
+
+  /** What a reference should have paid: a charge made by this process. */
+  private async chargeOf(reference: PublicKey): Promise<Charge | null> {
+    return this.charges.get(reference.toBase58()) ?? null;
   }
 
   // ------------------------------------------------------------------ recent_activity
