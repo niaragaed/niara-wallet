@@ -13,6 +13,7 @@ import type { WalletAccount } from "@/lib/accounts";
 import { errorText } from "@/lib/error-text";
 import { MAX_PASSKEYS } from "@/lib/niara";
 import { runOwnerAction } from "@/lib/owner";
+import { startPolling } from "@/lib/rpc/poll";
 import { clearSetup, usePendingSetup } from "@/lib/setup";
 import type { Session } from "@/lib/session";
 import { PolicyForm, type SetPolicy } from "./policy";
@@ -34,19 +35,21 @@ export function SetupScreen({ session }: { session: Session }) {
   // Follow the device count on-chain while devices join.
   useEffect(() => {
     let live = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const tick = () =>
-      fetchWallet(session.wallet)
-        .then((w) => {
-          if (!live) return;
-          setWallet(w);
-          timer = setTimeout(tick, 4000);
-        })
-        .catch((e) => live && setError(errorText(e, t)));
-    tick();
+    const stop = startPolling(
+      () =>
+        fetchWallet(session.wallet).then(
+          (w) => {
+            if (live) setWallet(w);
+          },
+          (e) => {
+            if (live) setError(errorText(e, t));
+          },
+        ),
+      4000,
+    );
     return () => {
       live = false;
-      if (timer) clearTimeout(timer);
+      stop();
     };
   }, [session.wallet, t]);
 

@@ -7,6 +7,7 @@ import { SOL_DECIMALS, USDT_DECIMALS, USDT_MINT, USDT_SYMBOL } from "@/lib/confi
 import { aliasesOf, connection, usdtMeta } from "@/lib/chain";
 import { encodeSolanaPayUrl } from "@/lib/solana-pay";
 import { encodeTransactionRequest } from "@/lib/pay-request";
+import { startPolling } from "@/lib/rpc/poll";
 import { associatedTokenAddress } from "@/lib/spl";
 import { formatUnits, toBaseUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
@@ -89,11 +90,10 @@ export function ReceiveScreen({ session }: { session: Session }) {
         // RPC hiccup: keep polling
       }
     };
-    poll();
-    const id = setInterval(poll, 3000);
+    const stop = startPolling(poll, 3000);
     return () => {
       live = false;
-      clearInterval(id);
+      stop();
     };
   }, [charge, paid?.ok, session.wallet]);
 

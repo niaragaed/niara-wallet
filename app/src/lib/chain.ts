@@ -6,6 +6,8 @@ import {
 } from "@solana/web3.js";
 import { USDT_MINT } from "./config.ts";
 import { retryingFetch } from "./rpc/backoff.ts";
+import { dedupingFetch } from "./rpc/dedupe-fetch.ts";
+import { createMemo } from "./rpc/memo.ts";
 import {
   DISC,
   SIZE,
@@ -31,9 +33,18 @@ export function connection(): Connection {
   conn ??= new Connection(`${window.location.origin}${RPC_PROXY_PATH}`, {
     commitment: "confirmed",
     disableRetryOnRateLimit: true,
-    fetch: retryingFetch(fetch.bind(globalThis)),
+    fetch: dedupingFetch(retryingFetch(fetch.bind(globalThis))),
   });
   return conn;
+}
+
+/** Brief caches for the reads the home page repeats (balances, alias lookups). */
+const BALANCES_TTL_MS = 5_000;
+const ALIAS_TTL_MS = 30_000;
+const memo = createMemo();
+/** Forget cached balances and aliases: after a transaction, or when the user asks to refresh. */
+export function invalidateChainCache(): void {
+  memo.clear();
 }
 
 export async function fetchWallet(wallet: PublicKey): Promise<WalletAccount | null> {
@@ -97,7 +108,11 @@ export interface Balances {
   usdtAccount: PublicKey;
 }
 
-export async function fetchBalances(wallet: PublicKey): Promise<Balances> {
+export function fetchBalances(wallet: PublicKey): Promise<Balances> {
+  return memo.run(`balances:${wallet.toBase58()}`, BALANCES_TTL_MS, () => readBalances(wallet));
+}
+
+async function readBalances(wallet: PublicKey): Promise<Balances> {
   const usdt = await usdtMeta();
   const usdtAccount = associatedTokenAddress(wallet, usdt.mint, usdt.tokenProgram);
   const c = connection();
@@ -115,13 +130,22 @@ export async function fetchBalances(wallet: PublicKey): Promise<Balances> {
 }
 
 export async function resolveAlias(handle: string): Promise<AliasAccount | null> {
+  const h = normalizeHandle(handle);
+  return memo.run(`alias:${h}`, ALIAS_TTL_MS, () => readAlias(h));
+}
+
+async function readAlias(handle: string): Promise<AliasAccount | null> {
   const info = await connection().getAccountInfo(await aliasPda(normalizeHandle(handle)));
   if (!info || !info.owner.equals(PROGRAM_ID)) return null;
   return decodeAlias(info.data);
 }
 
 /** Aliases that point to `wallet` (getProgramAccounts with filters). */
-export async function aliasesOf(wallet: PublicKey): Promise<AliasAccount[]> {
+export function aliasesOf(wallet: PublicKey): Promise<AliasAccount[]> {
+  return memo.run(`aliases-of:${wallet.toBase58()}`, ALIAS_TTL_MS, () => readAliasesOf(wallet));
+}
+
+async function readAliasesOf(wallet: PublicKey): Promise<AliasAccount[]> {
   const accs = await connection().getProgramAccounts(PROGRAM_ID, {
     filters: [
       { dataSize: SIZE.alias },
@@ -209,7 +233,9 @@ async function post(url: string, body: unknown): Promise<string> {
   const out = (await res.json().catch(() => null)) as RelayResponse | null;
   if (!out) throw new RelayError("bad-response", `Server error (HTTP ${res.status})`);
   if (!out.ok) throw new RelayError(out.code, out.error, out.logs);
-  return confirm(out);
+  const signature = await confirm(out);
+  invalidateChainCache();
+  return signature;
 }
 
 /** Sends instructions through the relayer (which pays the fee) and waits for confirmation. */

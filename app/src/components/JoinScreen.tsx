@@ -9,6 +9,7 @@ import { KeyRound } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { rpIdForHost } from "@/lib/config";
 import { fetchWallet } from "@/lib/chain";
+import { pollDelay } from "@/lib/rpc/poll";
 import { hex } from "@/lib/bytes";
 import { cosignUrl, type CosignRequest } from "@/lib/cosign";
 import { errorText } from "@/lib/error-text";
@@ -63,7 +64,7 @@ export function JoinScreen({ fragment }: { fragment: string }) {
           const r = await proposeAction(key, { kind: "addPasskey", passkey: { pubkey: session.passkeyPubkey, credentialIdHash: await credHash(session.credentialId) } }, "");
           if (live) setRequest(r);
         }
-        timer = setTimeout(() => check().catch(() => {}), 4000);
+        timer = setTimeout(() => check().catch(() => {}), pollDelay(4000, document.hidden));
         return;
       }
       setState(w.passkeys.length >= MAX_PASSKEYS ? "full" : "new");
