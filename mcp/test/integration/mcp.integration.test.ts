@@ -258,6 +258,9 @@ test("SOL always needs the owner: an approval link for a SOL transfer", async ()
   assert.equal(r.data.status, "approval_required");
   const proposal = decodeProposal(fragmentParam(r.data.fullApprovalLink), Math.floor(Date.now() / 1000));
   assert.ok(proposal.action.kind === "transferSol" && proposal.action.lamports === 100_000_000n);
+  // Every proposal is traceable: a reference (an account of the execute transaction) is always set.
+  assert.ok(proposal.action.reference, "the proposal carries a reference");
+  assert.equal(r.data.reference, proposal.action.reference.toBase58());
   assert.equal(BigInt(await c.getBalance(wallet.address)), before);
 });
 

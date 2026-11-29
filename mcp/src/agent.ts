@@ -351,16 +351,20 @@ export class NiaraAgent {
       recipientText: string;
     },
   ): Promise<ToolOutput> {
+    // Every approval is traceable: the reference is an account of the execute transaction, so once the
+    // owner approves, getSignaturesForAddress(reference) finds it and the app can refuse a second approval.
+    // A link's own reference (a Solana Pay charge) is kept, so the charge and its approval share one marker.
+    const reference = p.reference ?? Keypair.generate().publicKey;
     const action: ApprovableAction =
       p.asset.kind === "sol"
-        ? { kind: "transferSol", recipient: p.recipient, lamports: p.base, reference: p.reference }
+        ? { kind: "transferSol", recipient: p.recipient, lamports: p.base, reference }
         : {
             kind: "transferToken",
             mint: p.asset.mint,
             recipient: p.recipient,
             amount: p.base,
             decimals: p.meta!.decimals,
-            reference: p.reference,
+            reference,
           };
     const expiresAt = BigInt(Math.floor(Date.now() / 1000) + APPROVAL_TTL_SECONDS);
     const a = encodeProposal({ wallet: p.wallet, agent: this.agentKey, action, expiresAt, note: p.note }, this.keypair.secretKey);
@@ -399,6 +403,7 @@ export class NiaraAgent {
         fullApprovalLink: fullLink,
         shortLinkExpiresAt: short?.expiresAt ?? null,
         approvalsRequired,
+        reference: reference.toBase58(),
         whatsappLink: whatsapp,
         expiresAt: iso(expiresAt),
         wallet: p.wallet.toBase58(),
