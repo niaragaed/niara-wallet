@@ -352,6 +352,7 @@ export const en = {
     noRelayer: "The relayer is not configured on this server",
     rateLimited: "Too many requests; wait a few minutes",
     network: "Could not reach the server",
+    rpcBusy: "Devnet is busy, retrying...",
   },
 };
 

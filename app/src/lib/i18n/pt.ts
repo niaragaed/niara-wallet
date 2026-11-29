@@ -354,5 +354,6 @@ export const pt: Dictionary = {
     noRelayer: "O relayer não está configurado neste servidor",
     rateLimited: "Muitas solicitações; aguarde alguns minutos",
     network: "Não foi possível falar com o servidor",
+    rpcBusy: "Rede devnet congestionada, tentando de novo...",
   },
 };

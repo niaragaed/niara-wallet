@@ -1,12 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowDownLeft, ArrowUpRight, Bot, Droplets, RefreshCw, Sparkles } from "lucide-react";
 import { SOL_DECIMALS, USDT_DECIMALS, USDT_MINT, USDT_SYMBOL, explorerAddress } from "@/lib/config";
-import { aliasesOf, fetchBalances, requestFaucet, type Balances } from "@/lib/chain";
+import { aliasesOf, fetchBalances, invalidateChainCache, requestFaucet, type Balances } from "@/lib/chain";
 import { fetchActivity, type ActivityItem } from "@/lib/activity";
-import { errorText } from "@/lib/error-text";
+import { errorText, isRpcBusy } from "@/lib/error-text";
+import { backoffDelay } from "@/lib/rpc/backoff";
+import { pollDelay } from "@/lib/rpc/poll";
 import { formatUnits } from "@/lib/units";
 import type { AliasAccount } from "@/lib/accounts";
 import type { PublicKey } from "@solana/web3.js";
@@ -91,33 +93,54 @@ export function HomeScreen({ session }: { session: Session }) {
     return { b, a, act };
   }, [session.wallet]);
 
+  // The last known values stay on screen while the RPC is busy; the load is retried
+  // with backoff and jitter (slower in a hidden tab) until it works or the page closes.
+  const [busy, setBusy] = useState(false);
+  const attempt = useRef(0);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const alive = useRef(true);
+  const loadRef = useRef<() => Promise<void>>(async () => {});
+
   const load = useCallback(async () => {
-    setError(null);
+    clearTimeout(timer.current);
     try {
       const d = await fetchHome();
+      if (!alive.current) return;
+      attempt.current = 0;
+      setBusy(false);
+      setError(null);
       setBalances(d.b);
       setAliases(d.a);
       setActivity(d.act);
     } catch (e) {
-      setError(errorText(e, t));
+      if (!alive.current) return;
+      if (isRpcBusy(e)) {
+        setError(null);
+        setBusy(true);
+        const wait = Math.max(2_000, backoffDelay(attempt.current++, { baseMs: 4_000, capMs: 30_000 }));
+        timer.current = setTimeout(() => void loadRef.current(), pollDelay(wait, document.hidden));
+      } else {
+        setBusy(false);
+        setError(errorText(e, t));
+      }
     }
   }, [fetchHome, t]);
 
   useEffect(() => {
-    let live = true;
-    fetchHome().then(
-      (d) => {
-        if (!live) return;
-        setBalances(d.b);
-        setAliases(d.a);
-        setActivity(d.act);
-      },
-      (e) => live && setError(errorText(e, t)),
-    );
+    loadRef.current = load;
+    alive.current = true;
+    timer.current = setTimeout(() => void load(), 0);
     return () => {
-      live = false;
+      alive.current = false;
+      clearTimeout(timer.current);
     };
-  }, [fetchHome, t]);
+  }, [load]);
+
+  function refresh() {
+    invalidateChainCache();
+    attempt.current = 0;
+    void load();
+  }
 
   async function faucet() {
     setFaucetBusy(true);
@@ -139,6 +162,11 @@ export function HomeScreen({ session }: { session: Session }) {
   return (
     <div className="space-y-6">
       <SetupBanner wallet={session.wallet} />
+      {busy ? (
+        <div data-testid="rpc-busy">
+          <Notice kind="warning">{t.errors.rpcBusy}</Notice>
+        </div>
+      ) : null}
       {error ? <Notice kind="error">{error}</Notice> : null}
       <div className="grid gap-6 md:grid-cols-2">
         <Card title={t.home.balances}>
@@ -216,7 +244,7 @@ export function HomeScreen({ session }: { session: Session }) {
         title={
           <span className="flex items-center justify-between">
             {t.home.activity}
-            <button type="button" onClick={load} className="text-text-muted hover:text-text-primary" aria-label={t.home.refresh} data-testid="refresh">
+            <button type="button" onClick={refresh} className="text-text-muted hover:text-text-primary" aria-label={t.home.refresh} data-testid="refresh">
               <RefreshCw className="h-4 w-4" aria-hidden="true" />
             </button>
           </span>
