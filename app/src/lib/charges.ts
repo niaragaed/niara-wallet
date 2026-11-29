@@ -5,20 +5,29 @@
 // shared rule in payment-proof.ts: the reference AND exactly the amount of the mint to the
 // wallet) or when its owner revokes it. A payment with another amount, mint or recipient does
 // not close it: it stays Open and payable, and the list shows the invalid payment next to it.
+// Every charge has a fixed amount above zero; "any amount" is the plain address QR, never a charge.
 //
 // Writes are proved by the wallet's own keys; Niara holds none. The signed message is
-//   "niara-wallet:charges:v1" | u32 len | chain tag | wallet (32) | u8 action | body | nonce (32)
+//   "niara-wallet:charges:v2" | u32 len | chain tag | wallet (32) | u8 action | body | i64 at | nonce (32)
 // where body is, for create: reference (32) | u64 amount | u8 has-mint | mint (32)? | u8 decimals
 // | u32 len | label | u32 len | message; for revoke and delete: reference (32); for session: empty.
-// The owner signs sha256(message) as a WebAuthn challenge with one passkey of the wallet; an
-// agent signs the message itself with its ed25519 key. The nonce is issued by the server, single
-// use, valid 5 minutes.
+// `at` is the signer's clock (unix seconds); the server accepts it within 5 minutes of its own and
+// stores it as createdAt / revokedAt / deletedAt. The owner signs sha256(message) as a WebAuthn
+// challenge with one passkey of the wallet; an agent signs the message itself with its ed25519
+// key. The nonce is issued by the server, single use, valid 5 minutes.
+//
+// Every record keeps the exact signed message, the nonce and the proof of its creation, and of its
+// revocation and removal (charge-verify.ts), so the browser can check a record itself against the
+// wallet's on-chain keys instead of trusting the store. Records written before proofs existed
+// (v: 1) have none and are shown as "not verified".
 import { PublicKey } from "@solana/web3.js";
 import { concat, fromBase64Url } from "./bytes.ts";
 import { MAX_LABEL_LEN, MAX_MESSAGE_LEN } from "./pay-request.ts";
 import { sha256 } from "./niara.ts";
 
-export const CHARGE_DOMAIN = "niara-wallet:charges:v1";
+export const CHARGE_DOMAIN = "niara-wallet:charges:v2";
+/** How far the signer's clock (`at`) may be from the server's. */
+export const CHARGE_CLOCK_SKEW_SEC = 5 * 60;
 export const CHARGE_NONCE_TTL_SEC = 5 * 60;
 export const CHARGE_SESSION_TTL_SEC = 12 * 60 * 60;
 export const CHARGE_ACTIONS = { create: 1, revoke: 2, delete: 3, session: 4 } as const;
@@ -37,6 +46,19 @@ export interface ChargeFields {
 
 export type ChargeCreator = { kind: "owner"; passkey: string } | { kind: "agent"; agent: string };
 
+/** A proof as sent and stored. Binary fields are base64url; `passkey` is the device key (hex, 33 bytes). */
+export type WriteProof =
+  | { kind: "passkey"; passkey: string; authenticatorData: string; clientDataJSON: string; signature: string }
+  | { kind: "agent"; agent: string; signature: string };
+
+/** One signed write as stored: the exact signed bytes (base64url), the server nonce, the signer's time and the proof. */
+export interface SignedWrite {
+  message: string;
+  nonce: string;
+  at: number;
+  proof: WriteProof;
+}
+
 /** A final state, cached so it is never queried again. */
 export interface ChargeFinal {
   state: "paid" | "paid-after-revocation";
@@ -46,13 +68,19 @@ export interface ChargeFinal {
 }
 
 export interface ChargeRecord extends ChargeFields {
-  v: 1;
+  /** 1: written before proofs were stored (no `created`); 2: every write carries its proof. */
+  v: 1 | 2;
   wallet: string;
   createdAt: number;
   createdBy: ChargeCreator;
+  /** The creation as signed (v2). */
+  created?: SignedWrite;
   revokedAt: number | null;
+  /** The owner's signed revocation (v2): the tombstone. */
+  revocation?: SignedWrite | null;
   /** Hidden from the list by its owner. The record is kept, so a revoked charge stays refused. */
   deletedAt: number | null;
+  deletion?: SignedWrite | null;
   final: ChargeFinal | null;
 }
 
@@ -69,6 +97,11 @@ const u32 = (n: number) => {
 const u64 = (n: bigint) => {
   const b = new Uint8Array(8);
   new DataView(b.buffer).setBigUint64(0, n, true);
+  return b;
+};
+const i64 = (n: number) => {
+  const b = new Uint8Array(8);
+  new DataView(b.buffer).setBigInt64(0, BigInt(n), true);
   return b;
 };
 const str = (s: string) => {
@@ -119,7 +152,8 @@ export function parseNonce(s: unknown): Uint8Array {
 }
 
 /** The exact bytes a charge write commits to (see the header). */
-export function chargeMessage(p: { chainTag: string; wallet: PublicKey; action: ChargeAction; fields?: ChargeFields; reference?: string; nonce: string }): Uint8Array {
+export function chargeMessage(p: { chainTag: string; wallet: PublicKey; action: ChargeAction; fields?: ChargeFields; reference?: string; at: number; nonce: string }): Uint8Array {
+  if (!Number.isSafeInteger(p.at) || p.at < 0) throw new ChargeError("at: unix seconds");
   let body: Uint8Array;
   if (p.action === "create") {
     if (!p.fields) throw new ChargeError("create needs the charge fields");
@@ -137,7 +171,7 @@ export function chargeMessage(p: { chainTag: string; wallet: PublicKey; action: 
   } else {
     body = new Uint8Array(0);
   }
-  return concat(enc.encode(CHARGE_DOMAIN), str(p.chainTag), p.wallet.toBytes(), new Uint8Array([CHARGE_ACTIONS[p.action]]), body, parseNonce(p.nonce));
+  return concat(enc.encode(CHARGE_DOMAIN), str(p.chainTag), p.wallet.toBytes(), new Uint8Array([CHARGE_ACTIONS[p.action]]), body, i64(p.at), parseNonce(p.nonce));
 }
 
 /** The 32-byte WebAuthn challenge for an owner write: sha256 of the message. */
@@ -157,8 +191,13 @@ export function finalFor(r: Pick<ChargeRecord, "revokedAt">, first: { signature:
   return { state: after ? "paid-after-revocation" : "paid", signature: first.signature, payments, checkedAt: nowSec };
 }
 
-/** What anyone holding the link may read: enough to pay it, nothing about who made it. */
+/**
+ * What anyone holding the link may read: enough to pay it, and the signed writes so the payer's
+ * browser can verify the record against the wallet's on-chain keys (it names the device key or
+ * agent key that signed, both public on-chain anyway). Removal and the cached final state are not included.
+ */
 export interface PublicCharge {
+  v: 1 | 2;
   reference: string;
   wallet: string;
   amount: string;
@@ -167,11 +206,16 @@ export interface PublicCharge {
   label: string;
   message: string;
   createdAt: number;
+  created: SignedWrite | null;
+  revokedAt: number | null;
+  revocation: SignedWrite | null;
+  /** As stored, before the reader checks the revocation's proof. */
   status: ChargeStatus;
 }
 
 export function publicView(r: ChargeRecord): PublicCharge {
   return {
+    v: r.v,
     reference: r.reference,
     wallet: r.wallet,
     amount: r.amount,
@@ -180,6 +224,9 @@ export function publicView(r: ChargeRecord): PublicCharge {
     label: r.label,
     message: r.message,
     createdAt: r.createdAt,
+    created: r.created ?? null,
+    revokedAt: r.revokedAt,
+    revocation: r.revocation ?? null,
     status: chargeStatus(r),
   };
 }

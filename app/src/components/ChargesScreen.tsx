@@ -5,12 +5,17 @@
 // state (paid, paid after revocation) is then verified and cached by the server, and never
 // queried again. An invalid payment (other amount, mint or recipient) does not close a charge:
 // it stays Open and the invalid payment is shown next to it.
+//
+// Every record is checked here against the wallet's on-chain keys (lib/charge-verify.ts): a record
+// whose creation does not verify is flagged "could not be verified", a revocation or removal whose
+// proof does not verify is ignored (with a warning), and a record from before proofs is "not verified".
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { PublicKey } from "@solana/web3.js";
 import { connection, fetchMint } from "@/lib/chain";
 import { SOL_DECIMALS, USDT_MINT, USDT_SYMBOL } from "@/lib/config";
 import { chargeStatus, type ChargeRecord } from "@/lib/charges";
+import { cachedReader, checkRecord, verifiedStatus, type RecordCheck } from "@/lib/charge-verify";
 import { ChargesApiError, changeCharge, checkChargesOnServer, fetchCharges, openChargesSession } from "@/lib/charges-client";
 import { errorText } from "@/lib/error-text";
 import { verifyPayment, type PaymentVerdict } from "@/lib/payment-proof";
@@ -36,6 +41,8 @@ export function ChargesScreen({ session }: { session: Session }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [live, setLive] = useState<Live>({});
   const [checkFailed, setCheckFailed] = useState(false);
+  /** Proof checks by reference; "error" when the chain could not be read (shown as not checked yet). */
+  const [proofs, setProofs] = useState<Record<string, RecordCheck | "error">>({});
 
   const load = useCallback(async () => {
     try {
@@ -66,6 +73,32 @@ export function ChargesScreen({ session }: { session: Session }) {
       live = false;
     };
   }, [session.wallet, t]);
+
+  // Every record's proofs, checked once per list (the wallet and agent accounts are read once).
+  const listKey = (charges ?? []).map((c) => `${c.reference}:${c.revokedAt ?? ""}:${c.deletedAt ?? ""}`).join(",");
+  useEffect(() => {
+    if (!charges) return;
+    let live = true;
+    const reader = cachedReader(connection());
+    Promise.all(
+      charges.map(async (c) => [c.reference, await checkRecord(reader, c).catch(() => "error" as const)] as const),
+    ).then((rows) => live && setProofs((cur) => ({ ...cur, ...Object.fromEntries(rows) })));
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [listKey]);
+  const checkOf = (c: ChargeRecord): RecordCheck | null => {
+    const v = proofs[c.reference];
+    return v && v !== "error" ? v : null;
+  };
+  /** The status the owner may act on: a revocation whose proof does not verify is ignored. */
+  const statusOf = (c: ChargeRecord) => {
+    const k = checkOf(c);
+    return k ? verifiedStatus(chargeStatus(c), k) : chargeStatus(c);
+  };
+  // A removal is honoured once its proof verifies (or for a record from before proofs).
+  const shown = (charges ?? []).filter((c) => c.deletedAt === null || checkOf(c)?.deletion === "invalid");
 
   // Only charges that are not final are looked at, only while the screen is open.
   const pending = (charges ?? []).filter((c) => c.final === null).map((c) => c.reference).join(",");
@@ -148,7 +181,7 @@ export function ChargesScreen({ session }: { session: Session }) {
         </Card>
       ) : charges === null ? (
         <p className="text-sm">{t.common.loading}</p>
-      ) : charges.length === 0 ? (
+      ) : shown.length === 0 ? (
         <Card>
           <p className="text-sm text-text-secondary" data-testid="charges-empty">
             {t.charges.empty} <Link href="/receive" className="text-accent-cyan hover:underline">{t.nav.receive}</Link>
@@ -156,12 +189,13 @@ export function ChargesScreen({ session }: { session: Session }) {
         </Card>
       ) : (
         <ul className="space-y-3" data-testid="charges-list">
-          {charges.map((c) => {
-            const status = chargeStatus(c);
+          {shown.map((c) => {
+            const status = statusOf(c);
+            const proof = checkOf(c);
             const v = live[c.reference];
             const invalid = v && v.state !== "unpaid" ? v.invalid : [];
             return (
-              <li key={c.reference} data-testid="charge-row" data-reference={c.reference} data-status={status}>
+              <li key={c.reference} data-testid="charge-row" data-reference={c.reference} data-status={status} data-proof={proof?.create ?? "checking"}>
                 <Card>
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
@@ -180,6 +214,33 @@ export function ChargesScreen({ session }: { session: Session }) {
                       {t.charges.status[status]}
                     </span>
                   </div>
+                  {proof?.create === "invalid" ? (
+                    <div className="mt-2">
+                      <Notice kind="error">
+                        <span data-testid="charge-record-invalid">
+                          <strong>{t.common.recordInvalid}.</strong> {t.charges.recordInvalidOwner}
+                        </span>
+                      </Notice>
+                    </div>
+                  ) : proof?.create === "legacy" ? (
+                    <p className="mt-2 text-xs text-text-muted" data-testid="charge-record-legacy">
+                      {t.charges.recordLegacy}
+                    </p>
+                  ) : null}
+                  {proof?.revocation === "invalid" ? (
+                    <div className="mt-2">
+                      <Notice kind="warning">
+                        <span data-testid="charge-revocation-invalid">{t.charges.revocationInvalid}</span>
+                      </Notice>
+                    </div>
+                  ) : null}
+                  {proof?.deletion === "invalid" ? (
+                    <div className="mt-2">
+                      <Notice kind="warning">
+                        <span data-testid="charge-removal-invalid">{t.charges.removalInvalid}</span>
+                      </Notice>
+                    </div>
+                  ) : null}
                   {c.final ? (
                     <p className="mt-2 text-sm">
                       <TxLink signature={c.final.signature} />

@@ -1,8 +1,12 @@
 // GET /c/<reference>: a charge's short link. It never expires: it resolves from the charge
-// registry and opens the Pay page on that charge. A revoked charge answers "Charge cancelled".
+// registry and opens the Pay page on that charge (which checks the record again in the browser).
+// The record is checked here against the wallet's on-chain keys (lib/charge-verify.ts): a record
+// whose creation does not verify is refused; a revocation whose proof does not verify is ignored.
 import { NextResponse } from "next/server";
 import { getCharge } from "@/lib/server/charge-store";
 import { chargeStatus } from "@/lib/charges";
+import { checkRecord, verifiedStatus } from "@/lib/charge-verify";
+import { serverConnection } from "@/lib/server/env";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,7 +20,19 @@ export async function GET(request: Request, { params }: { params: Promise<{ refe
   const { reference } = await params;
   const r = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(reference) ? await getCharge(reference) : null;
   if (!r) return new NextResponse(page("This charge does not exist", "Esta cobrança não existe", "Check the link with the person who sent it. / Confira o link com quem enviou."), { status: 404, headers: HEADERS });
-  const status = chargeStatus(r);
+  let check;
+  try {
+    check = await checkRecord(serverConnection(), r);
+  } catch {
+    return new NextResponse(page("Try again in a moment", "Tente de novo em instantes", "Could not check this charge right now. / Não foi possível verificar esta cobrança agora."), { status: 503, headers: HEADERS });
+  }
+  if (check.create === "invalid") {
+    return new NextResponse(
+      page("Charge record could not be verified", "Registro da cobrança não pôde ser verificado", "Do not pay it. Ask the person who sent it for a new charge. / Não pague. Peça uma nova cobrança a quem enviou."),
+      { status: 409, headers: HEADERS },
+    );
+  }
+  const status = verifiedStatus(chargeStatus(r), check);
   if (status === "revoked") return new NextResponse(page("Charge cancelled", "Cobrança cancelada", "The owner cancelled this charge. Do not pay it. / O dono cancelou esta cobrança. Não pague."), { status: 410, headers: HEADERS });
   if (status === "paid" || status === "paid-after-revocation") return new NextResponse(page("Payment already made", "Pagamento já efetuado", "This charge was already paid. / Esta cobrança já foi paga."), { status: 410, headers: HEADERS });
   const res = NextResponse.redirect(new URL(`/pay?charge=${encodeURIComponent(reference)}`, request.url), 302);

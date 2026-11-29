@@ -5,7 +5,9 @@ import { Keypair, PublicKey, type Connection } from "@solana/web3.js";
 import { ed25519 } from "@noble/curves/ed25519";
 import { DISC } from "../src/lib/accounts.ts";
 import { concat, hex, toBase64Url } from "../src/lib/bytes.ts";
-import { ChargeError, chargeChallenge, chargeMessage, chargeStatus, finalFor, validateFields, type ChargeFields } from "../src/lib/charges.ts";
+import { ChargeError, chargeChallenge, chargeMessage, chargeStatus, finalFor, validateFields, type ChargeFields, type ChargeRecord } from "../src/lib/charges.ts";
+import { checkRecord, verifiedStatus } from "../src/lib/charge-verify.ts";
+import { chargeBlock } from "../src/lib/approval-gate.ts";
 import { DEVNET_CHAIN_TAG, PROGRAM_ID, agentPda, base64url } from "../src/lib/niara.ts";
 import { consumeNonce, issueNonce } from "../src/lib/server/charge-store.ts";
 import { readCookie, sessionKey, signSession, verifySession } from "../src/lib/server/charge-session.ts";
@@ -61,9 +63,9 @@ const fields = (over: Partial<ChargeFields> = {}): ChargeFields => ({
 const deps = (policy: Uint8Array | null = policyData(BigInt(NOW + 3600), false)) => ({ connection: chain(policy), nowSec: NOW });
 const nonce = async () => (await nonceFor({ wallet: wallet.toBase58() })).body.nonce as string;
 
-test("the signed message binds every field, the action, the wallet, the chain tag and the nonce", async () => {
+test("the signed message binds every field, the action, the wallet, the chain tag, the time and the nonce", async () => {
   const n = await nonce();
-  const base = { chainTag: DEVNET_CHAIN_TAG, wallet, action: "create" as const, fields: fields({ reference: wallet.toBase58() }), nonce: n };
+  const base = { chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "create" as const, fields: fields({ reference: wallet.toBase58() }), nonce: n };
   const m = chargeMessage(base);
   assert.deepEqual(chargeMessage(base), m, "deterministic");
   for (const other of [
@@ -73,11 +75,12 @@ test("the signed message binds every field, the action, the wallet, the chain ta
     { ...base, fields: { ...base.fields, mint: null, decimals: 9 } },
     { ...base, chainTag: "solana:mainnet" },
     { ...base, wallet: Keypair.generate().publicKey },
+    { ...base, at: NOW + 1 },
   ]) {
     assert.notDeepEqual(chargeMessage(other), m);
   }
   assert.notDeepEqual(chargeMessage({ ...base, action: "revoke", reference: base.fields.reference }), chargeMessage({ ...base, action: "delete", reference: base.fields.reference }));
-  assert.ok(new TextDecoder().decode(m).startsWith("niara-wallet:charges:v1"));
+  assert.ok(new TextDecoder().decode(m).startsWith("niara-wallet:charges:v2"));
 });
 
 test("fields are validated as the server stores them", () => {
@@ -93,7 +96,7 @@ test("a charge with no amount, or an amount of zero or less, is rejected by the 
   }
   const f = { ...fields(), amount: undefined };
   const n = await nonce();
-  const r = await guard(() => createCharge(deps(), { wallet: wallet.toBase58(), nonce: n, fields: f, proof: { kind: "agent", agent: agent.publicKey.toBase58(), signature: "A".repeat(86) } }));
+  const r = await guard(() => createCharge(deps(), { wallet: wallet.toBase58(), at: NOW, nonce: n, fields: f, proof: { kind: "agent", agent: agent.publicKey.toBase58(), signature: "A".repeat(86) } }));
   assert.equal(r.status, 400);
   assert.match(String(r.body.error), /fixed amount/);
 });
@@ -109,36 +112,36 @@ test("nonces are single use and bound to their wallet", async () => {
 test("the owner creates a charge with one passkey; the record has no expiry", async () => {
   const f = fields();
   const n = await nonce();
-  const proof = await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, action: "create", fields: f, nonce: n }));
-  const r = await guard(() => createCharge(deps(), { wallet: wallet.toBase58(), nonce: n, fields: f, proof }));
+  const proof = await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "create", fields: f, nonce: n }));
+  const r = await guard(() => createCharge(deps(), { wallet: wallet.toBase58(), at: NOW, nonce: n, fields: f, proof }));
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.ownerWallet, wallet.toBase58(), "a passkey write also opens the session");
   const pub = await publicCharge(f.reference);
   assert.equal((pub.body.charge as { status: string }).status, "open");
   assert.equal("expiresAt" in (pub.body.charge as object), false);
   // The same nonce cannot be used twice, and the same reference cannot be registered twice.
-  const again = await guard(() => createCharge(deps(), { wallet: wallet.toBase58(), nonce: n, fields: f, proof }));
+  const again = await guard(() => createCharge(deps(), { wallet: wallet.toBase58(), at: NOW, nonce: n, fields: f, proof }));
   assert.equal(again.status, 400);
 });
 
 test("a passkey approval for other fields, from another site, or by a key that is not a device of the wallet is refused", async () => {
   const f = fields();
   const n1 = await nonce();
-  const forOther = await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, action: "create", fields: { ...f, amount: "1" }, nonce: n1 }));
-  assert.match(String((await guard(() => createCharge(deps(), { wallet: wallet.toBase58(), nonce: n1, fields: f, proof: forOther }))).body.error), /other-request/);
+  const forOther = await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "create", fields: { ...f, amount: "1" }, nonce: n1 }));
+  assert.match(String((await guard(() => createCharge(deps(), { wallet: wallet.toBase58(), at: NOW, nonce: n1, fields: f, proof: forOther }))).body.error), /other-request/);
   const n2 = await nonce();
-  const evil = await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, action: "create", fields: f, nonce: n2 }), "https://evil.example");
-  assert.match(String((await guard(() => createCharge(deps(), { wallet: wallet.toBase58(), nonce: n2, fields: f, proof: evil }))).body.error), /other-site/);
+  const evil = await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "create", fields: f, nonce: n2 }), "https://evil.example");
+  assert.match(String((await guard(() => createCharge(deps(), { wallet: wallet.toBase58(), at: NOW, nonce: n2, fields: f, proof: evil }))).body.error), /other-site/);
   const n3 = await nonce();
-  const stranger = { ...(await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, action: "create", fields: f, nonce: n3 }))), passkey: "02" + "11".repeat(32) };
-  assert.match(String((await guard(() => createCharge(deps(), { wallet: wallet.toBase58(), nonce: n3, fields: f, proof: stranger }))).body.error), /not a device/);
+  const stranger = { ...(await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "create", fields: f, nonce: n3 }))), passkey: "02" + "11".repeat(32) };
+  assert.match(String((await guard(() => createCharge(deps(), { wallet: wallet.toBase58(), at: NOW, nonce: n3, fields: f, proof: stranger }))).body.error), /not a device/);
 });
 
 test("an active agent may create a charge; a revoked, expired or unknown agent may not; an agent may never revoke", async () => {
   const create = async (policy: Uint8Array | null, key = agent, signer = key) => {
     const f = fields();
     const n = await nonce();
-    return guard(() => createCharge(deps(policy), { wallet: wallet.toBase58(), nonce: n, fields: f, proof: agentProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, action: "create", fields: f, nonce: n }), key, signer) }));
+    return guard(() => createCharge(deps(policy), { wallet: wallet.toBase58(), at: NOW, nonce: n, fields: f, proof: agentProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "create", fields: f, nonce: n }), key, signer) }));
   };
   const okRes = await create(policyData(BigInt(NOW + 60), false));
   assert.equal(okRes.status, 200, JSON.stringify(okRes.body));
@@ -152,43 +155,46 @@ test("an active agent may create a charge; a revoked, expired or unknown agent m
 
   const ref = (okRes.body.charge as { reference: string }).reference;
   const n = await nonce();
-  const r = await guard(() => changeCharge(deps(), ref, { action: "revoke", wallet: wallet.toBase58(), nonce: n, proof: agentProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, action: "revoke", reference: ref, nonce: n })) }));
+  const r = await guard(() => changeCharge(deps(), ref, { action: "revoke", wallet: wallet.toBase58(), at: NOW, nonce: n, proof: agentProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "revoke", reference: ref, nonce: n })) }));
   assert.match(String(r.body.error), /only the wallet's owner/);
 });
 
 test("revoke, then delete; an open charge cannot be deleted; the list hides deleted charges", async () => {
   const f = fields();
   const n = await nonce();
-  await createCharge(deps(), { wallet: wallet.toBase58(), nonce: n, fields: f, proof: await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, action: "create", fields: f, nonce: n })) });
-  const passkeyProofSync = (action: "revoke" | "delete", reference: string, k: string) => passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, action, reference, nonce: k }));
+  await createCharge(deps(), { wallet: wallet.toBase58(), at: NOW, nonce: n, fields: f, proof: await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "create", fields: f, nonce: n })) });
+  const passkeyProofSync = (action: "revoke" | "delete", reference: string, k: string) => passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action, reference, nonce: k }));
   const delOpen = await guard(async () => {
     const k = await nonce();
-    return changeCharge(deps(), f.reference, { action: "delete", wallet: wallet.toBase58(), nonce: k, proof: await passkeyProofSync("delete", f.reference, k) });
+    return changeCharge(deps(), f.reference, { action: "delete", wallet: wallet.toBase58(), at: NOW, nonce: k, proof: await passkeyProofSync("delete", f.reference, k) });
   });
   assert.equal(delOpen.status, 409);
   const rev = await guard(async () => {
     const k = await nonce();
-    return changeCharge(deps(), f.reference, { action: "revoke", wallet: wallet.toBase58(), nonce: k, proof: await passkeyProofSync("revoke", f.reference, k) });
+    return changeCharge(deps(), f.reference, { action: "revoke", wallet: wallet.toBase58(), at: NOW, nonce: k, proof: await passkeyProofSync("revoke", f.reference, k) });
   });
   assert.equal(rev.status, 200, JSON.stringify(rev.body));
   assert.equal(((await publicCharge(f.reference)).body.charge as { status: string }).status, "revoked");
   const del = await guard(async () => {
     const k = await nonce();
-    return changeCharge(deps(), f.reference, { action: "delete", wallet: wallet.toBase58(), nonce: k, proof: await passkeyProofSync("delete", f.reference, k) });
+    return changeCharge(deps(), f.reference, { action: "delete", wallet: wallet.toBase58(), at: NOW, nonce: k, proof: await passkeyProofSync("delete", f.reference, k) });
   });
   assert.equal(del.status, 200);
-  const list = (await listFor(wallet.toBase58())).body.charges as { reference: string }[];
-  assert.equal(list.some((c) => c.reference === f.reference), false, "hidden from the list");
+  // The list still returns it, with its signed removal: the owner's browser hides it once the removal verifies.
+  const list = (await listFor(wallet.toBase58())).body.charges as ChargeRecord[];
+  const removed = list.find((c) => c.reference === f.reference)!;
+  assert.equal(removed.deletedAt, NOW);
+  assert.equal((await checkRecord(chain(null), removed)).deletion, "verified");
   // The record is kept, so the revoked charge stays refused by /api/pay.
   assert.equal(((await publicCharge(f.reference)).body.charge as { status: string }).status, "revoked");
 });
 
 test("opening the list needs a passkey of the wallet", async () => {
   const n = await nonce();
-  const r = await guard(async () => openSession(deps(), { wallet: wallet.toBase58(), nonce: n, proof: await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, action: "session", nonce: n })) }));
+  const r = await guard(async () => openSession(deps(), { wallet: wallet.toBase58(), at: NOW, nonce: n, proof: await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "session", nonce: n })) }));
   assert.equal(r.ownerWallet, wallet.toBase58());
   const k = await nonce();
-  const byAgent = await guard(() => openSession(deps(), { wallet: wallet.toBase58(), nonce: k, proof: agentProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, action: "session", nonce: k })) }));
+  const byAgent = await guard(() => openSession(deps(), { wallet: wallet.toBase58(), at: NOW, nonce: k, proof: agentProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "session", nonce: k })) }));
   assert.equal(byAgent.status, 400);
 });
 
@@ -221,7 +227,7 @@ test("checkCharges: an invalid payment leaves the charge open; a valid one after
   const f = fields();
   const mint = new PublicKey(f.mint!);
   const n = await nonce();
-  await createCharge(deps(), { wallet: wallet.toBase58(), nonce: n, fields: f, proof: await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, action: "create", fields: f, nonce: n })) });
+  await createCharge(deps(), { wallet: wallet.toBase58(), at: NOW, nonce: n, fields: f, proof: await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "create", fields: f, nonce: n })) });
   const payer = Keypair.generate().publicKey;
   const ata = associatedTokenAddress(wallet, mint, T22);
   const ref = new PublicKey(f.reference);
@@ -248,7 +254,7 @@ test("checkCharges: an invalid payment leaves the charge open; a valid one after
   assert.equal(((await publicCharge(f.reference)).body.charge as { status: string }).status, "open");
 
   const k = await nonce();
-  await changeCharge(deps(), f.reference, { action: "revoke", wallet: wallet.toBase58(), nonce: k, proof: await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, action: "revoke", reference: f.reference, nonce: k })) });
+  await changeCharge(deps(), f.reference, { action: "revoke", wallet: wallet.toBase58(), at: NOW, nonce: k, proof: await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "revoke", reference: f.reference, nonce: k })) });
   txs = [...txs, { signature: "late", tx: pays(12_500_000n, NOW + 10_000) }];
   const second = await check();
   assert.equal(second.verdict, "paid");
@@ -256,4 +262,116 @@ test("checkCharges: an invalid payment leaves the charge open; a valid one after
   // Final: never queried again.
   const third = (await checkCharges({ connection: conn, nowSec: NOW }, wallet.toBase58(), { references: [f.reference] })).body.results as unknown[];
   assert.equal(third.length, 0);
+});
+
+// ---- point 2: records carry their signed message and proof, and readers verify them
+
+const { getCharge, saveCharge } = await import("../src/lib/server/charge-store.ts");
+const { publicView } = await import("../src/lib/charges.ts");
+
+async function ownerCharge(over: Partial<ChargeFields> = {}): Promise<ChargeRecord> {
+  const f = fields(over);
+  const n = await nonce();
+  const r = await guard(async () => createCharge(deps(), { wallet: wallet.toBase58(), at: NOW, nonce: n, fields: f, proof: await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "create", fields: f, nonce: n })) }));
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  return (await getCharge(f.reference))!;
+}
+
+test("the signer's time must be within 5 minutes of the server's, and becomes createdAt", async () => {
+  const f = fields();
+  const n = await nonce();
+  const at = NOW - 301;
+  const r = await guard(async () => createCharge(deps(), { wallet: wallet.toBase58(), at, nonce: n, fields: f, proof: await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at, action: "create", fields: f, nonce: n })) }));
+  assert.equal(r.status, 400);
+  assert.match(String(r.body.error), /clock/);
+  const ok = await ownerCharge();
+  assert.equal(ok.createdAt, NOW);
+});
+
+test("a record keeps the exact signed message, the nonce and the proof, and verifies in the reader against the chain", async () => {
+  const r = await ownerCharge();
+  assert.equal(r.v, 2);
+  assert.equal(r.created!.at, r.createdAt);
+  assert.equal(r.created!.message, toBase64Url(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "create", fields: r, nonce: r.created!.nonce })));
+  assert.equal(r.created!.proof.kind, "passkey");
+  assert.deepEqual(await checkRecord(chain(null), r), { create: "verified", problem: null, revocation: "none", deletion: "none" });
+  // The public view (what /c and Pay read) carries the same proof and verifies the same way.
+  assert.equal((await checkRecord(chain(null), publicView(r))).create, "verified");
+});
+
+test("a tampered record (recipient changed in the store) is blocked by the reader", async () => {
+  const r = await ownerCharge();
+  // The attacker's own Niara wallet, with the attacker's own device key.
+  const evil = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).publicKey.export({ format: "jwk" });
+  const evilPasskey = new Uint8Array([Buffer.from(evil.y!, "base64url")[31]! & 1 ? 3 : 2, ...Buffer.from(evil.x!, "base64url")]);
+  const attacker = Keypair.generate().publicKey;
+  const both = {
+    async getAccountInfo(key: PublicKey) {
+      if (key.equals(attacker)) return { owner: PROGRAM_ID, data: Buffer.from(walletData.map((b, i) => (i >= 44 && i < 77 ? evilPasskey[i - 44]! : b))), lamports: 1, executable: false };
+      return chain(null).getAccountInfo(key);
+    },
+  } as unknown as Connection;
+  const tampered: ChargeRecord[] = [
+    { ...r, wallet: attacker.toBase58() },
+    // The attacker also rewrites the stored message to match: the signature no longer does.
+    { ...r, wallet: attacker.toBase58(), created: { ...r.created!, message: toBase64Url(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet: attacker, at: NOW, action: "create", fields: r, nonce: r.created!.nonce })) } },
+    { ...r, amount: "1" },
+    { ...r, mint: null, decimals: 9 },
+    { ...r, label: "Niara Support" },
+    { ...r, createdAt: NOW - 86_400 },
+    { ...r, created: undefined },
+    { ...r, created: { ...r.created!, proof: { ...r.created!.proof, passkey: hex(evilPasskey) } as never } },
+  ];
+  for (const t of tampered) {
+    const c = await checkRecord(both, t);
+    assert.equal(c.create, "invalid", JSON.stringify({ ...t, created: !!t.created }));
+    // What the Pay page does with it: payment off, "Charge record could not be verified".
+    assert.equal(chargeBlock({ kind: "record-invalid" }), "record-invalid");
+  }
+  const c = await checkRecord(both, publicView({ ...r, wallet: attacker.toBase58() }));
+  assert.equal(c.create, "invalid");
+});
+
+test("a forged revocation (written into the store) is ignored, and the owner can still revoke", async () => {
+  const r = await ownerCharge();
+  const n = await nonce();
+  const revokeMsg = chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "revoke", reference: r.reference, nonce: n });
+  const forgeries: ChargeRecord[] = [
+    { ...r, revokedAt: NOW }, // no proof at all
+    { ...r, revokedAt: NOW, revocation: { message: toBase64Url(revokeMsg), nonce: n, at: NOW, proof: agentProof(revokeMsg) as never } }, // an agent may never revoke
+    { ...r, revokedAt: NOW, revocation: { message: toBase64Url(revokeMsg), nonce: n, at: NOW, proof: { ...(await passkeyProof(revokeMsg)), signature: (await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "delete", reference: r.reference, nonce: n }))).signature } as never } },
+    { ...r, revokedAt: NOW + 60, revocation: { message: toBase64Url(revokeMsg), nonce: n, at: NOW, proof: (await passkeyProof(revokeMsg)) as never } }, // time changed
+  ];
+  for (const f of forgeries) {
+    const c = await checkRecord(chain(null), f);
+    assert.equal(c.create, "verified");
+    assert.equal(c.revocation, "invalid");
+    assert.equal(verifiedStatus(chargeStatus(f), c), "open", "the charge stays payable");
+  }
+  // The server ignores it too: the owner revokes for real over the forged tombstone.
+  await saveCharge(forgeries[0]!);
+  const k = await nonce();
+  const rev = await guard(async () => changeCharge(deps(), r.reference, { action: "revoke", wallet: wallet.toBase58(), at: NOW, nonce: k, proof: await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "revoke", reference: r.reference, nonce: k })) }));
+  assert.equal(rev.status, 200, JSON.stringify(rev.body));
+  const real = (await getCharge(r.reference))!;
+  assert.equal((await checkRecord(chain(null), real)).revocation, "verified");
+  assert.equal(verifiedStatus(chargeStatus(real), await checkRecord(chain(null), real)), "revoked");
+});
+
+test("a record from before proofs is \"not verified\" and stays payable; an agent record needs the agent active at createdAt", async () => {
+  const r = await ownerCharge();
+  const legacy: ChargeRecord = { ...r, v: 1, created: undefined, revocation: undefined, deletion: undefined };
+  assert.equal((await checkRecord(chain(null), legacy)).create, "legacy");
+  assert.equal((await checkRecord(chain(null), { ...legacy, revokedAt: NOW })).revocation, "legacy", "an old revocation is honoured");
+  assert.equal(verifiedStatus("open", await checkRecord(chain(null), legacy)), "open");
+
+  const f = fields();
+  const n = await nonce();
+  const created = await createCharge(deps(), { wallet: wallet.toBase58(), at: NOW, nonce: n, fields: f, proof: agentProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "create", fields: f, nonce: n })) });
+  const byAgent = created.body.charge as ChargeRecord;
+  assert.equal((await checkRecord(chain(policyData(BigInt(NOW + 60), false)), byAgent)).create, "verified");
+  assert.equal((await checkRecord(chain(policyData(BigInt(NOW - 1), false)), byAgent)).create, "invalid", "expired before createdAt");
+  assert.equal((await checkRecord(chain(null), byAgent)).create, "invalid", "no such agent on the wallet");
+  // The chain keeps no revocation time, so a record by an agent revoked since then cannot be verified (fail closed).
+  assert.equal((await checkRecord(chain(policyData(BigInt(NOW + 60), true)), byAgent)).create, "invalid");
 });

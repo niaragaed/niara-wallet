@@ -21,7 +21,7 @@ function parse(raw: unknown): ChargeRecord | null {
   if (typeof raw !== "string") return null;
   try {
     const r = JSON.parse(raw) as ChargeRecord;
-    return r?.v === 1 && typeof r.reference === "string" ? r : null;
+    return (r?.v === 1 || r?.v === 2) && typeof r.reference === "string" ? r : null;
   } catch {
     return null;
   }

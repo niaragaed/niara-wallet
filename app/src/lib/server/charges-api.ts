@@ -1,9 +1,11 @@
 // The logic behind /api/charges/*, kept out of the route files so it is tested with a fake chain.
-// See lib/charges.ts for the rules: no expiry, writes proved by the wallet's own keys, reading
-// through a 12-hour session opened by one passkey.
+// See lib/charges.ts for the rules: no expiry, writes proved by the wallet's own keys (and stored
+// with their proof, so readers can check them: lib/charge-verify.ts), reading through a 12-hour
+// session opened by one passkey.
 import "server-only";
 import { PublicKey, type Connection } from "@solana/web3.js";
 import {
+  CHARGE_CLOCK_SKEW_SEC,
   ChargeError,
   chargeMessage,
   chargeStatus,
@@ -13,10 +15,12 @@ import {
   validateFields,
   type ChargeAction,
   type ChargeRecord,
+  type SignedWrite,
 } from "../charges.ts";
+import { checkRecord, parseProof, verifiedStatus, verifyWriteProof } from "../charge-verify.ts";
+import { toBase64Url } from "../bytes.ts";
 import { DEVNET_CHAIN_TAG } from "../niara.ts";
 import { verifyPayment, type PaymentVerdict } from "../payment-proof.ts";
-import { parseProof, verifyChargeProof } from "./charge-auth.ts";
 import { consumeNonce, getCharge, insertCharge, issueNonce, listCharges, saveCharge } from "./charge-store.ts";
 import { tokenProgramOf } from "./payment.ts";
 
@@ -40,7 +44,14 @@ export async function nonceFor(body: unknown): Promise<ApiResult> {
   return ok({ nonce: await issueNonce(wallet), chainTag: DEVNET_CHAIN_TAG });
 }
 
-/** Checks nonce and proof for `action` on `wallet`. Throws ChargeError. */
+/** The signer's time: unix seconds within CHARGE_CLOCK_SKEW_SEC of the server's clock. */
+function signedAt(deps: Deps, v: unknown): number {
+  if (typeof v !== "number" || !Number.isSafeInteger(v)) throw new ChargeError("at: missing (unix seconds)");
+  if (Math.abs(v - deps.nowSec) > CHARGE_CLOCK_SKEW_SEC) throw new ChargeError("at: this device's clock is more than 5 minutes off; set the time automatically and try again");
+  return v;
+}
+
+/** Checks nonce and proof for `action` on `wallet`, and returns the write as it is stored. Throws ChargeError. */
 async function prove(
   deps: Deps,
   body: Record<string, unknown>,
@@ -51,16 +62,30 @@ async function prove(
   const wallet = parseKey(body.wallet, "wallet");
   const proof = parseProof(body.proof);
   if (typeof body.nonce !== "string") throw new ChargeError("nonce: missing");
-  const message = chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, action, nonce: body.nonce, ...extra });
+  const at = signedAt(deps, body.at);
+  const message = chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, action, nonce: body.nonce, at, ...extra });
   if (!(await consumeNonce(body.nonce, wallet.toBase58()))) throw new ChargeError("this approval was already used or has expired; try again");
-  const by = await verifyChargeProof(deps.connection, wallet, message, proof, { allowAgent, nowSec: deps.nowSec });
-  return { wallet, by };
+  const by = await verifyWriteProof(deps.connection, wallet, message, proof, { allowAgent, activeAt: deps.nowSec });
+  const signed: SignedWrite = { message: toBase64Url(message), nonce: body.nonce, at, proof };
+  return { wallet, by, signed };
 }
 
 export async function createCharge(deps: Deps, body: Record<string, unknown>): Promise<ApiResult> {
   const fields = validateFields(body.fields);
-  const { wallet, by } = await prove(deps, body, "create", { fields }, true);
-  const record: ChargeRecord = { v: 1, ...fields, wallet: wallet.toBase58(), createdAt: deps.nowSec, createdBy: by, revokedAt: null, deletedAt: null, final: null };
+  const { wallet, by, signed } = await prove(deps, body, "create", { fields }, true);
+  const record: ChargeRecord = {
+    v: 2,
+    ...fields,
+    wallet: wallet.toBase58(),
+    createdAt: signed.at,
+    createdBy: by,
+    created: signed,
+    revokedAt: null,
+    revocation: null,
+    deletedAt: null,
+    deletion: null,
+    final: null,
+  };
   if (!(await insertCharge(record))) return fail(409, "exists", "A charge with this reference already exists");
   return ok({ charge: record }, by.kind === "owner" ? record.wallet : undefined);
 }
@@ -71,15 +96,18 @@ export async function changeCharge(deps: Deps, reference: string, body: Record<s
   if (action !== "revoke" && action !== "delete") return fail(400, "bad-request", "action must be revoke or delete");
   const record = await getCharge(reference);
   if (!record) return fail(404, "not-found", "No such charge");
-  const { wallet, by } = await prove(deps, body, action, { reference }, false);
+  const { wallet, by, signed } = await prove(deps, body, action, { reference }, false);
   if (record.wallet !== wallet.toBase58()) return fail(403, "not-yours", "This charge belongs to another wallet");
-  const status = chargeStatus(record);
+  // A revocation stored without a valid proof (written into the store) is ignored, so the owner can revoke again.
+  const status = verifiedStatus(chargeStatus(record), await checkRecord(deps.connection, record));
   if (action === "revoke") {
     if (status !== "open") return fail(409, "not-open", "Only an open charge can be revoked");
-    record.revokedAt = deps.nowSec;
+    record.revokedAt = signed.at;
+    record.revocation = signed;
   } else {
     if (status === "open") return fail(409, "still-open", "Revoke an open charge before deleting it");
-    record.deletedAt = deps.nowSec;
+    record.deletedAt = signed.at;
+    record.deletion = signed;
   }
   await saveCharge(record);
   return ok({ charge: record }, by.kind === "owner" ? record.wallet : undefined);
@@ -90,9 +118,12 @@ export async function openSession(deps: Deps, body: Record<string, unknown>): Pr
   return ok({ wallet: wallet.toBase58() }, wallet.toBase58());
 }
 
+/**
+ * Every charge of the session wallet, removed ones included: the owner's browser hides a removed
+ * charge only once the removal's proof verifies (a removal written into the store is ignored).
+ */
 export async function listFor(wallet: string): Promise<ApiResult> {
-  const charges = (await listCharges(wallet)).filter((c) => c.deletedAt === null);
-  return ok({ charges });
+  return ok({ charges: await listCharges(wallet) });
 }
 
 export async function publicCharge(reference: string): Promise<ApiResult> {

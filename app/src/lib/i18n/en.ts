@@ -14,6 +14,8 @@ export const en = {
     back: "Back",
     retry: "Try again",
     alreadyPaid: "Payment already made",
+    recordInvalid: "Charge record could not be verified",
+    recordLegacy: "Not verified: this charge was created before charge records were signed, so this app cannot check it. Confirm the recipient and the amount with the person who asked.",
     chargeCancelled: "Charge cancelled",
     referenceMisused: "Reference used, payment not valid: a transaction lists this reference without paying the expected amount to the expected account. It does not count as paid.",
     close: "Close",
@@ -144,6 +146,10 @@ export const en = {
     revoked: "Charge revoked",
     removed: "Charge removed from your list",
     checkFailed: "Could not check payments right now. Retrying while this screen is open.",
+    recordInvalidOwner: "This record does not match the signature it carries (it may have been changed in the store). Payers are told not to pay it.",
+    recordLegacy: "Not verified: created before charge records were signed.",
+    revocationInvalid: "A revocation stored for this charge does not carry a valid signature of yours, so it is ignored: the charge is treated as open. Revoke it again if you want it closed.",
+    removalInvalid: "A removal stored for this charge does not carry a valid signature of yours, so it is ignored and the charge stays in your list.",
     transferNote:
       "A plain transfer link (the \"Other wallets\" tab) is built by the payer's own wallet without Niara, so a revoked charge can still be paid that way. If that happens it shows here as \"Paid after revocation\", so you can refund it.",
   },
@@ -174,6 +180,7 @@ export const en = {
   },
   pay: {
     title: "Pay",
+    recordInvalidText: "The record of this charge does not match the signature of the wallet that should have made it, or does not match this link. Do not pay it; ask for a new charge.",
     chargeCancelledText: "The owner cancelled this charge. Do not pay it.",
     alreadyPaidText: "This charge was already paid. Paying it again would pay it twice.",
     checkingPaid: "Checking whether this charge was already paid…",

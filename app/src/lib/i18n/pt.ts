@@ -15,6 +15,8 @@ export const pt: Dictionary = {
     back: "Voltar",
     retry: "Tentar de novo",
     alreadyPaid: "Pagamento já efetuado",
+    recordInvalid: "Registro da cobrança não pôde ser verificado",
+    recordLegacy: "Não verificado: esta cobrança foi criada antes de os registros de cobrança serem assinados, então este app não consegue verificá-la. Confirme o destinatário e o valor com quem pediu.",
     chargeCancelled: "Cobrança cancelada",
     referenceMisused: "Referência usada, pagamento inválido: uma transação usa esta referência sem pagar o valor esperado na conta esperada. Isso não conta como pago.",
     close: "Fechar",
@@ -146,6 +148,10 @@ export const pt: Dictionary = {
     revoked: "Cobrança revogada",
     removed: "Cobrança removida da sua lista",
     checkFailed: "Não foi possível verificar os pagamentos agora. Tentando de novo enquanto esta tela estiver aberta.",
+    recordInvalidOwner: "Este registro não confere com a assinatura que carrega (pode ter sido alterado no armazenamento). Quem for pagar é avisado para não pagar.",
+    recordLegacy: "Não verificado: criada antes de os registros de cobrança serem assinados.",
+    revocationInvalid: "Uma revogação salva para esta cobrança não tem uma assinatura válida sua, então foi ignorada: a cobrança é tratada como aberta. Revogue de novo se quiser encerrá-la.",
+    removalInvalid: "Uma remoção salva para esta cobrança não tem uma assinatura válida sua, então foi ignorada e a cobrança continua na sua lista.",
     transferNote:
       "Um link de transferência simples (a aba \"Outras carteiras\") é montado pela própria carteira de quem paga, sem a Niara, então uma cobrança revogada ainda pode ser paga por esse caminho. Se isso acontecer, ela aparece aqui como \"Paga após revogação\", para você poder reembolsar.",
   },
@@ -176,6 +182,7 @@ export const pt: Dictionary = {
   },
   pay: {
     title: "Pagar",
+    recordInvalidText: "O registro desta cobrança não confere com a assinatura da carteira que deveria tê-la criado, ou não confere com este link. Não pague; peça uma nova cobrança.",
     chargeCancelledText: "O dono cancelou esta cobrança. Não pague.",
     alreadyPaidText: "Esta cobrança já foi paga. Pagar de novo pagaria duas vezes.",
     checkingPaid: "Verificando se esta cobrança já foi paga…",

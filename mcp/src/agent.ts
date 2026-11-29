@@ -27,6 +27,7 @@ import { formatUnits, toBaseUnits } from "../../app/src/lib/units.ts";
 import { verifyPayment } from "../../app/src/lib/payment-proof.ts";
 import { chargeMessage, type ChargeFields, type ChargeStatus, type PublicCharge } from "../../app/src/lib/charges.ts";
 import { toBase64Url } from "../../app/src/lib/bytes.ts";
+import { checkRecord, verifiedStatus } from "../../app/src/lib/charge-verify.ts";
 import { DEVNET_CHAIN_TAG } from "../../client/src/index.ts";
 import { ed25519 } from "@noble/curves/ed25519";
 import {
@@ -701,14 +702,17 @@ export class NiaraAgent {
       const res = await this.fetchImpl(`${this.settings.appUrl.replace(/\/+$/, "")}/api/charges/${reference.toBase58()}`, { signal: AbortSignal.timeout(5000) });
       if (res.ok) {
         const c = ((await res.json()) as { charge?: PublicCharge }).charge;
-        if (c && c.wallet === (await this.wallet()).toBase58()) {
+        // The record is checked against the wallet's on-chain keys: one changed in the store is not used.
+        const check = c && c.wallet === (await this.wallet()).toBase58() ? await checkRecord(this.connection, c) : null;
+        if (c && check && check.create !== "invalid") {
           return {
             amount: formatUnits(BigInt(c.amount), c.decimals).replace(/,/g, ""),
             asset: c.mint ? { kind: "token", mint: new PublicKey(c.mint) } : { kind: "sol" },
             createdAt: c.createdAt * 1000,
-            status: c.status,
+            status: verifiedStatus(c.status, check),
           };
         }
+        if (check) this.log(`check_payment: the charge list's record for ${reference.toBase58()} could not be verified (${check.problem}); it is not used`);
       }
     } catch {
       // The registry is optional here: fall back to what this process remembers.
@@ -726,9 +730,10 @@ export class NiaraAgent {
       if (!n.ok) return false;
       const { nonce } = (await n.json()) as { nonce?: string };
       if (typeof nonce !== "string") return false;
-      const message = chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, action: "create", fields, nonce });
+      const at = Math.floor(Date.now() / 1000);
+      const message = chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, action: "create", fields, nonce, at });
       const signature = ed25519.sign(message, this.keypair.secretKey.subarray(0, 32));
-      const r = await post("/api/charges", { wallet: wallet.toBase58(), nonce, fields, proof: { kind: "agent", agent: this.agentKey.toBase58(), signature: toBase64Url(signature) } });
+      const r = await post("/api/charges", { wallet: wallet.toBase58(), nonce, at, fields, proof: { kind: "agent", agent: this.agentKey.toBase58(), signature: toBase64Url(signature) } });
       if (!r.ok) this.log(`create_charge: the app did not register the charge (HTTP ${r.status})`);
       return r.ok;
     } catch {

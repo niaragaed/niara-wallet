@@ -33,11 +33,13 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown })
 /** Nonce + passkey assertion for one write. */
 async function ownerProof(session: Session, action: ChargeAction, extra: { fields?: ChargeFields; reference?: string }) {
   const { nonce, chainTag } = await call<{ nonce: string; chainTag: string }>("/api/charges/nonce", { method: "POST", body: { wallet: session.wallet.toBase58() } });
-  const message = chargeMessage({ chainTag, wallet: session.wallet, action, nonce, ...extra });
+  const at = Math.floor(Date.now() / 1000);
+  const message = chargeMessage({ chainTag, wallet: session.wallet, action, nonce, at, ...extra });
   const a = await getAssertion(session.rpId, await chargeChallenge(message), session.credentialId);
   return {
     wallet: session.wallet.toBase58(),
     nonce,
+    at,
     proof: {
       kind: "passkey",
       passkey: hex(session.passkeyPubkey),

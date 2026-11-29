@@ -14,6 +14,7 @@ import { PAY_ORIGIN } from "@/lib/pay-request";
 import { chargeBlock, paidSignatureOf, referenceMisused, type RefState } from "@/lib/approval-gate";
 import { verifyPayment } from "@/lib/payment-proof";
 import { fetchPublicCharge } from "@/lib/charges-client";
+import { cachedReader, checkRecord, verifiedStatus } from "@/lib/charge-verify";
 import { formatUnits, toBaseUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
 import { useI18n } from "./providers";
@@ -57,27 +58,44 @@ export function PayScreen({ session }: { session: Session }) {
   // (fails closed). A link that fixes no amount is not a charge, so no "already paid" check applies.
   const reference = useMemo(() => (draft && draft.fixedAmount !== null ? (draft.request.references[0] ?? null) : null), [draft]);
   const lookupKey = `${reference?.toBase58() ?? ""}:${recheck}`;
-  const [lookup, setLookup] = useState<{ key: string; value: RefState } | null>(null);
-  const ref: RefState = !reference ? { kind: "na" } : lookup && lookup.key === lookupKey ? lookup.value : { kind: "checking" };
+  const [lookup, setLookup] = useState<{ key: string; value: RefState; legacy: boolean } | null>(null);
+  const current = lookup && lookup.key === lookupKey ? lookup : null;
+  const ref: RefState = !reference ? { kind: "na" } : current ? current.value : { kind: "checking" };
+  /** A registered charge written before records were signed: payable, shown as not verified. */
+  const legacyRecord = !!current?.legacy;
   useEffect(() => {
     if (!reference) return;
     let live = true;
     const d = draft!;
-    (async (): Promise<RefState> => {
+    (async (): Promise<{ value: RefState; legacy: boolean }> => {
+      // The charge registry (a reference it does not know is an ordinary link). The record is
+      // checked here against the wallet's on-chain keys, and its signed fields against the link.
+      const registered = await fetchPublicCharge(reference);
+      let cancelled = false;
+      let legacy = false;
+      if (registered) {
+        const check = await checkRecord(cachedReader(connection()), registered);
+        const shown =
+          registered.wallet === d.request.recipient.toBase58() &&
+          registered.amount === d.fixedAmount?.toString() &&
+          registered.mint === (d.token ? d.token.mint.toBase58() : null) &&
+          registered.label === (d.request.label ?? "");
+        if (check.create === "invalid" || !shown) return { value: { kind: "record-invalid" }, legacy: false };
+        legacy = check.create === "legacy";
+        cancelled = verifiedStatus(registered.status, check) === "revoked";
+      }
       const v = await verifyPayment(connection(), {
         reference,
         recipient: d.request.recipient,
         asset: d.token ? { kind: "token", mint: d.token.mint, tokenProgram: d.token.tokenProgram } : { kind: "sol" },
         amount: d.fixedAmount,
       });
-      if (v.state === "paid") return { kind: "result", ...v };
-      // A charge its owner revoked (charge registry; a reference it does not know is an ordinary link).
-      const registered = await fetchPublicCharge(reference);
-      if (registered?.status === "revoked") return { kind: "cancelled" };
-      return { kind: "result", ...v };
+      if (v.state === "paid") return { value: { kind: "result", ...v }, legacy };
+      if (cancelled) return { value: { kind: "cancelled" }, legacy };
+      return { value: { kind: "result", ...v }, legacy };
     })().then(
-      (r) => live && setLookup({ key: lookupKey, value: r }),
-      () => live && setLookup({ key: lookupKey, value: { kind: "error" } }),
+      (r) => live && setLookup({ key: lookupKey, ...r }),
+      () => live && setLookup({ key: lookupKey, value: { kind: "error" }, legacy: false }),
     );
     return () => {
       live = false;
@@ -403,6 +421,18 @@ export function PayScreen({ session }: { session: Session }) {
                 <span data-testid="pay-already-paid">
                   <strong>{t.common.alreadyPaid}.</strong> {t.pay.alreadyPaidText} <TxLink signature={paidSignature} />
                 </span>
+              </Notice>
+            ) : null}
+            {!sent && block === "record-invalid" ? (
+              <Notice kind="error">
+                <span data-testid="pay-record-invalid">
+                  <strong>{t.common.recordInvalid}.</strong> {t.pay.recordInvalidText}
+                </span>
+              </Notice>
+            ) : null}
+            {!sent && legacyRecord && block === null ? (
+              <Notice kind="warning">
+                <span data-testid="pay-record-legacy">{t.common.recordLegacy}</span>
               </Notice>
             ) : null}
             {!sent && block === "cancelled" ? (

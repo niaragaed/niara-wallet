@@ -7,6 +7,7 @@
 // Stateless: everything comes from the query (validated by parsePayParams)
 // and the chain. CORS is open, as the spec requires for wallets.
 import { NextResponse } from "next/server";
+import { USDT_MINT } from "@/lib/config";
 import { PayRequestError, parsePayParams } from "@/lib/pay-request";
 import { buildPayTransaction, parseAccount } from "@/lib/server/pay-transaction";
 import { clientIp, ensureDevnet, serverConnection } from "@/lib/server/env";
@@ -14,9 +15,12 @@ import { hit } from "@/lib/server/rate-limit";
 import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
 import { getCharge } from "@/lib/server/charge-store";
 import { chargeStatus } from "@/lib/charges";
+import { checkRecord, verifiedStatus } from "@/lib/charge-verify";
 
 /** What wallets show when a revoked charge is scanned. */
 const CHARGE_CANCELLED = "Charge cancelled: the owner cancelled this charge. Do not pay it. / Cobrança cancelada: o dono cancelou esta cobrança.";
+/** A registered charge whose record does not verify against the wallet's keys, or does not match this link. */
+const CHARGE_UNVERIFIED = "Charge record could not be verified. Do not pay it. / Registro da cobrança não pôde ser verificado. Não pague.";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -85,7 +89,21 @@ export async function POST(request: Request) {
       console.error("pay: charge registry unavailable", e);
       return fail("registry-unavailable", "Could not check this charge; try again in a moment.", 503);
     }
-    if (registered && chargeStatus(registered) === "revoked") return json({ error: "charge-cancelled", message: CHARGE_CANCELLED }, 410);
+    if (registered) {
+      // The record is checked against the wallet's on-chain keys (lib/charge-verify.ts): a record
+      // changed in the store is refused, a revocation whose proof does not verify is ignored.
+      let check;
+      try {
+        check = await checkRecord(serverConnection(), registered);
+      } catch (e) {
+        console.error("pay: could not verify the charge record", e);
+        return fail("registry-unavailable", "Could not check this charge; try again in a moment.", 503);
+      }
+      const matches =
+        registered.wallet === params.recipient.toBase58() && registered.mint === USDT_MINT.toBase58() && BigInt(registered.amount) === params.amount;
+      if (check.create === "invalid" || !matches) return json({ error: "charge-unverified", message: CHARGE_UNVERIFIED }, 409);
+      if (verifiedStatus(chargeStatus(registered), check) === "revoked") return json({ error: "charge-cancelled", message: CHARGE_CANCELLED }, 410);
+    }
     return json(await buildPayTransaction(serverConnection(), params, account));
   } catch (e) {
     if (e instanceof NotDevnetError) return json({ error: NOT_DEVNET_MESSAGE, message: NOT_DEVNET_MESSAGE }, 503);
