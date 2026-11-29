@@ -14,7 +14,7 @@ import Link from "next/link";
 import { PublicKey } from "@solana/web3.js";
 import { connection, fetchMint } from "@/lib/chain";
 import { SOL_DECIMALS, USDT_MINT, USDT_SYMBOL } from "@/lib/config";
-import { chargeStatus, type ChargeRecord } from "@/lib/charges";
+import { chargeStatus, checkPlan, type ChargeRecord } from "@/lib/charges";
 import { cachedReader, checkRecord, verifiedStatus, type RecordCheck } from "@/lib/charge-verify";
 import { ChargesApiError, changeCharge, checkChargesOnServer, fetchCharges, openChargesSession } from "@/lib/charges-client";
 import { errorText } from "@/lib/error-text";
@@ -100,29 +100,46 @@ export function ChargesScreen({ session }: { session: Session }) {
   // A removal is honoured once its proof verifies (or for a record from before proofs).
   const shown = (charges ?? []).filter((c) => c.deletedAt === null || checkOf(c)?.deletion === "invalid");
 
-  // Only charges that are not final are looked at, only while the screen is open.
-  const pending = (charges ?? []).filter((c) => c.final === null).map((c) => c.reference).join(",");
-  useEffect(() => {
-    if (!charges || !pending) return;
-    const todo = charges.filter((c) => c.final === null);
-    const stop = startPolling(async () => {
-      try {
-        const results = await Promise.all(todo.map(async (c) => [c.reference, await liveVerdict(c)] as const));
-        setLive((cur) => ({ ...cur, ...Object.fromEntries(results) }));
-        setCheckFailed(false);
-        const paid = results.filter(([, v]) => v.state === "paid").map(([r]) => r);
-        if (paid.length) {
-          // The server checks the chain itself before caching a final state.
-          const checked = await checkChargesOnServer(paid);
-          setCharges((cur) => (cur ?? []).map((c) => checked.find((x) => x.reference === c.reference)?.charge ?? c));
-        }
-      } catch {
-        setCheckFailed(true);
+  // Fewer RPC calls: Open charges are polled while this screen is open; Revoked ones are checked
+  // once when it opens and when the owner presses "Check again"; final states are cached (checkPlan).
+  const plan = checkPlan(shown, statusOf);
+  const lookUp = useCallback(async (todo: ChargeRecord[]) => {
+    try {
+      const results = await Promise.all(todo.map(async (c) => [c.reference, await liveVerdict(c)] as const));
+      setLive((cur) => ({ ...cur, ...Object.fromEntries(results) }));
+      setCheckFailed(false);
+      const paid = results.filter(([, v]) => v.state === "paid").map(([r]) => r);
+      if (paid.length) {
+        // The server checks the chain itself before caching a final state.
+        const checked = await checkChargesOnServer(paid);
+        setCharges((cur) => (cur ?? []).map((c) => checked.find((x) => x.reference === c.reference)?.charge ?? c));
       }
-    }, 10_000);
-    return stop;
+    } catch {
+      setCheckFailed(true);
+    }
+  }, []);
+  const pollKey = plan.poll.map((c) => c.reference).join(",");
+  useEffect(() => {
+    if (!pollKey) return;
+    const todo = plan.poll;
+    return startPolling(() => lookUp(todo), 10_000);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pending]);
+  }, [pollKey, lookUp]);
+  const [revokedRound, setRevokedRound] = useState(0);
+  const [checkingRevoked, setCheckingRevoked] = useState(false);
+  const onceKey = plan.once.map((c) => c.reference).join(",");
+  useEffect(() => {
+    if (!onceKey) return;
+    let live = true;
+    const todo = plan.once;
+    // Deferred like a polling tick, so the effect itself sets no state.
+    const id = setTimeout(() => void lookUp(todo).finally(() => live && setCheckingRevoked(false)), 0);
+    return () => {
+      live = false;
+      clearTimeout(id);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onceKey, revokedRound, lookUp]);
 
   async function openList() {
     setBusy("session");
@@ -171,6 +188,17 @@ export function ChargesScreen({ session }: { session: Session }) {
         </Notice>
       ) : null}
       {checkFailed ? <Notice kind="warning">{t.charges.checkFailed}</Notice> : null}
+      {plan.once.length > 0 ? (
+        <p className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
+          <span data-testid="charges-revoked-note">{t.charges.revokedChecked}</span>
+          <Button variant="ghost" onClick={() => {
+              setCheckingRevoked(true);
+              setRevokedRound((n) => n + 1);
+            }} busy={checkingRevoked} data-testid="charges-check-revoked">
+            {t.charges.checkAgain}
+          </Button>
+        </p>
+      ) : null}
 
       {needsSession ? (
         <Card>

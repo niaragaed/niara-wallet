@@ -461,3 +461,21 @@ test("revoke and remove still need a fresh passkey assertion: the session key is
   const forged = { ...rec, revokedAt: NOW, revocation: { message: toBase64Url(message), nonce: n, at: NOW, proof: proof as never } };
   assert.equal((await checkRecord(chain(null), forged)).revocation, "invalid");
 });
+
+// ---- point 5: fewer RPC calls
+
+test("checkPlan: Open charges are polled, Revoked ones checked once (or on Check again), final states never", async () => {
+  const { checkPlan } = await import("../src/lib/charges.ts");
+  const fin = { state: "paid" as const, signature: "s", payments: 1, checkedAt: NOW };
+  const items = [
+    { reference: "open", revokedAt: null, final: null },
+    { reference: "revoked", revokedAt: NOW, final: null },
+    { reference: "paid", revokedAt: null, final: fin },
+    { reference: "paid-late", revokedAt: NOW, final: { ...fin, state: "paid-after-revocation" as const } },
+    // A revocation whose proof does not verify: treated as open, so it is polled.
+    { reference: "forged-revocation", revokedAt: NOW, final: null },
+  ];
+  const plan = checkPlan(items, (c) => (c.reference === "forged-revocation" ? "open" : chargeStatus(c)));
+  assert.deepEqual(plan.poll.map((c) => c.reference), ["open", "forged-revocation"]);
+  assert.deepEqual(plan.once.map((c) => c.reference), ["revoked"]);
+});

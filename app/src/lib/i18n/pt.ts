@@ -148,6 +148,8 @@ export const pt: Dictionary = {
     revoked: "Cobrança revogada",
     removed: "Cobrança removida da sua lista",
     checkFailed: "Não foi possível verificar os pagamentos agora. Tentando de novo enquanto esta tela estiver aberta.",
+    revokedChecked: "Cobranças revogadas são verificadas uma vez quando esta tela abre, já que só um pagamento feito fora da Niara ainda pode chegar.",
+    checkAgain: "Verificar de novo",
     recordInvalidOwner: "Este registro não confere com a assinatura que carrega (pode ter sido alterado no armazenamento). Quem for pagar é avisado para não pagar.",
     recordLegacy: "Não verificado: criada antes de os registros de cobrança serem assinados.",
     revocationInvalid: "Uma revogação salva para esta cobrança não tem uma assinatura válida sua, então foi ignorada: a cobrança é tratada como aberta. Revogue de novo se quiser encerrá-la.",

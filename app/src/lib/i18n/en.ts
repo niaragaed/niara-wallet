@@ -146,6 +146,8 @@ export const en = {
     revoked: "Charge revoked",
     removed: "Charge removed from your list",
     checkFailed: "Could not check payments right now. Retrying while this screen is open.",
+    revokedChecked: "Revoked charges are checked once when this screen opens, since only a payment made outside Niara can still arrive.",
+    checkAgain: "Check again",
     recordInvalidOwner: "This record does not match the signature it carries (it may have been changed in the store). Payers are told not to pay it.",
     recordLegacy: "Not verified: created before charge records were signed.",
     revocationInvalid: "A revocation stored for this charge does not carry a valid signature of yours, so it is ignored: the charge is treated as open. Revoke it again if you want it closed.",

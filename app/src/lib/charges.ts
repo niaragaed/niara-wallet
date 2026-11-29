@@ -224,6 +224,17 @@ export function chargeStatus(r: Pick<ChargeRecord, "revokedAt" | "final">): Char
   return r.revokedAt ? "revoked" : "open";
 }
 
+/**
+ * Which charges the Charges screen looks up on the chain, to keep RPC calls low: Open charges are
+ * polled while the screen is open; Revoked ones are checked once when it opens and when the owner
+ * asks ("Check again"), since only a payment made outside Niara can still arrive; a final state
+ * (paid, paid after revocation) is cached and never looked up again.
+ */
+export function checkPlan<T extends { reference: string; final: ChargeFinal | null }>(items: readonly T[], statusOf: (c: T) => ChargeStatus): { poll: T[]; once: T[] } {
+  const live = items.filter((c) => c.final === null);
+  return { poll: live.filter((c) => statusOf(c) === "open"), once: live.filter((c) => statusOf(c) === "revoked") };
+}
+
 /** The final state a valid first payment gives: after revocation if it landed after the owner revoked. */
 export function finalFor(r: Pick<ChargeRecord, "revokedAt">, first: { signature: string; blockTime: number | null }, payments: number, nowSec: number): ChargeFinal {
   const after = r.revokedAt !== null && first.blockTime !== null && first.blockTime > r.revokedAt;
