@@ -11,6 +11,7 @@ import { PayRequestError, parsePayParams } from "@/lib/pay-request";
 import { buildPayTransaction, parseAccount } from "@/lib/server/pay-transaction";
 import { clientIp, ensureDevnet, serverConnection } from "@/lib/server/env";
 import { hit } from "@/lib/server/rate-limit";
+import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -72,6 +73,7 @@ export async function POST(request: Request) {
     await ensureDevnet();
     return json(await buildPayTransaction(serverConnection(), params, account));
   } catch (e) {
+    if (e instanceof NotDevnetError) return json({ error: NOT_DEVNET_MESSAGE, message: NOT_DEVNET_MESSAGE }, 503);
     if (e instanceof PayRequestError) {
       // `message` repeats the text because wallets show it, not `error`.
       if (e.code === "already-paid") return json({ error: e.message, message: e.message }, 409);

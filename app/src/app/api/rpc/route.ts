@@ -6,7 +6,8 @@
 import { NextResponse } from "next/server";
 import { checkRpcBody, MAX_RPC_BODY_BYTES, RPC_LIMIT_PER_MINUTE } from "@/lib/rpc/allowlist";
 import { RpcBusyError, retryingFetch } from "@/lib/rpc/backoff";
-import { clientIp, serverRpcUrl } from "@/lib/server/env";
+import { clientIp, ensureDevnet, serverRpcUrl } from "@/lib/server/env";
+import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
 import { hit } from "@/lib/server/rate-limit";
 
 export const runtime = "nodejs";
@@ -32,6 +33,7 @@ export async function POST(request: Request) {
   if (!checked.ok) return rpcError(checked.status, -32600, checked.message);
 
   try {
+    await ensureDevnet();
     const res = await upstream(serverRpcUrl(), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -44,6 +46,7 @@ export async function POST(request: Request) {
       headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
     });
   } catch (e) {
+    if (e instanceof NotDevnetError) return rpcError(503, -32005, NOT_DEVNET_MESSAGE);
     if (e instanceof RpcBusyError) return rpcError(503, -32005, "The RPC is busy", { "Retry-After": "3" });
     console.error("rpc proxy error", e);
     return rpcError(502, -32603, "The RPC could not be reached");

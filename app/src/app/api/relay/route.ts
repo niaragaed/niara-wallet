@@ -9,6 +9,7 @@ import { clientIp, ensureDevnet, isNiaraWallet, secretKeypair, serverConnection 
 import { hit, sharedStore } from "@/lib/server/rate-limit";
 import { freeMarker, markerInstruction } from "@/lib/server/markers";
 import { simulateAndSend } from "@/lib/server/send";
+import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -99,6 +100,7 @@ export async function POST(request: Request) {
     const sent = await simulateAndSend(relayer, instructions, MAX_SPEND_LAMPORTS);
     return json({ ok: true, ...sent }, 200);
   } catch (e) {
+    if (e instanceof NotDevnetError) return fail("not-devnet", NOT_DEVNET_MESSAGE, 503);
     if (e instanceof RelayRejected) return fail(e.code, e.message, e.status, e.logs);
     console.error("relay error", e);
     return fail("internal", "The relayer could not process this request", 502);

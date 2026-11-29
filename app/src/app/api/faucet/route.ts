@@ -11,6 +11,7 @@ import { clientIp, ensureDevnet, isNiaraWallet, secretKeypair, serverConnection 
 import { hit } from "@/lib/server/rate-limit";
 import { freeMarker, markerInstruction } from "@/lib/server/markers";
 import { simulateAndSend } from "@/lib/server/send";
+import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -90,6 +91,7 @@ export async function POST(request: Request) {
     );
     return NextResponse.json({ ok: true, ...sent } satisfies RelayResponse, { headers: { "Cache-Control": "no-store" } });
   } catch (e) {
+    if (e instanceof NotDevnetError) return fail("not-devnet", NOT_DEVNET_MESSAGE, 503);
     if (e instanceof RelayRejected) return fail(e.code, e.message, e.status);
     console.error("faucet error", e);
     return fail("internal", "The faucet could not process this request", 502);

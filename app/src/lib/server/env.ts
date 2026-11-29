@@ -7,6 +7,7 @@ import { DISC, isWalletSize } from "../accounts.ts";
 import { equalBytes } from "../bytes.ts";
 import { PROGRAM_ID } from "../niara.ts";
 import { retryingFetch } from "../rpc/backoff.ts";
+import { createDevnetCheck } from "./cluster.ts";
 
 export const PUBLIC_DEVNET_RPC = "https://api.devnet.solana.com";
 
@@ -58,20 +59,15 @@ export function localValidatorAllowed(): boolean {
   }
 }
 
-let devnetChecked: Promise<void> | null = null;
-/** Refuses to run against anything but devnet (checked once per server instance). */
-export function ensureDevnet(): Promise<void> {
-  devnetChecked ??= serverConnection()
-    .getGenesisHash()
-    .then((h) => {
-      if (h !== DEVNET_GENESIS_HASH && !localValidatorAllowed()) throw new Error(`RPC is not Solana devnet (genesis ${h})`);
-    })
-    .catch((e) => {
-      devnetChecked = null;
-      throw e;
-    });
-  return devnetChecked;
-}
+const devnetCheck = createDevnetCheck({
+  getGenesisHash: () => serverConnection().getGenesisHash(),
+  expected: DEVNET_GENESIS_HASH,
+  localAllowed: localValidatorAllowed,
+  log: (m) => console.error(m),
+});
+
+/** Refuses to run against anything but devnet: throws NotDevnetError (checked once per server instance). */
+export const ensureDevnet = devnetCheck.ensure;
 
 /** True if `key` is an existing niara_wallet Wallet account. */
 export async function isNiaraWallet(key: PublicKey): Promise<boolean> {
