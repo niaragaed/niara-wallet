@@ -53,8 +53,9 @@ export function PayScreen({ session }: { session: Session }) {
   const [cameraFailed, setCameraFailed] = useState(false);
   const [recheck, setRecheck] = useState(0);
 
-  // A charge carries a reference: the chain says whether it was already paid. Fails closed.
-  const reference = useMemo(() => draft?.request.references[0] ?? null, [draft]);
+  // A charge carries a reference AND a fixed amount: the chain says whether it was already paid
+  // (fails closed). A link that fixes no amount is not a charge, so no "already paid" check applies.
+  const reference = useMemo(() => (draft && draft.fixedAmount !== null ? (draft.request.references[0] ?? null) : null), [draft]);
   const lookupKey = `${reference?.toBase58() ?? ""}:${recheck}`;
   const [lookup, setLookup] = useState<{ key: string; value: RefState } | null>(null);
   const ref: RefState = !reference ? { kind: "na" } : lookup && lookup.key === lookupKey ? lookup.value : { kind: "checking" };
@@ -390,6 +391,11 @@ export function PayScreen({ session }: { session: Session }) {
           </dl>
 
           <div className="mt-5 space-y-3">
+            {draft.fixedAmount === null ? (
+              <p className="text-xs text-text-muted" data-testid="pay-no-amount">
+                {t.pay.noAmountNote}
+              </p>
+            ) : null}
             {insufficient ? <Notice kind="warning">{t.pay.insufficient}</Notice> : null}
             {error ? <Notice kind="error">{error}</Notice> : null}
             {!sent && block === "paid" && paidSignature ? (

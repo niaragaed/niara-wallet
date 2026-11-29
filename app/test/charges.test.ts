@@ -87,6 +87,17 @@ test("fields are validated as the server stores them", () => {
   }
 });
 
+test("a charge with no amount, or an amount of zero or less, is rejected by the registry", async () => {
+  for (const amount of [undefined, null, "", "0", "00", "-5"]) {
+    assert.throws(() => validateFields({ ...fields(), amount }), ChargeError, String(amount));
+  }
+  const f = { ...fields(), amount: undefined };
+  const n = await nonce();
+  const r = await guard(() => createCharge(deps(), { wallet: wallet.toBase58(), nonce: n, fields: f, proof: { kind: "agent", agent: agent.publicKey.toBase58(), signature: "A".repeat(86) } }));
+  assert.equal(r.status, 400);
+  assert.match(String(r.body.error), /fixed amount/);
+});
+
 test("nonces are single use and bound to their wallet", async () => {
   const n = await issueNonce(wallet.toBase58());
   assert.equal(await consumeNonce(n, Keypair.generate().publicKey.toBase58()), false, "another wallet");

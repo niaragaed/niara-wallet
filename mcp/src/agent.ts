@@ -515,6 +515,10 @@ export class NiaraAgent {
     if (note.length > MAX_NOTE) throw new ConnectorError(`note: at most ${MAX_NOTE} characters`);
     let amount: string;
     let asset: Asset;
+    // Every charge has a fixed amount above zero ("any amount" is the plain wallet address, never a charge).
+    if (args.amount === undefined || args.amount === null || String(args.amount).trim() === "") {
+      throw new ConnectorError("create_charge needs an exact amount greater than zero.");
+    }
     try {
       amount = normalizeAmount(args.amount);
       asset = args.mint ? parseAsset(args.mint, this.settings.usdtMint) : { kind: "token", mint: this.settings.usdtMint };
@@ -524,9 +528,15 @@ export class NiaraAgent {
     if (asset.kind === "token" && !asset.mint.equals(this.settings.usdtMint)) {
       throw new ConnectorError('Charges can be made in "USDT" or "SOL".');
     }
-    const wallet = await this.wallet();
     const decimals = asset.kind === "sol" ? SOL_DECIMALS : USDT_DECIMALS;
-    if (toBaseUnits(amount, decimals) <= 0n) throw new ConnectorError("The amount must be greater than zero.");
+    let units: bigint;
+    try {
+      units = toBaseUnits(amount, decimals);
+    } catch {
+      throw new ConnectorError(`amount: at most ${decimals} decimal places`);
+    }
+    if (units <= 0n) throw new ConnectorError("The amount must be greater than zero.");
+    const wallet = await this.wallet();
 
     const reference = Keypair.generate().publicKey;
     // The transfer request works in any wallet that builds the transfer itself.

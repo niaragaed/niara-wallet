@@ -97,6 +97,8 @@ function text(s: unknown, max: number, what: string): string {
 export function validateFields(f: unknown): ChargeFields {
   const o = (f ?? {}) as Record<string, unknown>;
   parseKey(o.reference, "reference");
+  // Every registered charge has a fixed amount: "any amount" is the plain address QR, never a charge.
+  if (o.amount === undefined || o.amount === null || o.amount === "") throw new ChargeError("amount: a charge needs a fixed amount above zero");
   if (typeof o.amount !== "string" || !/^[1-9]\d{0,19}$/.test(o.amount) || BigInt(o.amount) >= 1n << 64n) throw new ChargeError("amount: a positive integer in base units");
   if (o.mint !== null) parseKey(o.mint, "mint");
   if (!Number.isInteger(o.decimals) || (o.decimals as number) < 0 || (o.decimals as number) > 18) throw new ChargeError("decimals");

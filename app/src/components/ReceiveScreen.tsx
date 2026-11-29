@@ -94,7 +94,7 @@ export function ReceiveScreen({ session }: { session: Session }) {
       units = toBaseUnits(amount.replace(",", "."), decimals);
       if (units <= 0n) throw new Error();
     } catch {
-      setError(t.pay.enterAmount);
+      setError(t.receive.amountRequired);
       return;
     }
     const reference = Keypair.generate().publicKey;
