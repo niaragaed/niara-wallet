@@ -36,6 +36,10 @@ import {
   type TestWallet,
 } from "./helpers.ts";
 import { terminalQr } from "../../src/qr.ts";
+import { ChargeError, chargeMessage, publicView, validateFields, type ChargeRecord } from "../../../app/src/lib/charges.ts";
+import { checkRecord, parseProof, verifyWriteProof } from "../../../app/src/lib/charge-verify.ts";
+import { toBase64Url } from "../../../app/src/lib/bytes.ts";
+import { DEVNET_CHAIN_TAG } from "../../../client/src/index.ts";
 
 /** The `a` request of an /approve#a=... link. */
 const fragmentParam = (url: string) => new URLSearchParams(new URL(url).hash.slice(1)).get("a")!;
@@ -43,14 +47,53 @@ const fragmentParam = (url: string) => new URLSearchParams(new URL(url).hash.sli
 /**
  * A stand-in for the app's short-link routes (POST /api/short, GET /a/<id>), built on the same library
  * the app uses. `shortDown` makes /api/short fail, as an unreachable app would.
+ * And for the charge routes (POST /api/charges/nonce, POST /api/charges, GET /api/charges/<reference>):
+ * the agent's signature and its on-chain policy are checked with the app's own verifier
+ * (lib/charge-verify.ts) against the local validator. `chargesDown` makes them fail.
  */
 const shortLinks = new Map<string, ShortTarget>();
 let shortDown = false;
+let chargesDown = false;
+const chargeNonces = new Set<string>();
+const chargeRecords = new Map<string, ChargeRecord>();
+async function chargeRoute(method: string, pathname: string, body: Record<string, any>): Promise<[number, unknown]> {
+  if (chargesDown) return [503, { ok: false, error: "The charges service could not answer; try again" }];
+  if (method === "POST" && pathname === "/api/charges/nonce") {
+    const nonce = toBase64Url(Keypair.generate().publicKey.toBytes());
+    chargeNonces.add(nonce);
+    return [200, { ok: true, nonce, chainTag: DEVNET_CHAIN_TAG }];
+  }
+  if (method === "POST" && pathname === "/api/charges") {
+    try {
+      const fields = validateFields(body.fields);
+      const w = new PublicKey(body.wallet);
+      if (!chargeNonces.delete(body.nonce)) throw new ChargeError("this approval was already used or has expired");
+      const message = chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet: w, action: "create", fields, nonce: body.nonce, at: body.at });
+      const now = Math.floor(Date.now() / 1000);
+      const by = await verifyWriteProof(c, w, message, parseProof(body.proof), { allowAgent: true, activeAt: now });
+      const record: ChargeRecord = { v: 2, ...fields, wallet: w.toBase58(), createdAt: body.at, createdBy: by, created: { message: toBase64Url(message), nonce: body.nonce, at: body.at, proof: body.proof }, revokedAt: null, deletedAt: null, final: null };
+      chargeRecords.set(fields.reference, record);
+      return [200, { ok: true, charge: record }];
+    } catch (e) {
+      if (e instanceof ChargeError) return [400, { ok: false, code: "refused", error: e.message }];
+      throw e;
+    }
+  }
+  const r = method === "GET" && pathname.startsWith("/api/charges/") ? chargeRecords.get(pathname.slice("/api/charges/".length)) : undefined;
+  return r ? [200, { ok: true, charge: publicView(r) }] : [404, { ok: false, code: "not-found", error: "No such charge" }];
+}
 const app: Server = createServer((req, res) => {
   const chunks: Buffer[] = [];
   req.on("data", (d: Buffer) => chunks.push(d));
   req.on("end", () => {
     const url = new URL(req.url ?? "/", APP);
+    if (url.pathname.startsWith("/api/charges")) {
+      const raw = Buffer.concat(chunks).toString();
+      return void chargeRoute(req.method ?? "GET", url.pathname, raw ? JSON.parse(raw) : {}).then(
+        ([status, out]) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(out)),
+        (e) => res.writeHead(500).end(String(e)),
+      );
+    }
     if (req.method === "POST" && url.pathname === "/api/short") {
       if (shortDown) return void res.writeHead(503).end();
       try {
@@ -317,6 +360,14 @@ test("create_charge returns the /api/pay transaction request and a QR for USDT, 
   assert.equal(image.mimeType, "image/png");
   assert.equal(Buffer.from(image.data!, "base64").subarray(1, 4).toString(), "PNG");
 
+  // Registered in the owner's list, signed by the agent, and verifiable by any reader against the chain.
+  assert.equal(d.registered, true);
+  assert.equal(d.chargeLink, `${APP}/c/${d.reference}`);
+  const record = chargeRecords.get(d.reference)!;
+  assert.deepEqual(record.createdBy, { kind: "agent", agent: agent.toBase58() });
+  assert.equal(record.amount, USDT(12.5).toString());
+  assert.equal((await checkRecord(c, publicView(record))).create, "verified");
+
   const unpaid = await call("check_payment", { reference: d.reference });
   assert.equal(unpaid.data.found, false);
 
@@ -389,6 +440,21 @@ test("an underpaid charge is not paid: reference used, payment not valid, and th
   assert.equal(paid.data.paidMoreThanOnce, false);
 });
 
+test("create_charge fails closed when the app cannot register the charge: an error, no link and no QR", async () => {
+  chargesDown = true;
+  try {
+    const res = (await client.callTool({ name: "create_charge", arguments: { amount: "6" } })) as { isError?: boolean; content: { type: string; text?: string }[]; structuredContent?: Record<string, any> };
+    assert.equal(res.isError, true);
+    const text = res.content.filter((p) => p.type === "text").map((p) => p.text).join("\n");
+    assert.match(text, /The charge was not created/);
+    assert.ok(!text.includes("solana:"), text);
+    assert.ok(!res.content.some((p) => p.type === "image"), "no QR image");
+    assert.equal(res.structuredContent?.url, undefined);
+  } finally {
+    chargesDown = false;
+  }
+});
+
 test("recent_activity lists the agent's payments", async () => {
   const r = await call("recent_activity", { limit: 20 });
   assert.ok(!r.isError, r.text);
@@ -456,4 +522,10 @@ test("revoked agent: refused, nothing moves, and no approval link", async () => 
 
   const status = await call("wallet_status");
   assert.equal(status.data.policy.revoked, true);
+
+  // create_charge fails closed: the app refuses a revoked agent, so no link or QR is returned.
+  const charge = await call("create_charge", { amount: "2" });
+  assert.equal(charge.isError, true);
+  assert.match(charge.text, /The charge was not created[\s\S]*this agent is revoked/);
+  assert.equal(charge.data.url, undefined);
 });

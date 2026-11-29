@@ -562,19 +562,22 @@ export class NiaraAgent {
             message: note || undefined,
           })
         : null;
-    const url = requestUrl ?? transferUrl;
-    const png = await QRCode.toDataURL(url, { errorCorrectionLevel: url.length > 300 ? "L" : "M", margin: 2, width: 360 });
-    this.charges.set(reference.toBase58(), { amount, asset, createdAt: Date.now() });
-    // The owner's charge list (no expiry), proved with this agent's own key; the app checks on-chain that the agent is active.
-    const registered = await this.registerCharge(wallet, {
+    // Fails closed: the charge goes into the owner's list (no expiry), proved with this agent's own
+    // key, before any link or QR is returned. If the app is unreachable, the agent is not active on
+    // the wallet or the app refuses the signature, nothing is returned that a payer could pay.
+    const refused = await this.registerCharge(wallet, {
       reference: reference.toBase58(),
-      amount: toBaseUnits(amount, decimals).toString(),
+      amount: units.toString(),
       mint: asset.kind === "token" ? asset.mint.toBase58() : null,
       decimals,
       label: "Niara Wallet",
       message: note,
     });
-    const chargeLink = registered ? `${this.settings.appUrl.replace(/\/+$/, "")}/c/${reference.toBase58()}` : null;
+    if (refused) throw new ConnectorError(`The charge was not created: ${refused} No payment link or QR code was made; nothing can be paid. Try again later or ask the owner to check this agent in the app (Agents).`);
+    this.charges.set(reference.toBase58(), { amount, asset, createdAt: Date.now() });
+    const chargeLink = `${this.settings.appUrl.replace(/\/+$/, "")}/c/${reference.toBase58()}`;
+    const url = requestUrl ?? transferUrl;
+    const png = await QRCode.toDataURL(url, { errorCorrectionLevel: url.length > 300 ? "L" : "M", margin: 2, width: 360 });
 
     const label = asset.kind === "sol" ? "SOL" : "USDT";
     const warnings: string[] = [];
@@ -590,9 +593,7 @@ export class NiaraAgent {
         requestUrl ? `Solana Pay link (transaction request, works in Phantom and other Solana Pay wallets): ${url}` : `Solana Pay link: ${url}`,
         ...(requestUrl ? [`Transfer link (for wallets that build the transfer themselves): ${transferUrl}`] : []),
         `Reference: ${reference.toBase58()}`,
-        ...(chargeLink
-          ? [`Charge link to share (never expires; it closes when paid or when the owner revokes it): ${chargeLink}`]
-          : ["This charge could not be saved in the owner's charge list (the app was not reachable, or this agent is not active on the wallet). The links above still work."]),
+        `Charge link to share (never expires; it closes when paid or when the owner revokes it): ${chargeLink}`,
         "Show the QR code or give the link to the payer. Use check_payment with this reference to see whether it was paid.",
         ...warnings,
       ].join("\n"),
@@ -601,7 +602,7 @@ export class NiaraAgent {
         kind: requestUrl ? "transaction-request" : "transfer-request",
         transferUrl,
         reference: reference.toBase58(),
-        registered,
+        registered: true,
         chargeLink,
         amount,
         asset: label,
@@ -720,25 +721,38 @@ export class NiaraAgent {
     return local ?? null;
   }
 
-  /** Registers a charge in the owner's list with this agent's signature. false when the app refuses or cannot be reached. */
-  private async registerCharge(wallet: PublicKey, fields: ChargeFields): Promise<boolean> {
+  /** Registers a charge in the owner's list with this agent's signature. null when registered, else why not (one sentence). */
+  private async registerCharge(wallet: PublicKey, fields: ChargeFields): Promise<string | null> {
     const base = this.settings.appUrl.replace(/\/+$/, "");
     const post = (path: string, body: unknown) =>
       this.fetchImpl(`${base}${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(5000) });
+    const refusal = async (r: Response) => {
+      const e = ((await r.json().catch(() => ({}))) as { error?: unknown }).error;
+      return typeof e === "string" && e ? e.slice(0, 200) : `HTTP ${r.status}`;
+    };
+    let n: Response;
     try {
-      const n = await post("/api/charges/nonce", { wallet: wallet.toBase58() });
-      if (!n.ok) return false;
-      const { nonce } = (await n.json()) as { nonce?: string };
-      if (typeof nonce !== "string") return false;
-      const at = Math.floor(Date.now() / 1000);
-      const message = chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, action: "create", fields, nonce, at });
-      const signature = ed25519.sign(message, this.keypair.secretKey.subarray(0, 32));
-      const r = await post("/api/charges", { wallet: wallet.toBase58(), nonce, at, fields, proof: { kind: "agent", agent: this.agentKey.toBase58(), signature: toBase64Url(signature) } });
-      if (!r.ok) this.log(`create_charge: the app did not register the charge (HTTP ${r.status})`);
-      return r.ok;
+      n = await post("/api/charges/nonce", { wallet: wallet.toBase58() });
     } catch {
-      return false;
+      this.log("create_charge: the app could not be reached");
+      return `the Niara app (${base}) could not be reached.`;
     }
+    if (!n.ok) return `the Niara app did not answer (${await refusal(n)}).`;
+    const { nonce } = (await n.json().catch(() => ({}))) as { nonce?: string };
+    if (typeof nonce !== "string") return "the Niara app gave no approval nonce.";
+    const at = Math.floor(Date.now() / 1000);
+    const message = chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, action: "create", fields, nonce, at });
+    const signature = ed25519.sign(message, this.keypair.secretKey.subarray(0, 32));
+    let r: Response;
+    try {
+      r = await post("/api/charges", { wallet: wallet.toBase58(), nonce, at, fields, proof: { kind: "agent", agent: this.agentKey.toBase58(), signature: toBase64Url(signature) } });
+    } catch {
+      return `the Niara app (${base}) could not be reached.`;
+    }
+    if (r.ok) return null;
+    const why = await refusal(r);
+    this.log(`create_charge: the app refused the charge (${why})`);
+    return `the Niara app refused it (${why}).`;
   }
 
   // ------------------------------------------------------------------ recent_activity
