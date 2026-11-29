@@ -173,7 +173,7 @@ Configuration for Claude Desktop and Gemini CLI, the tool descriptions and the c
 
 ## Roadmap
 
-- A hosted connector inside LLM chats (Claude, ChatGPT, Gemini, Grok). It changes the trust model, because the agent key would live on a Niara server: Niara would hold a limited agent key, never the owner's passkey and never more than the on-chain policy allows.
+- A hosted connector inside LLM chats (Claude, ChatGPT, Gemini, Grok) and on WhatsApp. It is a design only, not built. The design replaces an earlier idea in which a Niara server would hold a limited agent key: **Niara will hold no key that can move user funds.** By default the hosted server only proposes (it returns an approval link and a QR code that the owner approves with a passkey); an optional device signer keeps the agent key on a device the user controls. See [docs/hosted-connector-design.md](docs/hosted-connector-design.md).
 - Approvals over WhatsApp. Today the approval link can be forwarded to WhatsApp; approving from inside it is not built.
 - Receipts on Niara Register.
 

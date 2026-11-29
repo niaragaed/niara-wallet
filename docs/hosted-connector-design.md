@@ -182,14 +182,15 @@ stay the same: `wallet_status`, `pay`, `create_charge`, `check_payment`,
   only a `wa.me` link exists); `wallet_status` can no longer describe "this
   agent's policy", because there is no agent key; it will describe the wallet
   and whether Mode B is on.
-- **The agent signature question.** Today the approval payload is signed by the
-  agent's key (`lib/approval.ts`). With no key on the server there is nothing to
-  sign it with. Requirement 4b (verify the agent's signature in the browser)
-  therefore only applies when a signer exists, which is Mode B. For Mode A the
-  options are an unsigned proposal clearly labelled as such on the page, or a
-  different proposer identity. That choice is open (section 9). Note the
-  consequence of the unsigned option: anyone who knows a wallet address could
-  craft an approval link for it; the passkey approval remains the only gate.
+- **Who signs the proposal (decided).** Today the approval payload is signed by
+  the agent's key (`lib/approval.ts`). In Mode A **nobody signs the proposal**,
+  because the server holds no key. The approval page will label such a request
+  "not verified" and will rely on decoding the exact bytes the passkey signs
+  (7.2), not on an agent signature. Requirement 4b's signature check therefore
+  applies only where a signer exists, which is Mode B. Consequence: anyone who
+  knows a wallet address can craft an approval link for it; the passkey approval
+  and the on-page decoding are the only gates. Mode A is not built, so the
+  "not verified" label does not exist yet.
 
 ## 5. Mode B: device signer (optional)
 
@@ -317,11 +318,11 @@ running the page):
 | The mint is shown as `USDT` or a shortened address (`short()`); the row labelled "token" actually shows the action kind. | The **full mint address** is never shown, so a look-alike mint is easy to miss. |
 | The amount is formatted with the decimals read from the chain (`fetchMint`). | The action that gets signed carries the `decimals` from the link. The two can differ; the token program would reject a mismatch, but the page does not show or compare them. |
 | For `updateAgentLimits`, every mint is formatted with the decimals of the **first** mint (`decimals ?? 0`). | Wrong amounts for a policy with more than one mint. |
-| The agent's registration status is shown (registered, revoked, expired, unknown). | The **Approve button stays enabled** for revoked, expired and unknown agents; it is only disabled while the status is loading. |
+| The agent's registration status is shown (registered, revoked, expired, unknown). | **Fixed in the app for revoked and expired agents:** Approve is off and the page says why, in PT and EN. An unregistered ("unknown") agent is still only a warning. The program itself never looks at the proposing agent when the owner approves (measured on a local validator), so this stays a page-level control. |
 | The "expires" row shows the proposal's expiry. | The signed payload's own **nonce and expiry** (created when the user taps approve, `owner.ts`) and the chain tag are not shown. |
 | The agent's note is shown in quotes. | The note is free text from the agent (or the LLM behind it) and is not signed by the passkey; it is not visually marked as untrusted. |
 | A short link opens the page through a server redirect. | For a short link the server sees and serves the request, so the "fragment is never sent to a server" property of a full link does not hold; see the threat model. |
-| An approved link is not marked used. | The same link stays valid until it expires, so a second tap can approve a second payment. (From the code; not tested.) |
+| An approved link is not marked used. | **Fixed in the app (decision 9):** every new proposal carries a reference that is an account of the execute transaction; before enabling Approve the page looks the reference up through `/api/rpc` (newest 20 signatures, any successful transaction means paid) and shows "Payment already made" with the transaction link. If the lookup fails, Approve stays off. Limits: a link issued before this change has no reference and gets a notice instead of a check; the multi-device `/cosign` page does not run this check; the program still keeps no record of a consumed proposal, so a client that skips the page can still approve twice at the next nonce (measured on a local validator). |
 | The OS passkey prompt shows no transaction details; the challenge is an opaque hash. | This cannot be fixed on the page. The page is the **only** place the user reads what they sign, which is why it must be built from the signed bytes. |
 
 ### 7.3 Verifiable front end (4c, decided)
@@ -361,11 +362,12 @@ by the wallet's balance of each asset.
 | **Compromised Niara domain or front end** | Serve a page that shows one payment and asks the passkey to sign another. The passkey signs an opaque hash, so the OS prompt does not reveal the difference. Also serve different pages to different users. | Whatever the user's passkey approvals move: with threshold 1, up to the full balance per approval. With threshold of 2 or more, one fooled device is limited to the daily single-approval allowance per asset; a larger transfer needs the user to be fooled on that many devices. | The threshold and the daily allowance (`required_approvals`, `fits_allowance`); the rpId binding only stops *other* domains, not the real one; release hashes help auditors detect it afterwards (7.3). Nothing on-chain stops a fooled user. Independent exit (7.1) does not help here, it helps when the site is *down*. |
 | **Compromised user device in Mode B** | Sign `agent_transfer` with the agent key. Cannot change limits (`AddAgent` and `UpdateAgentLimits` need the threshold of passkeys). Cannot move SOL (agents spend tokens only). If the device also holds a passkey, it can use it only with the unlock and, depending on the threshold, only up to the daily allowance. | Per mint: the daily cap, per-payment maximum, allowed recipients, until the expiry or until revoked; plus the SOL the agent key holds for fees. | `AgentPolicy` limits enforced on-chain (`agent_transfer.rs`); mandatory expiry; revocation with one passkey (`RevokeAgent`); non-extractable key or OS keystore only raises the cost of copying the key, it does not stop a compromised device from asking for signatures. |
 | **Malicious or prompt-injected LLM** | In Mode A: propose payments (any recipient, amount, note) and hand the user a link. In Mode B: also cause device-signed payments inside the limits with no prompt. | Mode A: zero without a user approval. Mode B: the on-chain limits per day and per payment, to the allowed recipients. | Mode A: the user must approve with a passkey on a readable page; proposals expire (`APPROVAL_TTL_SECONDS` 1 hour; short links at most 30 minutes). Mode B: the on-chain limits and an optional recipient allowlist. The tool text asking the model to confirm and to treat content as untrusted is a hint, not a control. |
-| **Leaked short link** | Read the payment details (wallet address, recipient, amount, note) for up to 30 minutes. Cannot approve: that needs a passkey of that wallet, and the page refuses another wallet's request. | **Zero** funds; a privacy leak. | The link authorizes nothing (`lib/short-link.ts`); the 30-minute TTL; the 47-bit random id. `GET /a/<id>` has no rate limit today, only creation is limited. A leaked link that the owner approves twice can pay twice (7.2). |
+| **Leaked short link** | Read the payment details (wallet address, recipient, amount, note) for up to 30 minutes. Cannot approve: that needs a passkey of that wallet, and the page refuses another wallet's request. | **Zero** funds; a privacy leak. | The link authorizes nothing (`lib/short-link.ts`); the 30-minute TTL; the 47-bit random id. `GET /a/<id>` has no rate limit today, only creation is limited. Once the owner has approved a request carrying a reference, the approval page and `/a/<id>` refuse a second approval (7.2). |
 
 ## 9. Open decisions
 
-None of these has a chosen value. No recommended values are given.
+Items 6 and 9 are decided and kept here for the record. The others have no chosen
+value, and no recommended values are given.
 
 1. **Mode B device option:** browser/PWA with a non-extractable key, or a
    desktop/phone daemon (section 5.1), or both.
@@ -379,16 +381,21 @@ None of these has a chosen value. No recommended values are given.
    token lifetime, and what the server stores for this (section 4).
 5. **Where release hashes are published,** and who holds the key that signs a
    release manifest, if any.
-6. **Who signs the approval payload in Mode A,** given that the server holds no
-   key (section 4), or whether an unsigned proposal is acceptable.
+6. **Decided: who signs the approval payload in Mode A.** Nobody does. The page
+   labels the request "not verified" and relies on decoding the exact signed
+   bytes (section 4, 7.2).
 7. **WhatsApp delivery:** which channel and provider, how a user binds their
    number to a wallet, and how a PNG is sent. Meta's current terms for business
    messaging have not been checked for this document.
 8. **Mode B relay and fees:** how requests reach the device (push, long poll,
    socket) and who pays the network fee for device-signed payments.
-9. **Single-use approvals:** whether an approved link must be marked used so it
-   cannot pay twice (7.2).
-10. **Open-source license** for the repository (4c).
+9. **Decided: approved links become single use.** Checked on-chain by the
+   proposal's reference, with an Upstash marker as a cache written only after the
+   server itself found the payment on-chain. Implemented in the app for requests
+   that carry a reference (7.2); not a program change.
+10. **Open-source license** for the repository (4c). Still open. All Niara
+    repositories are public (stated by the founder; not verified from this
+    repository), but no `LICENSE` file exists yet, so no license has been granted.
 11. **Mode C:** whether it is ever built (demand for agents with no user device).
 
 ## 10. Out of scope

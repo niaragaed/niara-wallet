@@ -283,7 +283,7 @@ Do not set `"trust": true`: it would skip the client's confirmation before each 
 
 ### Hosted connector for ChatGPT and Grok: planned
 
-ChatGPT and Grok connect to MCP servers over the internet, not to a program on your machine, so they need a hosted connector. That changes the trust model: the agent key would have to live on a Niara server, so **Niara would hold a limited agent key** (not the owner's passkey, and never more than the on-chain policy allows). It is planned, not built. Until then the connector runs locally and the key stays on your machine.
+ChatGPT and Grok connect to MCP servers over the internet, not to a program on your machine, so they need a hosted connector. It is **planned, not built**. An earlier plan had a Niara server hold a limited agent key; that plan is replaced. The current design is that **Niara holds no key that can move user funds**: by default the hosted server only proposes a payment (an approval link and a QR code that the owner approves with a passkey), and an optional device signer keeps the agent key on a device the user controls. The details, the threat model and the open decisions are in [hosted-connector-design.md](hosted-connector-design.md). Until it exists, the connector runs locally and the key stays on your machine.
 
 ### Test
 
