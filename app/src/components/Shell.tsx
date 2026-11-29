@@ -61,6 +61,7 @@ export function Shell() {
     { href: "/", label: t.nav.home },
     { href: "/pay", label: t.nav.pay },
     { href: "/receive", label: t.nav.receive },
+    { href: "/charges", label: t.nav.charges },
     { href: "/agents", label: t.nav.agents },
     { href: "/settings", label: t.nav.settings },
   ];

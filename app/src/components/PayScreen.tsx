@@ -62,13 +62,20 @@ export function PayScreen({ session }: { session: Session }) {
     if (!reference) return;
     let live = true;
     const d = draft!;
-    verifyPayment(connection(), {
-      reference,
-      recipient: d.request.recipient,
-      asset: d.token ? { kind: "token", mint: d.token.mint, tokenProgram: d.token.tokenProgram } : { kind: "sol" },
-      amount: d.fixedAmount,
-    }).then(
-      (r) => live && setLookup({ key: lookupKey, value: { kind: "result", ...r } }),
+    (async (): Promise<RefState> => {
+      const v = await verifyPayment(connection(), {
+        reference,
+        recipient: d.request.recipient,
+        asset: d.token ? { kind: "token", mint: d.token.mint, tokenProgram: d.token.tokenProgram } : { kind: "sol" },
+        amount: d.fixedAmount,
+      });
+      if (v.state === "paid") return { kind: "result", ...v };
+      // A charge its owner revoked (charge registry; a reference it does not know is an ordinary link).
+      const registered = await fetchPublicCharge(reference);
+      if (registered?.status === "revoked") return { kind: "cancelled" };
+      return { kind: "result", ...v };
+    })().then(
+      (r) => live && setLookup({ key: lookupKey, value: r }),
       () => live && setLookup({ key: lookupKey, value: { kind: "error" } }),
     );
     return () => {
@@ -389,6 +396,13 @@ export function PayScreen({ session }: { session: Session }) {
               <Notice kind="warning">
                 <span data-testid="pay-already-paid">
                   <strong>{t.common.alreadyPaid}.</strong> {t.pay.alreadyPaidText} <TxLink signature={paidSignature} />
+                </span>
+              </Notice>
+            ) : null}
+            {!sent && block === "cancelled" ? (
+              <Notice kind="error">
+                <span data-testid="pay-charge-cancelled">
+                  <strong>{t.common.chargeCancelled}.</strong> {t.pay.chargeCancelledText}
                 </span>
               </Notice>
             ) : null}

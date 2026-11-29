@@ -201,3 +201,48 @@ test("a charge closes only on a valid payment or a revocation; a payment after r
   assert.equal(finalFor({ revokedAt: NOW }, { signature: "s", blockTime: NOW + 5 }, 2, NOW).state, "paid-after-revocation");
   assert.equal(finalFor({ revokedAt: NOW }, { signature: "s", blockTime: NOW - 5 }, 1, NOW).state, "paid", "paid before the owner revoked it");
 });
+
+test("checkCharges: an invalid payment leaves the charge open; a valid one after revocation is cached as paid after revocation", async () => {
+  const { checkCharges } = await import("../src/lib/server/charges-api.ts");
+  const { fakeTx } = await import("./fake-tx.ts");
+  const { associatedTokenAddress } = await import("../src/lib/spl.ts");
+  const T22 = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
+  const f = fields();
+  const mint = new PublicKey(f.mint!);
+  const n = await nonce();
+  await createCharge(deps(), { wallet: wallet.toBase58(), nonce: n, fields: f, proof: await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, action: "create", fields: f, nonce: n })) });
+  const payer = Keypair.generate().publicKey;
+  const ata = associatedTokenAddress(wallet, mint, T22);
+  const ref = new PublicKey(f.reference);
+  const pays = (amount: bigint, at: number) => fakeTx({ keys: [payer, ata, ref], blockTime: at, tokens: [{ index: 0, mint, owner: payer, pre: 10n ** 9n, post: 10n ** 9n - amount }, { index: 1, mint, owner: wallet, pre: 0n, post: amount }] });
+  let txs: { signature: string; tx: ReturnType<typeof fakeTx> }[] = [{ signature: "short", tx: pays(1n, NOW) }];
+  const conn = {
+    ...chain(policyData(BigInt(NOW + 3600), false)),
+    async getAccountInfo(key: PublicKey) {
+      if (key.equals(mint)) return { owner: T22, data: Buffer.alloc(82), lamports: 1, executable: false };
+      return chain(null).getAccountInfo(key);
+    },
+    async getSignaturesForAddress() {
+      return [...txs].reverse().map((t) => ({ signature: t.signature, err: null }));
+    },
+    async getTransaction(sig: string) {
+      return txs.find((t) => t.signature === sig)?.tx ?? null;
+    },
+  } as unknown as Connection;
+  const check = async () => ((await checkCharges({ connection: conn, nowSec: NOW + 100 }, wallet.toBase58(), { references: [f.reference] })).body.results as { verdict: string; charge: { final: unknown; revokedAt: number | null } }[])[0]!;
+
+  const first = await check();
+  assert.equal(first.verdict, "invalid");
+  assert.equal(first.charge.final, null, "a wrong amount does not close the charge");
+  assert.equal(((await publicCharge(f.reference)).body.charge as { status: string }).status, "open");
+
+  const k = await nonce();
+  await changeCharge(deps(), f.reference, { action: "revoke", wallet: wallet.toBase58(), nonce: k, proof: await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, action: "revoke", reference: f.reference, nonce: k })) });
+  txs = [...txs, { signature: "late", tx: pays(12_500_000n, NOW + 10_000) }];
+  const second = await check();
+  assert.equal(second.verdict, "paid");
+  assert.equal(((await publicCharge(f.reference)).body.charge as { status: string }).status, "paid-after-revocation");
+  // Final: never queried again.
+  const third = (await checkCharges({ connection: conn, nowSec: NOW }, wallet.toBase58(), { references: [f.reference] })).body.results as unknown[];
+  assert.equal(third.length, 0);
+});

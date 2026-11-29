@@ -153,6 +153,7 @@ test("a charge opened to be paid follows the same rule", () => {
   assert.equal(chargeBlock(paid), "paid");
   assert.equal(chargeBlock({ kind: "error" }), "check-failed");
   assert.equal(chargeBlock({ kind: "checking" }), "loading");
+  assert.equal(chargeBlock({ kind: "cancelled" }), "cancelled", "a charge its owner revoked");
 });
 
 test("agent standing from the on-chain policy", () => {

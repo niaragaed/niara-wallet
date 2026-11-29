@@ -12,6 +12,11 @@ import { buildPayTransaction, parseAccount } from "@/lib/server/pay-transaction"
 import { clientIp, ensureDevnet, serverConnection } from "@/lib/server/env";
 import { hit } from "@/lib/server/rate-limit";
 import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
+import { getCharge } from "@/lib/server/charge-store";
+import { chargeStatus } from "@/lib/charges";
+
+/** What wallets show when a revoked charge is scanned. */
+const CHARGE_CANCELLED = "Charge cancelled: the owner cancelled this charge. Do not pay it. / Cobrança cancelada: o dono cancelou esta cobrança.";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -71,6 +76,16 @@ export async function POST(request: Request) {
 
   try {
     await ensureDevnet();
+    // A charge its owner revoked is refused (charge registry). A reference it does not know is an
+    // ordinary Solana Pay charge. Fails closed: if the registry cannot answer, nothing is built.
+    let registered;
+    try {
+      registered = await getCharge(params.reference.toBase58());
+    } catch (e) {
+      console.error("pay: charge registry unavailable", e);
+      return fail("registry-unavailable", "Could not check this charge; try again in a moment.", 503);
+    }
+    if (registered && chargeStatus(registered) === "revoked") return json({ error: "charge-cancelled", message: CHARGE_CANCELLED }, 410);
     return json(await buildPayTransaction(serverConnection(), params, account));
   } catch (e) {
     if (e instanceof NotDevnetError) return json({ error: NOT_DEVNET_MESSAGE, message: NOT_DEVNET_MESSAGE }, 503);

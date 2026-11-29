@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { CheckCircle2, Loader2 } from "lucide-react";
 import { Keypair, type PublicKey } from "@solana/web3.js";
 import { SOL_DECIMALS, USDT_DECIMALS, USDT_MINT, USDT_SYMBOL } from "@/lib/config";
@@ -140,6 +141,11 @@ export function ReceiveScreen({ session }: { session: Session }) {
   return (
     <div className="space-y-6">
       <PageTitle>{t.receive.title}</PageTitle>
+      <p className="text-sm">
+        <Link href="/charges" className="text-accent-cyan hover:underline" data-testid="receive-my-charges">
+          {t.charges.myCharges}
+        </Link>
+      </p>
       <div className="grid gap-6 md:grid-cols-2">
         <Card title={t.receive.staticTitle}>
           <p className="mb-4 text-sm text-text-secondary">{t.receive.staticText}</p>

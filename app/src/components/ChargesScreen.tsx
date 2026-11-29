@@ -1,0 +1,216 @@
+"use client";
+
+// /charges: the owner's charges (lib/charges.ts), from the registry. Open and revoked charges are
+// checked against the chain only while this screen is open, through the /api/rpc proxy; a final
+// state (paid, paid after revocation) is then verified and cached by the server, and never
+// queried again. An invalid payment (other amount, mint or recipient) does not close a charge:
+// it stays Open and the invalid payment is shown next to it.
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { PublicKey } from "@solana/web3.js";
+import { connection, fetchMint } from "@/lib/chain";
+import { SOL_DECIMALS, USDT_MINT, USDT_SYMBOL } from "@/lib/config";
+import { chargeStatus, type ChargeRecord } from "@/lib/charges";
+import { ChargesApiError, changeCharge, checkChargesOnServer, fetchCharges, openChargesSession } from "@/lib/charges-client";
+import { errorText } from "@/lib/error-text";
+import { verifyPayment, type PaymentVerdict } from "@/lib/payment-proof";
+import { startPolling } from "@/lib/rpc/poll";
+import { formatUnits } from "@/lib/units";
+import type { Session } from "@/lib/session";
+import { useI18n } from "./providers";
+import { Button, Card, Mono, Notice, PageTitle, TxLink, short } from "./ui";
+
+type Live = Record<string, PaymentVerdict>;
+
+async function liveVerdict(c: ChargeRecord): Promise<PaymentVerdict> {
+  const asset = c.mint === null ? ({ kind: "sol" } as const) : { kind: "token" as const, mint: new PublicKey(c.mint), tokenProgram: (await fetchMint(new PublicKey(c.mint))).tokenProgram };
+  return verifyPayment(connection(), { reference: new PublicKey(c.reference), recipient: new PublicKey(c.wallet), asset, amount: BigInt(c.amount) });
+}
+
+export function ChargesScreen({ session }: { session: Session }) {
+  const { t, lang } = useI18n();
+  const [charges, setCharges] = useState<ChargeRecord[] | null>(null);
+  const [needsSession, setNeedsSession] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [live, setLive] = useState<Live>({});
+  const [checkFailed, setCheckFailed] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const list = await fetchCharges();
+      setCharges(list.filter((c) => c.wallet === session.wallet.toBase58()));
+      setNeedsSession(false);
+    } catch (e) {
+      if (e instanceof ChargesApiError && e.status === 401) setNeedsSession(true);
+      else setError(errorText(e, t));
+    }
+  }, [session.wallet, t]);
+
+  useEffect(() => {
+    let live = true;
+    fetchCharges().then(
+      (list) => {
+        if (!live) return;
+        setCharges(list.filter((c) => c.wallet === session.wallet.toBase58()));
+        setNeedsSession(false);
+      },
+      (e) => {
+        if (!live) return;
+        if (e instanceof ChargesApiError && e.status === 401) setNeedsSession(true);
+        else setError(errorText(e, t));
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [session.wallet, t]);
+
+  // Only charges that are not final are looked at, only while the screen is open.
+  const pending = (charges ?? []).filter((c) => c.final === null).map((c) => c.reference).join(",");
+  useEffect(() => {
+    if (!charges || !pending) return;
+    const todo = charges.filter((c) => c.final === null);
+    const stop = startPolling(async () => {
+      try {
+        const results = await Promise.all(todo.map(async (c) => [c.reference, await liveVerdict(c)] as const));
+        setLive((cur) => ({ ...cur, ...Object.fromEntries(results) }));
+        setCheckFailed(false);
+        const paid = results.filter(([, v]) => v.state === "paid").map(([r]) => r);
+        if (paid.length) {
+          // The server checks the chain itself before caching a final state.
+          const checked = await checkChargesOnServer(paid);
+          setCharges((cur) => (cur ?? []).map((c) => checked.find((x) => x.reference === c.reference)?.charge ?? c));
+        }
+      } catch {
+        setCheckFailed(true);
+      }
+    }, 10_000);
+    return stop;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pending]);
+
+  async function openList() {
+    setBusy("session");
+    setError(null);
+    try {
+      await openChargesSession(session);
+      await load();
+    } catch (e) {
+      setError(errorText(e, t));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function act(c: ChargeRecord, action: "revoke" | "delete") {
+    setBusy(c.reference);
+    setError(null);
+    setNotice(null);
+    try {
+      const updated = await changeCharge(session, c.reference, action);
+      setCharges((cur) => (action === "delete" ? (cur ?? []).filter((x) => x.reference !== c.reference) : (cur ?? []).map((x) => (x.reference === c.reference ? updated : x))));
+      setNotice(action === "revoke" ? t.charges.revoked : t.charges.removed);
+    } catch (e) {
+      setError(errorText(e, t));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const amountText = (c: ChargeRecord) => {
+    const symbol = c.mint === null ? "SOL" : c.mint === USDT_MINT.toBase58() ? USDT_SYMBOL : short(c.mint);
+    return `${formatUnits(BigInt(c.amount), c.mint === null ? SOL_DECIMALS : c.decimals)} ${symbol}`;
+  };
+  const date = (sec: number) => new Date(sec * 1000).toLocaleString(lang === "pt" ? "pt-BR" : "en-US");
+
+  return (
+    <div className="mx-auto max-w-2xl space-y-6">
+      <PageTitle sub={t.charges.intro}>{t.charges.title}</PageTitle>
+      <Notice kind="info">
+        <span data-testid="charges-transfer-note">{t.charges.transferNote}</span>
+      </Notice>
+      {error ? <Notice kind="error">{error}</Notice> : null}
+      {notice ? (
+        <Notice kind="success">
+          <span data-testid="charges-notice">{notice}</span>
+        </Notice>
+      ) : null}
+      {checkFailed ? <Notice kind="warning">{t.charges.checkFailed}</Notice> : null}
+
+      {needsSession ? (
+        <Card>
+          <p className="mb-4 text-sm text-text-secondary">{t.charges.openHint}</p>
+          <Button onClick={openList} busy={busy === "session"} data-testid="charges-open">
+            {t.charges.openList}
+          </Button>
+        </Card>
+      ) : charges === null ? (
+        <p className="text-sm">{t.common.loading}</p>
+      ) : charges.length === 0 ? (
+        <Card>
+          <p className="text-sm text-text-secondary" data-testid="charges-empty">
+            {t.charges.empty} <Link href="/receive" className="text-accent-cyan hover:underline">{t.nav.receive}</Link>
+          </p>
+        </Card>
+      ) : (
+        <ul className="space-y-3" data-testid="charges-list">
+          {charges.map((c) => {
+            const status = chargeStatus(c);
+            const v = live[c.reference];
+            const invalid = v && v.state !== "unpaid" ? v.invalid : [];
+            return (
+              <li key={c.reference} data-testid="charge-row" data-reference={c.reference} data-status={status}>
+                <Card>
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <p className="text-lg font-semibold">
+                        <Mono>{amountText(c)}</Mono>
+                      </p>
+                      <p className="text-sm text-text-secondary">
+                        {c.label}
+                        {c.message ? ` · ${c.message}` : ""}
+                      </p>
+                      <p className="text-xs text-text-muted">
+                        {date(c.createdAt)} · {c.createdBy.kind === "owner" ? t.charges.byYou : t.charges.byAgent(short(c.createdBy.agent))}
+                      </p>
+                    </div>
+                    <span className="rounded-sm bg-bg-base px-2 py-1 text-xs font-semibold" data-testid="charge-status">
+                      {t.charges.status[status]}
+                    </span>
+                  </div>
+                  {c.final ? (
+                    <p className="mt-2 text-sm">
+                      <TxLink signature={c.final.signature} />
+                      {c.final.payments > 1 ? <span className="block text-xs text-text-muted" data-testid="charge-payments">{t.charges.payments(c.final.payments)}</span> : null}
+                    </p>
+                  ) : null}
+                  {invalid.length > 0 ? (
+                    <div className="mt-2">
+                      <Notice kind="warning">
+                        <span data-testid="charge-invalid">{t.charges.invalid(invalid.length)}</span> <TxLink signature={invalid[0]!} />
+                      </Notice>
+                    </div>
+                  ) : null}
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {status === "open" ? (
+                      <Button variant="secondary" onClick={() => act(c, "revoke")} busy={busy === c.reference} disabled={busy !== null} data-testid="charge-revoke">
+                        {t.charges.revoke}
+                      </Button>
+                    ) : (
+                      <Button variant="ghost" onClick={() => act(c, "delete")} busy={busy === c.reference} disabled={busy !== null} data-testid="charge-delete">
+                        {t.charges.remove}
+                      </Button>
+                    )}
+                    <Mono className="self-center text-xs text-text-muted">{short(c.reference, 6)}</Mono>
+                  </div>
+                </Card>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
