@@ -6,7 +6,7 @@ import { SOL_DECIMALS, USDT_MINT, USDT_SYMBOL } from "@/lib/config";
 import { aliasesOf, connection, fetchMint } from "@/lib/chain";
 import { decodeAgentPolicy } from "@/lib/accounts";
 import { ApprovalError, decodeProposal, type Proposal } from "@/lib/approval";
-import { approveBlock, type AgentStatus, type RefState } from "@/lib/approval-gate";
+import { agentStatusOf, approveBlock, type AgentStatus, type RefState } from "@/lib/approval-gate";
 import { checkReference } from "@/lib/reference";
 import { errorText } from "@/lib/error-text";
 import { PROGRAM_ID, agentPda } from "@/lib/niara";
@@ -71,11 +71,7 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
     let live = true;
     (async () => {
       const info = await connection().getAccountInfo(agentPda(session.wallet, proposal.agent));
-      let status: AgentStatus = "unknown";
-      if (info && info.owner.equals(PROGRAM_ID)) {
-        const pol = decodeAgentPolicy(info.data);
-        status = pol.revoked ? "revoked" : pol.expiresAt < BigInt(Math.floor(Date.now() / 1000)) ? "expired" : "registered";
-      }
+      const status = agentStatusOf(info && info.owner.equals(PROGRAM_ID) ? decodeAgentPolicy(info.data) : null, Math.floor(Date.now() / 1000));
       if (live) setAgentStatus(status);
       const a = proposal.action;
       if (a.kind === "transferToken") {

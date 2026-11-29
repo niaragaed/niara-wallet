@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Keypair } from "@solana/web3.js";
 import { REFERENCE_LOOKUP_LIMIT, checkReference, type SignatureSource } from "../src/lib/reference.ts";
-import { approveBlock, chargeBlock, type RefState } from "../src/lib/approval-gate.ts";
+import { agentStatusOf, approveBlock, chargeBlock, type RefState } from "../src/lib/approval-gate.ts";
 import { PAID_MARKER_TTL_SEC, getPaid, markPaid } from "../src/lib/server/short-store.ts";
 
 // No Upstash variables in the unit tests: the in-memory store is used.
@@ -96,4 +96,12 @@ test("a charge opened to be paid follows the same rule", () => {
   assert.equal(chargeBlock(paid), "paid");
   assert.equal(chargeBlock({ kind: "error" }), "check-failed");
   assert.equal(chargeBlock({ kind: "checking" }), "loading");
+});
+
+test("agent standing from the on-chain policy", () => {
+  assert.equal(agentStatusOf(null, 100), "unknown");
+  assert.equal(agentStatusOf({ revoked: false, expiresAt: 200n }, 100), "registered");
+  assert.equal(agentStatusOf({ revoked: false, expiresAt: 100n }, 100), "registered", "the program allows the second it expires");
+  assert.equal(agentStatusOf({ revoked: false, expiresAt: 99n }, 100), "expired");
+  assert.equal(agentStatusOf({ revoked: true, expiresAt: 200n }, 100), "revoked");
 });

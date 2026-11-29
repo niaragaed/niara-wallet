@@ -7,6 +7,12 @@ import type { ReferenceStatus } from "./reference.ts";
 
 export type AgentStatus = "registered" | "revoked" | "expired" | "unknown";
 
+/** The agent's standing on-chain: `null` is no policy account for this agent on this wallet. */
+export function agentStatusOf(policy: { revoked: boolean; expiresAt: bigint } | null, nowSec: number): AgentStatus {
+  if (!policy) return "unknown";
+  return policy.revoked ? "revoked" : policy.expiresAt < BigInt(nowSec) ? "expired" : "registered";
+}
+
 /** State of the reference lookup. `none`: an older link without a reference; `na`: nothing to look up. */
 export type RefState =
   | { kind: "na" }
