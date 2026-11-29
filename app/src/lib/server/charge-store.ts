@@ -2,10 +2,12 @@
 //   niara-wallet:charges:<wallet>     hash: reference -> ChargeRecord JSON (the owner's list)
 //   niara-wallet:charge:<reference>   string: wallet (lookup by reference, for links and /api/pay)
 //   niara-wallet:charge-nonce:<nonce> string: wallet, 5 minutes, deleted when used (GETDEL)
+//   niara-wallet:agent-names:<wallet> hash: agent -> AgentName JSON (owner-signed labels, lib/agent-names.ts)
 // Without Upstash, this instance's memory is used (local development and tests).
 import "server-only";
 import { randomBytes } from "node:crypto";
 import { CHARGE_NONCE_TTL_SEC, type ChargeRecord } from "../charges.ts";
+import type { AgentName } from "../agent-names.ts";
 import { toBase64Url } from "../bytes.ts";
 import { kv } from "./kv.ts";
 
@@ -92,4 +94,32 @@ export async function consumeNonce(nonce: string, wallet: string): Promise<boole
   const cur = memNonces.get(nonce);
   memNonces.delete(nonce);
   return !!cur && cur.wallet === wallet && cur.expiresAt > Date.now();
+}
+
+const namesKey = (wallet: string) => `niara-wallet:agent-names:${wallet}`;
+const memNames = new Map<string, Map<string, string>>();
+
+/** Stores (or replaces) the owner's signed name for one agent. */
+export async function saveAgentName(n: AgentName): Promise<void> {
+  const done = await kv(["HSET", namesKey(n.wallet), n.agent, JSON.stringify(n)]);
+  if (done) return;
+  const m = memNames.get(n.wallet) ?? new Map<string, string>();
+  m.set(n.agent, JSON.stringify(n));
+  memNames.set(n.wallet, m);
+}
+
+/** Every stored name of `wallet`'s agents, as stored (readers verify them). */
+export async function listAgentNames(wallet: string): Promise<AgentName[]> {
+  const all = await kv(["HGETALL", namesKey(wallet)]);
+  const raws: unknown[] = all ? (Array.isArray(all.result) ? all.result.filter((_, i) => i % 2 === 1) : []) : [...(memNames.get(wallet)?.values() ?? [])];
+  const out: AgentName[] = [];
+  for (const raw of raws) {
+    try {
+      const n = JSON.parse(String(raw)) as AgentName;
+      if (typeof n?.agent === "string" && typeof n.name === "string") out.push(n);
+    } catch {
+      // skip
+    }
+  }
+  return out;
 }

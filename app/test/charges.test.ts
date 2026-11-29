@@ -479,3 +479,37 @@ test("checkPlan: Open charges are polled, Revoked ones checked once (or on Check
   assert.deepEqual(plan.poll.map((c) => c.reference), ["open", "forged-revocation"]);
   assert.deepEqual(plan.once.map((c) => c.reference), ["revoked"]);
 });
+
+// ---- point 6: agent names, signed by the owner and shown only when they verify
+
+test("agent names: set by the owner (session key or passkey), shown only when the signature verifies", async () => {
+  const { agentNameMessage, verifiedAgentNames, MAX_AGENT_NAME_LEN } = await import("../src/lib/agent-names.ts");
+  const { setAgentName, agentNamesFor } = await import("../src/lib/server/charges-api.ts");
+  const key = await openTestSession();
+  const name = async (n: string, signer: "session" | "passkey" | "agent" = "session", at = NOW) => {
+    const k = await nonce();
+    const message = agentNameMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, agent: agent.publicKey, name: n.trim(), at, nonce: k });
+    const proof =
+      signer === "session"
+        ? { kind: "session", delegation: key.delegation, signature: toBase64Url(await signWithSessionKey(key.privateKey, message)) }
+        : signer === "passkey"
+          ? await passkeyProof(message)
+          : agentProof(message);
+    return guard(() => setAgentName(deps(), { wallet: wallet.toBase58(), agent: agent.publicKey.toBase58(), name: n, at, nonce: k, proof }));
+  };
+  const r = await name("Shop assistant");
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const stored = (await agentNamesFor(wallet.toBase58())).body.names as Parameters<typeof verifiedAgentNames>[2];
+  assert.equal((await verifiedAgentNames(chain(null), wallet.toBase58(), stored)).get(agent.publicKey.toBase58()), "Shop assistant");
+  assert.equal((await name("Front desk", "passkey")).status, 200, "a passkey works too");
+
+  // Changed in the store: not shown (the short key is shown instead).
+  const [n] = (await agentNamesFor(wallet.toBase58())).body.names as typeof stored;
+  for (const bad of [{ ...n!, name: "Niara Support" }, { ...n!, agent: Keypair.generate().publicKey.toBase58() }, { ...n!, wallet: Keypair.generate().publicKey.toBase58() }]) {
+    assert.equal((await verifiedAgentNames(chain(null), bad.wallet, [bad])).size, 0, JSON.stringify(bad.name));
+  }
+  // The agent itself may not name itself; at most 32 characters.
+  assert.match(String((await name("Totally the owner", "agent")).body.error), /only the wallet's owner/);
+  assert.match(String((await name("x".repeat(MAX_AGENT_NAME_LEN + 1))).body.error), /at most 32/);
+  assert.equal((await name("x".repeat(MAX_AGENT_NAME_LEN))).status, 200);
+});

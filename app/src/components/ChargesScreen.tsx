@@ -16,7 +16,7 @@ import { connection, fetchMint } from "@/lib/chain";
 import { SOL_DECIMALS, USDT_MINT, USDT_SYMBOL } from "@/lib/config";
 import { chargeStatus, checkPlan, type ChargeRecord } from "@/lib/charges";
 import { cachedReader, checkRecord, verifiedStatus, type RecordCheck } from "@/lib/charge-verify";
-import { ChargesApiError, changeCharge, checkChargesOnServer, fetchCharges, openChargesSession } from "@/lib/charges-client";
+import { ChargesApiError, changeCharge, checkChargesOnServer, fetchAgentNames, fetchCharges, openChargesSession } from "@/lib/charges-client";
 import { errorText } from "@/lib/error-text";
 import { verifyPayment, type PaymentVerdict } from "@/lib/payment-proof";
 import { startPolling } from "@/lib/rpc/poll";
@@ -41,6 +41,8 @@ export function ChargesScreen({ session }: { session: Session }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [live, setLive] = useState<Live>({});
   const [checkFailed, setCheckFailed] = useState(false);
+  /** The owner's names for its agents whose signature verifies; otherwise the short key is shown. */
+  const [agentNames, setAgentNames] = useState<Map<string, string>>(new Map());
   /** Proof checks by reference; "error" when the chain could not be read (shown as not checked yet). */
   const [proofs, setProofs] = useState<Record<string, RecordCheck | "error">>({});
 
@@ -88,6 +90,18 @@ export function ChargesScreen({ session }: { session: Session }) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [listKey]);
+  const hasAgentCharges = (charges ?? []).some((c) => c.createdBy.kind === "agent");
+  useEffect(() => {
+    if (!hasAgentCharges) return;
+    let live = true;
+    fetchAgentNames(session, cachedReader(connection())).then(
+      (m) => live && setAgentNames(m),
+      () => live && setAgentNames(new Map()),
+    );
+    return () => {
+      live = false;
+    };
+  }, [hasAgentCharges, session]);
   const checkOf = (c: ChargeRecord): RecordCheck | null => {
     const v = proofs[c.reference];
     return v && v !== "error" ? v : null;
@@ -235,7 +249,11 @@ export function ChargesScreen({ session }: { session: Session }) {
                         {c.message ? ` · ${c.message}` : ""}
                       </p>
                       <p className="text-xs text-text-muted">
-                        {date(c.createdAt)} · {c.createdBy.kind === "owner" ? t.charges.byYou : t.charges.byAgent(short(c.createdBy.agent))}
+                        {date(c.createdAt)} · {c.createdBy.kind === "owner"
+                          ? t.charges.byYou
+                          : agentNames.get(c.createdBy.agent)
+                            ? <span data-testid="charge-agent-name">{t.charges.byNamedAgent(agentNames.get(c.createdBy.agent)!, short(c.createdBy.agent))}</span>
+                            : t.charges.byAgent(short(c.createdBy.agent))}
                       </p>
                     </div>
                     <span className="rounded-sm bg-bg-base px-2 py-1 text-xs font-semibold" data-testid="charge-status">

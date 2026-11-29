@@ -4,7 +4,10 @@ import { useCallback, useEffect, useState } from "react";
 import { Bot, Plus } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { USDT_MINT, USDT_SYMBOL } from "@/lib/config";
-import { agentsOf, fetchMint, resolveAlias, type AgentEntry } from "@/lib/chain";
+import { agentsOf, connection, fetchMint, resolveAlias, type AgentEntry } from "@/lib/chain";
+import { fetchAgentNames, setAgentName } from "@/lib/charges-client";
+import { cachedReader } from "@/lib/charge-verify";
+import { MAX_AGENT_NAME_LEN, verifiedAgentNames } from "@/lib/agent-names";
 import { spentToday } from "@/lib/accounts";
 import { errorText } from "@/lib/error-text";
 import { normalizeHandle, type AgentLimits } from "@/lib/niara";
@@ -61,6 +64,45 @@ export function AgentsScreen({ session }: { session: Session }) {
   const [pending, setPending] = useState<NeedsApproval | null>(null);
   /** When the list was read (statuses and today's spending are relative to it). */
   const [now, setNow] = useState(0);
+  /** The owner's names for its agents, only those whose signature verifies (lib/agent-names.ts). */
+  const [names, setNames] = useState<Map<string, string>>(new Map());
+  const [nameDraft, setNameDraft] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    let live = true;
+    fetchAgentNames(session, cachedReader(connection())).then(
+      (m) => live && setNames(m),
+      () => live && setNames(new Map()),
+    );
+    return () => {
+      live = false;
+    };
+  }, [session]);
+
+  async function saveName(agent: string) {
+    setBusy(`name:${agent}`);
+    setError(null);
+    try {
+      const n = await setAgentName(session, agent, nameDraft[agent] ?? names.get(agent) ?? "");
+      // Shown only once its signature verifies, like every name read back from the store.
+      const ok = await verifiedAgentNames(cachedReader(connection()), session.wallet.toBase58(), [n]);
+      setNames((cur) => {
+        const m = new Map(cur);
+        if (ok.has(agent)) m.set(agent, ok.get(agent)!);
+        else m.delete(agent);
+        return m;
+      });
+      setNameDraft((cur) => {
+        const d = { ...cur };
+        delete d[agent];
+        return d;
+      });
+    } catch (e) {
+      setError(errorText(e, t));
+    } finally {
+      setBusy(null);
+    }
+  }
 
   const fetchAgents = useCallback(async () => {
     const list = await agentsOf(session.wallet);
@@ -312,8 +354,13 @@ export function AgentsScreen({ session }: { session: Session }) {
               return (
                 <li key={a.address.toBase58()} className="space-y-2 py-4" data-testid="agent-item" data-agent={p.agent.toBase58()} data-status={status}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="flex items-center gap-2">
+                    <span className="flex flex-wrap items-center gap-2">
                       <Bot className="h-4 w-4 text-accent-cyan" aria-hidden="true" />
+                      {names.get(p.agent.toBase58()) ? (
+                        <span className="text-sm font-semibold" data-testid="agent-name" title={t.agents.nameIsLabel}>
+                          “{names.get(p.agent.toBase58())}” <span className="text-xs font-normal text-text-muted">({t.agents.yourLabel})</span>
+                        </span>
+                      ) : null}
                       <Mono className="text-sm">{p.agent.toBase58()}</Mono>
                     </span>
                     <span className={`text-xs font-semibold uppercase ${tone}`}>{t.agents.status[status]}</span>
@@ -328,6 +375,20 @@ export function AgentsScreen({ session }: { session: Session }) {
                     {t.agents.recipients}: {p.recipients.length === 0 ? t.agents.anyRecipient : p.recipients.map((r) => short(r.toBase58())).join(", ")} ·{" "}
                     {t.agents.expiresAt(date(p.expiresAt))}
                   </p>
+                  <div className="flex flex-wrap items-end gap-2">
+                    <Field label={t.agents.nameField} hint={t.agents.nameHint(MAX_AGENT_NAME_LEN)}>
+                      <Input
+                        value={nameDraft[p.agent.toBase58()] ?? names.get(p.agent.toBase58()) ?? ""}
+                        onChange={(e) => setNameDraft((cur) => ({ ...cur, [p.agent.toBase58()]: e.target.value }))}
+                        maxLength={MAX_AGENT_NAME_LEN}
+                        placeholder={t.agents.namePlaceholder}
+                        data-testid="agent-name-input"
+                      />
+                    </Field>
+                    <Button variant="ghost" onClick={() => saveName(p.agent.toBase58())} busy={busy === `name:${p.agent.toBase58()}`} disabled={!!busy} data-testid="agent-name-save">
+                      {t.agents.saveName}
+                    </Button>
+                  </div>
                   {status !== "revoked" ? (
                     <div className="flex gap-2">
                       <Button variant="secondary" onClick={() => edit(a)} disabled={!!busy} data-testid="agent-edit">

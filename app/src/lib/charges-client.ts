@@ -4,11 +4,13 @@
 // (charge-session-key.ts): creating a charge inside the session needs no passkey prompt. Without a
 // valid session, creating a charge asks for that one passkey tap first. Revoking and removing
 // always ask for a fresh passkey assertion.
-import type { PublicKey } from "@solana/web3.js";
+import { PublicKey } from "@solana/web3.js";
 import { hex, toBase64Url } from "./bytes.ts";
 import { CHARGE_SESSION_TTL_SEC, chargeChallenge, chargeMessage, delegationMessage, type ChargeAction, type ChargeFields, type ChargeRecord, type PublicCharge, type SessionDelegation } from "./charges.ts";
 import { forgetSessionKey, generateSessionKey, loadSessionKey, saveSessionKey, signWithSessionKey, type ChargeSessionKey } from "./charge-session-key.ts";
 import { getAssertion } from "./passkey.ts";
+import { agentNameMessage, verifiedAgentNames, validateAgentName, type AgentName } from "./agent-names.ts";
+import type { AccountReader } from "./charge-verify.ts";
 import type { Session } from "./session.ts";
 
 export class ChargesApiError extends Error {
@@ -127,4 +129,36 @@ export async function fetchPublicCharge(reference: PublicKey | string): Promise<
     if (e instanceof ChargesApiError && e.status === 404) return null;
     throw e;
   }
+}
+
+/**
+ * Names one agent (a label set by the owner, at most 32 characters; "" clears it). Signed by the
+ * session key when one is valid on this device, otherwise by one passkey assertion.
+ */
+export async function setAgentName(session: Session, agent: string, name: string): Promise<AgentName> {
+  const wallet = session.wallet.toBase58();
+  const clean = validateAgentName(name);
+  const key = await loadSessionKey(wallet, nowSec());
+  const { nonce, chainTag } = await freshNonce(session);
+  const at = nowSec();
+  const message = agentNameMessage({ chainTag, wallet: session.wallet, agent: new PublicKey(agent), name: clean, nonce, at });
+  const proof = key
+    ? { kind: "session" as const, delegation: key.delegation, signature: toBase64Url(await signWithSessionKey(key.privateKey, message)) }
+    : await passkeyOver(session, message);
+  return (await call<{ name: AgentName }>("/api/charges/agent-names", { method: "POST", body: { wallet, agent, name: clean, nonce, at, proof } })).name;
+}
+
+/**
+ * The owner's agent names whose signature verifies against the wallet's on-chain keys, by agent
+ * key. Empty when no list session is open (the short key is shown instead).
+ */
+export async function fetchAgentNames(session: Session, chain: AccountReader): Promise<Map<string, string>> {
+  let names: AgentName[];
+  try {
+    names = (await call<{ names: AgentName[] }>("/api/charges/agent-names")).names;
+  } catch (e) {
+    if (e instanceof ChargesApiError && e.status === 401) return new Map();
+    throw e;
+  }
+  return verifiedAgentNames(chain, session.wallet.toBase58(), names);
 }

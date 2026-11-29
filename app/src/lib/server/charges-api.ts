@@ -22,7 +22,8 @@ import { checkRecord, parseDelegation, parseProof, verifiedStatus, verifyDelegat
 import { toBase64Url } from "../bytes.ts";
 import { DEVNET_CHAIN_TAG } from "../niara.ts";
 import { verifyPayment, type PaymentVerdict } from "../payment-proof.ts";
-import { consumeNonce, getCharge, insertCharge, issueNonce, listCharges, saveCharge } from "./charge-store.ts";
+import { consumeNonce, getCharge, insertCharge, issueNonce, listAgentNames, listCharges, saveAgentName, saveCharge } from "./charge-store.ts";
+import { agentNameMessage, validateAgentName, type AgentName } from "../agent-names.ts";
 import { tokenProgramOf } from "./payment.ts";
 
 export interface ApiResult {
@@ -173,6 +174,31 @@ export async function checkCharges(deps: Deps, wallet: string, body: Record<stri
     results.push({ reference: ref, charge: r, verdict: v.state, invalid: v.state === "unpaid" ? [] : v.invalid, payments: v.state === "paid" ? v.payments.length : 0 });
   }
   return ok({ results });
+}
+
+/**
+ * The owner names one agent (lib/agent-names.ts): signed by a passkey, or by the session key inside
+ * its delegation. An agent can never name itself. An empty name clears it.
+ */
+export async function setAgentName(deps: Deps, body: Record<string, unknown>): Promise<ApiResult> {
+  const wallet = parseKey(body.wallet, "wallet");
+  const agent = parseKey(body.agent, "agent");
+  const name = validateAgentName(body.name);
+  const proof = parseProof(body.proof);
+  if (typeof body.nonce !== "string") throw new ChargeError("nonce: missing");
+  const at = signedAt(deps, body.at);
+  const message = agentNameMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, agent, name, at, nonce: body.nonce });
+  if (!(await consumeNonce(body.nonce, wallet.toBase58()))) throw new ChargeError("this approval was already used or has expired; try again");
+  if (proof.kind === "session" && deps.nowSec > proof.delegation.expiresAt) throw new ChargeError("the 12-hour charges session has ended; approve with your passkey again");
+  await verifyWriteProof(deps.connection, wallet, message, proof, { allowAgent: false, allowSession: true, activeAt: at });
+  const record: AgentName = { wallet: wallet.toBase58(), agent: agent.toBase58(), name, at, nonce: body.nonce, message: toBase64Url(message), proof };
+  await saveAgentName(record);
+  return ok({ name: record }, proof.kind === "passkey" ? record.wallet : undefined);
+}
+
+/** The session wallet's agent names, as stored: the owner's browser shows only those whose signature verifies. */
+export async function agentNamesFor(wallet: string): Promise<ApiResult> {
+  return ok({ names: await listAgentNames(wallet) });
 }
 
 /** Maps a ChargeError to 400; anything else is rethrown. */
