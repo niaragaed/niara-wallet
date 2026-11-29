@@ -25,6 +25,10 @@ import { encodeSolanaPayUrl } from "../../app/src/lib/solana-pay.ts";
 import { associatedTokenAddress, createAtaIdempotentIx } from "../../app/src/lib/spl.ts";
 import { formatUnits, toBaseUnits } from "../../app/src/lib/units.ts";
 import { verifyPayment } from "../../app/src/lib/payment-proof.ts";
+import { chargeMessage, type ChargeFields, type ChargeStatus, type PublicCharge } from "../../app/src/lib/charges.ts";
+import { toBase64Url } from "../../app/src/lib/bytes.ts";
+import { DEVNET_CHAIN_TAG } from "../../client/src/index.ts";
+import { ed25519 } from "@noble/curves/ed25519";
 import {
   aliasesOf,
   assertDevnet,
@@ -63,6 +67,8 @@ interface Charge {
   amount: string;
   asset: Asset;
   createdAt: number;
+  /** From the owner's charge registry, when it was read from there. */
+  status?: ChargeStatus;
 }
 
 export class NiaraAgent {
@@ -548,6 +554,16 @@ export class NiaraAgent {
     const url = requestUrl ?? transferUrl;
     const png = await QRCode.toDataURL(url, { errorCorrectionLevel: url.length > 300 ? "L" : "M", margin: 2, width: 360 });
     this.charges.set(reference.toBase58(), { amount, asset, createdAt: Date.now() });
+    // The owner's charge list (no expiry), proved with this agent's own key; the app checks on-chain that the agent is active.
+    const registered = await this.registerCharge(wallet, {
+      reference: reference.toBase58(),
+      amount: toBaseUnits(amount, decimals).toString(),
+      mint: asset.kind === "token" ? asset.mint.toBase58() : null,
+      decimals,
+      label: "Niara Wallet",
+      message: note,
+    });
+    const chargeLink = registered ? `${this.settings.appUrl.replace(/\/+$/, "")}/c/${reference.toBase58()}` : null;
 
     const label = asset.kind === "sol" ? "SOL" : "USDT";
     const warnings: string[] = [];
@@ -563,6 +579,9 @@ export class NiaraAgent {
         requestUrl ? `Solana Pay link (transaction request, works in Phantom and other Solana Pay wallets): ${url}` : `Solana Pay link: ${url}`,
         ...(requestUrl ? [`Transfer link (for wallets that build the transfer themselves): ${transferUrl}`] : []),
         `Reference: ${reference.toBase58()}`,
+        ...(chargeLink
+          ? [`Charge link to share (never expires; it closes when paid or when the owner revokes it): ${chargeLink}`]
+          : ["This charge could not be saved in the owner's charge list (the app was not reachable, or this agent is not active on the wallet). The links above still work."]),
         "Show the QR code or give the link to the payer. Use check_payment with this reference to see whether it was paid.",
         ...warnings,
       ].join("\n"),
@@ -571,6 +590,8 @@ export class NiaraAgent {
         kind: requestUrl ? "transaction-request" : "transfer-request",
         transferUrl,
         reference: reference.toBase58(),
+        registered,
+        chargeLink,
         amount,
         asset: label,
         wallet: wallet.toBase58(),
@@ -602,6 +623,10 @@ export class NiaraAgent {
         data: { found: false, unknownCharge: true },
       };
     }
+    const revokedNote =
+      charge.status === "revoked" || charge.status === "paid-after-revocation"
+        ? "The owner revoked this charge in the app; a payment that arrives anyway may need a refund."
+        : null;
     const usdt = await this.usdt();
     const meta = charge.asset.kind === "sol" ? null : charge.asset.mint.equals(usdt.mint) ? usdt : await fetchMintMeta(c, charge.asset.mint);
     const decimals = meta ? meta.decimals : SOL_DECIMALS;
@@ -617,10 +642,10 @@ export class NiaraAgent {
     if (verdict.state !== "paid") {
       const invalid = verdict.state === "invalid" ? verdict.invalid.length : 0;
       return {
-        text: invalid
+        text: (invalid
           ? `NOT PAID. Reference used, payment not valid: ${invalid} transaction(s) list this reference but none paid exactly ${charge.amount} ${asset} to the wallet, so they do not count.`
-          : "NOT PAID yet. No transaction with this reference has paid the wallet. Check again in a few seconds.",
-        data: { found: false, transactionsWithoutCredit: invalid, invalidSignatures: verdict.state === "invalid" ? verdict.invalid : [] },
+          : "NOT PAID yet. No transaction with this reference has paid the wallet. Check again in a few seconds.") + (revokedNote ? ` ${revokedNote}` : ""),
+        data: { found: false, revoked: !!revokedNote, transactionsWithoutCredit: invalid, invalidSignatures: verdict.state === "invalid" ? verdict.invalid : [] },
       };
     }
     const row = (p: (typeof verdict.payments)[number]) => ({
@@ -643,8 +668,9 @@ export class NiaraAgent {
           `PAID MORE THAN ONCE: this charge was paid ${payments.length} times. Total received: ${total}.`,
           ...payments.map((p, i) => `${i + 1}. ${p.amount} ${p.asset}${p.from ? ` from ${p.from}` : ""}: ${p.explorer}`),
           "Tell the user: the extra payment(s) were not needed and may need to be refunded by the owner.",
+          ...(revokedNote ? [revokedNote] : []),
         ].join("\n"),
-        data: { found: true, paidMoreThanOnce: true, paymentCount: payments.length, total, payments, ...first },
+        data: { found: true, paidMoreThanOnce: true, revoked: !!revokedNote, paymentCount: payments.length, total, payments, ...first },
       };
     }
     return {
@@ -652,14 +678,52 @@ export class NiaraAgent {
         `PAID: ${first.amount} ${first.asset} received${first.from ? ` from ${first.from}` : ""}, exactly the charge.`,
         `Transaction: ${first.explorer}`,
         ...(verdict.invalid.length ? [`${verdict.invalid.length} other transaction(s) list this reference without paying it; they do not count.`] : []),
+        ...(revokedNote ? [revokedNote] : []),
       ].join("\n"),
-      data: { found: true, paidMoreThanOnce: false, ...first },
+      data: { found: true, paidMoreThanOnce: false, revoked: !!revokedNote, ...first },
     };
   }
 
-  /** What a reference should have paid: a charge made by this process. */
+  /** What a reference should have paid: a charge in the owner's charge registry, or one made by this process. */
   private async chargeOf(reference: PublicKey): Promise<Charge | null> {
-    return this.charges.get(reference.toBase58()) ?? null;
+    const local = this.charges.get(reference.toBase58());
+    try {
+      const res = await this.fetchImpl(`${this.settings.appUrl.replace(/\/+$/, "")}/api/charges/${reference.toBase58()}`, { signal: AbortSignal.timeout(5000) });
+      if (res.ok) {
+        const c = ((await res.json()) as { charge?: PublicCharge }).charge;
+        if (c && c.wallet === (await this.wallet()).toBase58()) {
+          return {
+            amount: formatUnits(BigInt(c.amount), c.decimals).replace(/,/g, ""),
+            asset: c.mint ? { kind: "token", mint: new PublicKey(c.mint) } : { kind: "sol" },
+            createdAt: c.createdAt * 1000,
+            status: c.status,
+          };
+        }
+      }
+    } catch {
+      // The registry is optional here: fall back to what this process remembers.
+    }
+    return local ?? null;
+  }
+
+  /** Registers a charge in the owner's list with this agent's signature. false when the app refuses or cannot be reached. */
+  private async registerCharge(wallet: PublicKey, fields: ChargeFields): Promise<boolean> {
+    const base = this.settings.appUrl.replace(/\/+$/, "");
+    const post = (path: string, body: unknown) =>
+      this.fetchImpl(`${base}${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(5000) });
+    try {
+      const n = await post("/api/charges/nonce", { wallet: wallet.toBase58() });
+      if (!n.ok) return false;
+      const { nonce } = (await n.json()) as { nonce?: string };
+      if (typeof nonce !== "string") return false;
+      const message = chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, action: "create", fields, nonce });
+      const signature = ed25519.sign(message, this.keypair.secretKey.subarray(0, 32));
+      const r = await post("/api/charges", { wallet: wallet.toBase58(), nonce, fields, proof: { kind: "agent", agent: this.agentKey.toBase58(), signature: toBase64Url(signature) } });
+      if (!r.ok) this.log(`create_charge: the app did not register the charge (HTTP ${r.status})`);
+      return r.ok;
+    } catch {
+      return false;
+    }
   }
 
   // ------------------------------------------------------------------ recent_activity

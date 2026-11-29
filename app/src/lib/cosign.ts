@@ -10,17 +10,15 @@
 // once enough devices approved, submits them all in one transaction. The
 // program checks everything again: a link can never authorize anything by
 // itself.
-import { p256 } from "@noble/curves/nist";
 import { PublicKey } from "@solana/web3.js";
 import { CONFIGURED_ORIGINS } from "./config.ts";
-import { Reader, concat, equalBytes, fromBase64Url, fromHex, hex, toBase64Url } from "./bytes.ts";
+import { checkAssertion } from "./webauthn-check.ts";
+import { Reader, equalBytes, fromBase64Url, fromHex, hex, toBase64Url } from "./bytes.ts";
 import {
   base64url,
-  derToCompactLowS,
   encodeAction,
   executePayloadHash,
   MAX_ASSERTIONS,
-  sha256,
   type ActionAccounts,
   type RawAssertion,
   type WalletAction,
@@ -256,34 +254,13 @@ export async function verifyCosign(
     if (!wallet.passkeys.some((p) => equalBytes(p.pubkey, a.pubkey))) throw new CosignError(`approval ${n} is not from a passkey of this wallet`);
     if (seen.some((s) => equalBytes(s, a.pubkey))) throw new CosignError(`approval ${n} repeats a device`);
     seen.push(a.pubkey);
-    let client: { type?: unknown; challenge?: unknown; origin?: unknown; crossOrigin?: unknown; topOrigin?: unknown };
-    try {
-      client = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(a.assertion.clientDataJSON));
-    } catch {
-      throw new CosignError(`approval ${n} is malformed`);
-    }
-    if (client.type !== "webauthn.get" || client.challenge !== challenge) throw new CosignError(`approval ${n} was made for another request`);
-    if (typeof client.origin !== "string" || !origins.includes(client.origin)) throw new CosignError(`approval ${n} comes from another site`);
-    if (client.crossOrigin === true || client.topOrigin !== undefined) throw new CosignError(`approval ${n} comes from another site`);
-    const auth = a.assertion.authenticatorData;
-    if (auth.length < 37 || (auth[32]! & 0x05) !== 0x05) throw new CosignError(`approval ${n} was not confirmed by the user`);
-    const rpIdHash = await sha256(new TextEncoder().encode(rpIdOf(client.origin)));
-    if (!equalBytes(auth.subarray(0, 32), rpIdHash)) throw new CosignError(`approval ${n} comes from another site`);
-    let ok = false;
-    try {
-      const digest = await sha256(concat(auth, await sha256(a.assertion.clientDataJSON)));
-      ok = p256.verify(derToCompactLowS(a.assertion.signature), digest, a.pubkey, { prehash: false, lowS: false });
-    } catch {
-      ok = false;
-    }
-    if (!ok) throw new CosignError(`approval ${n} has an invalid signature`);
+    const problem = await checkAssertion(a.assertion, a.pubkey, challenge, origins);
+    if (problem === "malformed") throw new CosignError(`approval ${n} is malformed`);
+    if (problem === "other-request") throw new CosignError(`approval ${n} was made for another request`);
+    if (problem === "other-site") throw new CosignError(`approval ${n} comes from another site`);
+    if (problem === "not-verified") throw new CosignError(`approval ${n} was not confirmed by the user`);
+    if (problem === "bad-signature") throw new CosignError(`approval ${n} has an invalid signature`);
   }
-}
-
-/** rpId for an accepted origin (the app's hosts: localhost or niaraglobal.com). */
-function rpIdOf(origin: string): string {
-  const host = new URL(origin).hostname;
-  return host === "localhost" ? "localhost" : host.endsWith("niaraglobal.com") ? "niaraglobal.com" : host;
 }
 
 // ------------------------------------------------------------------ sharing

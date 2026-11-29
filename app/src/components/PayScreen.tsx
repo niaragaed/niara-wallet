@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AtSign, ClipboardPaste, ScanLine } from "lucide-react";
-import type { PublicKey } from "@solana/web3.js";
+import { PublicKey } from "@solana/web3.js";
 import { SOL_DECIMALS, USDT_MINT, USDT_SYMBOL } from "@/lib/config";
 import { aliasesOf, fetchBalances, fetchMint, resolveAlias, connection, type TokenMeta } from "@/lib/chain";
 import { errorText } from "@/lib/error-text";
@@ -13,6 +13,7 @@ import { parseSolanaPayUrl, SolanaPayError, type TransferRequest } from "@/lib/s
 import { PAY_ORIGIN } from "@/lib/pay-request";
 import { chargeBlock, paidSignatureOf, referenceMisused, type RefState } from "@/lib/approval-gate";
 import { verifyPayment } from "@/lib/payment-proof";
+import { fetchPublicCharge } from "@/lib/charges-client";
 import { formatUnits, toBaseUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
 import { useI18n } from "./providers";
@@ -103,6 +104,36 @@ export function PayScreen({ session }: { session: Session }) {
     },
     [session.wallet, t],
   );
+
+  // /c/<reference> (a charge's short link, no expiry) opens /pay?charge=<reference>: the charge comes from the registry.
+  useEffect(() => {
+    const ref = new URLSearchParams(window.location.search).get("charge");
+    if (!ref) return;
+    let live = true;
+    fetchPublicCharge(ref)
+      .then((c) => {
+        if (!live) return;
+        if (!c) {
+          setError(t.pay.invalidLink);
+          return;
+        }
+        openRequest(
+          {
+            recipient: new PublicKey(c.wallet),
+            amount: formatUnits(BigInt(c.amount), c.decimals).replace(/,/g, ""),
+            splToken: c.mint ? new PublicKey(c.mint) : undefined,
+            references: [new PublicKey(c.reference)],
+            label: c.label || undefined,
+            message: c.message || undefined,
+          },
+          null,
+        );
+      })
+      .catch((e) => live && setError(errorText(e, t)));
+    return () => {
+      live = false;
+    };
+  }, [openRequest, t]);
 
   function readLink(text: string) {
     try {

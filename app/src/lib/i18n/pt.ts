@@ -138,6 +138,8 @@ export const pt: Dictionary = {
     messagePlaceholder: "Café e bolo",
     createCharge: "Criar cobrança",
     waiting: "Aguardando pagamento…",
+    privacyHint: "Não coloque documentos pessoais (CPF, endereço) na mensagem: qualquer pessoa com o link pode ler.",
+    shortLink: "Link da cobrança (não expira)",
     paid: "Pago",
     paidText: (amount: string) => `${amount} recebido.`,
     newCharge: "Nova cobrança",

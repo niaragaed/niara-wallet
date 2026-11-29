@@ -136,6 +136,8 @@ export const en = {
     messagePlaceholder: "Coffee and cake",
     createCharge: "Create charge",
     waiting: "Waiting for payment…",
+    privacyHint: "Do not put personal documents (CPF, address) in the message: anyone with the link can read it.",
+    shortLink: "Charge link (never expires)",
     paid: "Paid",
     paidText: (amount: string) => `${amount} received.`,
     newCharge: "New charge",

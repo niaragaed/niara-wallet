@@ -11,6 +11,8 @@ import { startPolling } from "@/lib/rpc/poll";
 import { formatUnits, toBaseUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
 import { verifyPayment } from "@/lib/payment-proof";
+import { registerCharge } from "@/lib/charges-client";
+import { errorText } from "@/lib/error-text";
 import { useI18n } from "./providers";
 import { QrCode } from "./qr";
 import { Button, Card, CopyButton, Field, Input, Mono, Notice, PageTitle, TxLink } from "./ui";
@@ -51,6 +53,7 @@ export function ReceiveScreen({ session }: { session: Session }) {
   const [chargeTab, setChargeTab] = useState<"request" | "transfer">("request");
   const [paid, setPaid] = useState<{ signature: string; ok: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
 
   useEffect(() => {
     aliasesOf(session.wallet)
@@ -81,7 +84,7 @@ export function ReceiveScreen({ session }: { session: Session }) {
     };
   }, [charge, paid?.ok, session.wallet]);
 
-  function createCharge() {
+  async function createCharge() {
     setError(null);
     setPaid(null);
     const decimals = asset === "USDT" ? USDT_DECIMALS : SOL_DECIMALS;
@@ -113,6 +116,23 @@ export function ReceiveScreen({ session }: { session: Session }) {
             message: message.trim() || undefined,
           })
         : null;
+    // The charge goes into the owner's list (no expiry), approved with one passkey of this wallet.
+    setCreating(true);
+    try {
+      await registerCharge(session, {
+        reference: reference.toBase58(),
+        amount: units.toString(),
+        mint: asset === "USDT" ? USDT_MINT.toBase58() : null,
+        decimals,
+        label: alias ?? "Niara Wallet",
+        message: message.trim(),
+      });
+    } catch (e) {
+      setError(errorText(e, t));
+      return;
+    } finally {
+      setCreating(false);
+    }
     setChargeTab("request");
     setCharge({ url, requestUrl, reference, asset, amount: units, display });
   }
@@ -170,7 +190,8 @@ export function ReceiveScreen({ session }: { session: Session }) {
                 <Input value={message} onChange={(e) => setMessage(e.target.value)} placeholder={t.receive.messagePlaceholder} maxLength={80} data-testid="charge-message" />
               </Field>
               {error ? <Notice kind="error">{error}</Notice> : null}
-              <Button onClick={createCharge} data-testid="charge-create">
+              <p className="text-xs text-text-muted" data-testid="charge-privacy-hint">{t.receive.privacyHint}</p>
+              <Button onClick={createCharge} busy={creating} data-testid="charge-create">
                 {t.receive.createCharge}
               </Button>
             </div>
@@ -209,6 +230,12 @@ export function ReceiveScreen({ session }: { session: Session }) {
                   </>
                 );
               })()}
+              {!paid ? (
+                <div className="w-full text-center text-xs text-text-muted">
+                  {t.receive.shortLink}: <Mono className="text-xs" data-testid="charge-short-link">{`${window.location.origin}/c/${charge.reference.toBase58()}`}</Mono>{" "}
+                  <CopyButton value={`${window.location.origin}/c/${charge.reference.toBase58()}`} label={t.common.copy} />
+                </div>
+              ) : null}
               <input type="hidden" value={charge.requestUrl ?? charge.url} data-testid="charge-url" readOnly />
               <input type="hidden" value={charge.url} data-testid="charge-transfer-url" readOnly />
               {paid?.ok ? (
