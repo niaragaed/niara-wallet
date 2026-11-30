@@ -14,13 +14,15 @@ import { clientIp, ensureDevnet, serverConnection } from "@/lib/server/env";
 import { hit } from "@/lib/server/rate-limit";
 import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
 import { getCharge } from "@/lib/server/charge-store";
-import { chargeStatus } from "@/lib/charges";
-import { checkRecord, verifiedStatus } from "@/lib/charge-verify";
+import { CHARGE_UNSIGNED, chargeStatus } from "@/lib/charges";
+import { checkRecord, recordBlock, verifiedStatus } from "@/lib/charge-verify";
 
 /** What wallets show when a revoked charge is scanned. */
 const CHARGE_CANCELLED = "Charge cancelled: the owner cancelled this charge. Do not pay it. / Cobrança cancelada: o dono cancelou esta cobrança.";
 /** A registered charge whose record does not verify against the wallet's keys, or does not match this link. */
 const CHARGE_UNVERIFIED = "Charge record could not be verified. Do not pay it. / Registro da cobrança não pôde ser verificado. Não pague.";
+/** A registered charge whose record carries no proof (written before records were signed): never payable. */
+const CHARGE_UNSIGNED_TEXT = `${CHARGE_UNSIGNED.en}. Do not pay it. / ${CHARGE_UNSIGNED.pt}. Não pague.`;
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -91,7 +93,8 @@ export async function POST(request: Request) {
     }
     if (registered) {
       // The record is checked against the wallet's on-chain keys (lib/charge-verify.ts): a record
-      // changed in the store is refused, a revocation whose proof does not verify is ignored.
+      // changed in the store is refused, a record with no proof is refused (it must be created
+      // again), a revocation whose proof does not verify is ignored.
       let check;
       try {
         check = await checkRecord(serverConnection(), registered);
@@ -101,7 +104,8 @@ export async function POST(request: Request) {
       }
       const matches =
         registered.wallet === params.recipient.toBase58() && registered.mint === USDT_MINT.toBase58() && BigInt(registered.amount) === params.amount;
-      if (check.create === "invalid" || !matches) return json({ error: "charge-unverified", message: CHARGE_UNVERIFIED }, 409);
+      if (recordBlock(check) === "unsigned") return json({ error: "charge-unsigned", message: CHARGE_UNSIGNED_TEXT }, 409);
+      if (recordBlock(check) === "invalid" || !matches) return json({ error: "charge-unverified", message: CHARGE_UNVERIFIED }, 409);
       if (verifiedStatus(chargeStatus(registered), check) === "revoked") return json({ error: "charge-cancelled", message: CHARGE_CANCELLED }, 410);
     }
     return json(await buildPayTransaction(serverConnection(), params, account));

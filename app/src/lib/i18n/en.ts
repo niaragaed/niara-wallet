@@ -15,7 +15,7 @@ export const en = {
     retry: "Try again",
     alreadyPaid: "Payment already made",
     recordInvalid: "Charge record could not be verified",
-    recordLegacy: "Not verified: this charge was created before charge records were signed, so this app cannot check it. Confirm the recipient and the amount with the person who asked.",
+    recordUnsigned: "This charge must be created again",
     chargeCancelled: "Charge cancelled",
     referenceMisused: "Reference used, payment not valid: a transaction lists this reference without paying the expected amount to the expected account. It does not count as paid.",
     close: "Close",
@@ -150,7 +150,7 @@ export const en = {
     revokedChecked: "Revoked charges are checked once when this screen opens, since only a payment made outside Niara can still arrive.",
     checkAgain: "Check again",
     recordInvalidOwner: "This record does not match the signature it carries (it may have been changed in the store). Payers are told not to pay it.",
-    recordLegacy: "Not verified: created before charge records were signed.",
+    recordUnsignedOwner: "It was created before charge records were signed, so nobody can check it and no payer can pay it. Create it again to get a new link.",
     revocationInvalid: "A revocation stored for this charge does not carry a valid signature of yours, so it is ignored: the charge is treated as open. Revoke it again if you want it closed.",
     removalInvalid: "A removal stored for this charge does not carry a valid signature of yours, so it is ignored and the charge stays in your list.",
     transferNote:
@@ -186,6 +186,7 @@ export const en = {
   pay: {
     title: "Pay",
     recordInvalidText: "The record of this charge does not match the signature of the wallet that should have made it, or does not match this link. Do not pay it; ask for a new charge.",
+    recordUnsignedText: "It was created before charge records were signed, so it cannot be checked. Do not pay it; ask the person who sent it for a new charge.",
     chargeCancelledText: "The owner cancelled this charge. Do not pay it.",
     alreadyPaidText: "This charge was already paid. Paying it again would pay it twice.",
     checkingPaid: "Checking whether this charge was already paid…",

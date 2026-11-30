@@ -25,9 +25,9 @@ import { encodeSolanaPayUrl } from "../../app/src/lib/solana-pay.ts";
 import { associatedTokenAddress, createAtaIdempotentIx } from "../../app/src/lib/spl.ts";
 import { formatUnits, toBaseUnits } from "../../app/src/lib/units.ts";
 import { verifyPayment } from "../../app/src/lib/payment-proof.ts";
-import { chargeMessage, type ChargeFields, type ChargeStatus, type PublicCharge } from "../../app/src/lib/charges.ts";
+import { CHARGE_UNSIGNED, chargeMessage, type ChargeFields, type ChargeStatus, type PublicCharge } from "../../app/src/lib/charges.ts";
 import { toBase64Url } from "../../app/src/lib/bytes.ts";
-import { checkRecord, verifiedStatus } from "../../app/src/lib/charge-verify.ts";
+import { checkRecord, recordBlock, verifiedStatus } from "../../app/src/lib/charge-verify.ts";
 import { DEVNET_CHAIN_TAG } from "../../client/src/index.ts";
 import { ed25519 } from "@noble/curves/ed25519";
 import {
@@ -628,6 +628,13 @@ export class NiaraAgent {
     const wallet = await this.wallet();
     const c = this.connection;
     const charge = await this.chargeOf(reference);
+    if (charge === "unsigned") {
+      // A record with no proof could have been written by anyone holding the store's token: it is never payable.
+      return {
+        text: `${CHARGE_UNSIGNED.en.toUpperCase()}. The owner's charge list holds this reference without any signature (it was written before charge records were signed), so what it should have paid cannot be checked and it cannot be confirmed as paid. Payers are told not to pay it. Ask the owner to create the charge again (create_charge gives a new reference and link).`,
+        data: { found: false, mustBeCreatedAgain: true },
+      };
+    }
     if (!charge) {
       return {
         text:
@@ -697,7 +704,8 @@ export class NiaraAgent {
   }
 
   /** What a reference should have paid: a charge in the owner's charge registry, or one made by this process. */
-  private async chargeOf(reference: PublicKey): Promise<Charge | null> {
+  /** "unsigned": the registry holds a record with no proof (never payable, whatever this process remembers). */
+  private async chargeOf(reference: PublicKey): Promise<Charge | "unsigned" | null> {
     const local = this.charges.get(reference.toBase58());
     try {
       const res = await this.fetchImpl(`${this.settings.appUrl.replace(/\/+$/, "")}/api/charges/${reference.toBase58()}`, { signal: AbortSignal.timeout(5000) });
@@ -705,7 +713,8 @@ export class NiaraAgent {
         const c = ((await res.json()) as { charge?: PublicCharge }).charge;
         // The record is checked against the wallet's on-chain keys: one changed in the store is not used.
         const check = c && c.wallet === (await this.wallet()).toBase58() ? await checkRecord(this.connection, c) : null;
-        if (c && check && check.create !== "invalid") {
+        if (check && recordBlock(check) === "unsigned") return "unsigned";
+        if (c && check && recordBlock(check) === null) {
           return {
             amount: formatUnits(BigInt(c.amount), c.decimals).replace(/,/g, ""),
             asset: c.mint ? { kind: "token", mint: new PublicKey(c.mint) } : { kind: "sol" },

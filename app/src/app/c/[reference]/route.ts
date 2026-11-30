@@ -1,11 +1,12 @@
 // GET /c/<reference>: a charge's short link. It never expires: it resolves from the charge
 // registry and opens the Pay page on that charge (which checks the record again in the browser).
 // The record is checked here against the wallet's on-chain keys (lib/charge-verify.ts): a record
-// whose creation does not verify is refused; a revocation whose proof does not verify is ignored.
+// whose creation does not verify is refused, a record with no proof at all must be created again,
+// and a revocation whose proof does not verify is ignored.
 import { NextResponse } from "next/server";
 import { getCharge } from "@/lib/server/charge-store";
-import { chargeStatus } from "@/lib/charges";
-import { checkRecord, verifiedStatus } from "@/lib/charge-verify";
+import { CHARGE_UNSIGNED, chargeStatus } from "@/lib/charges";
+import { checkRecord, recordBlock, verifiedStatus } from "@/lib/charge-verify";
 import { serverConnection } from "@/lib/server/env";
 
 export const runtime = "nodejs";
@@ -26,7 +27,13 @@ export async function GET(request: Request, { params }: { params: Promise<{ refe
   } catch {
     return new NextResponse(page("Try again in a moment", "Tente de novo em instantes", "Could not check this charge right now. / Não foi possível verificar esta cobrança agora."), { status: 503, headers: HEADERS });
   }
-  if (check.create === "invalid") {
+  if (recordBlock(check) === "unsigned") {
+    return new NextResponse(
+      page(CHARGE_UNSIGNED.en, CHARGE_UNSIGNED.pt, "It was created before charge records were signed, so it cannot be checked. Do not pay it; ask the person who sent it for a new charge. / Ela foi criada antes de os registros de cobrança serem assinados e não pode ser verificada. Não pague; peça uma nova cobrança a quem enviou."),
+      { status: 409, headers: HEADERS },
+    );
+  }
+  if (recordBlock(check) === "invalid") {
     return new NextResponse(
       page("Charge record could not be verified", "Registro da cobrança não pôde ser verificado", "Do not pay it. Ask the person who sent it for a new charge. / Não pague. Peça uma nova cobrança a quem enviou."),
       { status: 409, headers: HEADERS },

@@ -21,7 +21,7 @@
 // Every record keeps the exact signed message, the nonce and the proof of its creation, and of its
 // revocation and removal (charge-verify.ts), so the browser can check a record itself against the
 // wallet's on-chain keys instead of trusting the store. Records written before proofs existed
-// (v: 1) have none and are shown as "not verified".
+// (v: 1) have none: they are no longer payable anywhere ("This charge must be created again").
 import { PublicKey } from "@solana/web3.js";
 import { concat, fromBase64Url } from "./bytes.ts";
 import { MAX_LABEL_LEN, MAX_MESSAGE_LEN } from "./pay-request.ts";
@@ -119,6 +119,9 @@ export interface ChargeRecord extends ChargeFields {
 export type ChargeStatus = "open" | "paid" | "revoked" | "paid-after-revocation";
 
 export class ChargeError extends Error {}
+
+/** What payers and the owner are told about a record with no proof (charge-verify.ts, recordBlock). */
+export const CHARGE_UNSIGNED = { en: "This charge must be created again", pt: "Esta cobrança precisa ser criada de novo" } as const;
 
 const enc = new TextEncoder();
 const u32 = (n: number) => {

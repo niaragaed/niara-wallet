@@ -5,8 +5,8 @@ import { Keypair, PublicKey, type Connection } from "@solana/web3.js";
 import { ed25519 } from "@noble/curves/ed25519";
 import { DISC } from "../src/lib/accounts.ts";
 import { concat, hex, toBase64Url } from "../src/lib/bytes.ts";
-import { CHARGE_SESSION_TTL_SEC, ChargeError, chargeChallenge, chargeMessage, delegationMessage, chargeStatus, finalFor, validateFields, type ChargeFields, type ChargeRecord } from "../src/lib/charges.ts";
-import { checkRecord, verifiedStatus } from "../src/lib/charge-verify.ts";
+import { CHARGE_SESSION_TTL_SEC, CHARGE_UNSIGNED, ChargeError, chargeChallenge, chargeMessage, delegationMessage, chargeStatus, finalFor, validateFields, type ChargeFields, type ChargeRecord } from "../src/lib/charges.ts";
+import { checkRecord, recordBlock, verifiedStatus } from "../src/lib/charge-verify.ts";
 import { chargeBlock } from "../src/lib/approval-gate.ts";
 import { DEVNET_CHAIN_TAG, PROGRAM_ID, agentPda, base64url } from "../src/lib/niara.ts";
 import { consumeNonce, issueNonce } from "../src/lib/server/charge-store.ts";
@@ -349,13 +349,23 @@ test("a forged revocation (written into the store) is ignored, and the owner can
   assert.equal(verifiedStatus(chargeStatus(real), await checkRecord(chain(null), real)), "revoked");
 });
 
-test("a record from before proofs is \"not verified\" and stays payable; an agent record needs the agent active at createdAt", async () => {
+test("a record with no proof (from before proofs, or written with the store's token) must be created again: never payable", async () => {
   const r = await ownerCharge();
-  const legacy: ChargeRecord = { ...r, v: 1, created: undefined, revocation: undefined, deletion: undefined };
-  assert.equal((await checkRecord(chain(null), legacy)).create, "legacy");
-  assert.equal((await checkRecord(chain(null), { ...legacy, revokedAt: NOW })).revocation, "legacy", "an old revocation is honoured");
-  assert.equal(verifiedStatus("open", await checkRecord(chain(null), legacy)), "open");
+  const unsigned: ChargeRecord = { ...r, v: 1, created: undefined, revocation: undefined, deletion: undefined };
+  const check = await checkRecord(chain(null), unsigned);
+  assert.equal(check.create, "unsigned");
+  assert.equal(recordBlock(check), "unsigned", "every reader refuses it");
+  assert.equal(chargeBlock({ kind: "record-unsigned" }), "record-unsigned", "Pay keeps the button off");
+  assert.equal(recordBlock(await checkRecord(chain(null), r)), null, "a signed record stays payable");
+  // Downgrade attempt: a signed record rewritten as v1 with its proof removed is refused, not "not verified but payable".
+  assert.equal(recordBlock(await checkRecord(chain(null), { ...r, v: 1, created: undefined })), "unsigned");
+  assert.equal(recordBlock(await checkRecord(chain(null), { ...r, created: undefined })), "invalid", "a v2 record without its proof");
+  // The /c page and /api/pay share these words.
+  assert.equal(CHARGE_UNSIGNED.en, "This charge must be created again");
+  assert.equal(CHARGE_UNSIGNED.pt, "Esta cobrança precisa ser criada de novo");
+});
 
+test("an agent record needs the agent active at createdAt", async () => {
   const f = fields();
   const n = await nonce();
   const created = await createCharge(deps(), { wallet: wallet.toBase58(), at: NOW, nonce: n, fields: f, proof: agentProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "create", fields: f, nonce: n })) });

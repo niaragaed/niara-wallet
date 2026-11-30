@@ -8,7 +8,8 @@
 //
 // Every record is checked here against the wallet's on-chain keys (lib/charge-verify.ts): a record
 // whose creation does not verify is flagged "could not be verified", a revocation or removal whose
-// proof does not verify is ignored (with a warning), and a record from before proofs is "not verified".
+// proof does not verify is ignored (with a warning), and a record from before proofs (no proof at
+// all) is "must be created again": no payer can pay it.
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { PublicKey } from "@solana/web3.js";
@@ -268,10 +269,14 @@ export function ChargesScreen({ session }: { session: Session }) {
                         </span>
                       </Notice>
                     </div>
-                  ) : proof?.create === "legacy" ? (
-                    <p className="mt-2 text-xs text-text-muted" data-testid="charge-record-legacy">
-                      {t.charges.recordLegacy}
-                    </p>
+                  ) : proof?.create === "unsigned" ? (
+                    <div className="mt-2">
+                      <Notice kind="error">
+                        <span data-testid="charge-record-unsigned">
+                          <strong>{t.common.recordUnsigned}.</strong> {t.charges.recordUnsignedOwner}
+                        </span>
+                      </Notice>
+                    </div>
                   ) : null}
                   {proof?.revocation === "invalid" ? (
                     <div className="mt-2">

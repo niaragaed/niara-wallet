@@ -23,6 +23,8 @@ export type RefState =
   | { kind: "cancelled" }
   /** A registered charge whose record does not verify against the wallet's keys, or does not match the link. */
   | { kind: "record-invalid" }
+  /** A registered charge whose record carries no proof (written before records were signed): never payable. */
+  | { kind: "record-unsigned" }
   | ({ kind: "result" } & PaymentVerdict);
 
 /** The first valid payment's signature, if the lookup found one. */
@@ -46,11 +48,12 @@ export function approveBlock(p: { ref: RefState; agent: AgentStatus | null; deci
   return null;
 }
 
-export type ChargeBlock = "record-invalid" | "paid" | "cancelled" | "check-failed" | "loading" | null;
+export type ChargeBlock = "record-invalid" | "record-unsigned" | "paid" | "cancelled" | "check-failed" | "loading" | null;
 
-/** Same rule for a charge (a Solana Pay link) opened to be paid: unverifiable record off, paid off, failed lookup off, pending off. */
+/** Same rule for a charge (a Solana Pay link) opened to be paid: unverifiable or unsigned record off, paid off, failed lookup off, pending off. */
 export function chargeBlock(ref: RefState): ChargeBlock {
   if (ref.kind === "record-invalid") return "record-invalid";
+  if (ref.kind === "record-unsigned") return "record-unsigned";
   if (ref.kind === "result" && ref.state === "paid") return "paid";
   if (ref.kind === "cancelled") return "cancelled";
   if (ref.kind === "error") return "check-failed";

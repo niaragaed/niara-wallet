@@ -4,8 +4,8 @@ What has to change before Niara Wallet holds real value. Today the program, the 
 connector run on **Solana devnet only**, with a test USDT. Nothing here is audited.
 
 - **Priority.** P0 blocks mainnet. P1 should be done before mainnet. P2 can follow soon after.
-- **Status.** *open*: not started or not finished. *done*: merged in this repository, with the commit
-  named. *decision pending*: needs a decision before any code.
+- **Status.** *open*: not started or not finished. *done*: changed in this repository (the commit that
+  set the row to done holds the change). *decision pending*: needs a decision before any code.
 - **Owner.** *code*: a change in this repository. *founder*: an account, a key, a contract or a
   decision outside the code.
 
@@ -15,7 +15,7 @@ A row says *done* only when the change is in the repository. Planned work stays 
 
 | # | Gap | Priority | Status | Owner |
 |---|---|---|---|---|
-| A1 | Charge records written before proofs (v1, unsigned) were still payable, marked "not verified". Anyone holding the Upstash token could write such a record and downgrade a charge to "unsigned but payable". | P0 | open | code |
+| A1 | Charge records written before proofs (v1, unsigned) were still payable, marked "not verified". Anyone holding the Upstash token could write such a record and downgrade a charge to "unsigned but payable". | P0 | done | code |
 | A2 | A cached Paid state was shown without checking the transaction it names. | P1 | open | code |
 | A3 | Removing a device leaves the open charges it signed unverifiable (payers are told not to pay), and the open charges of a revoked agent have no clear state for the owner. | P1 | open | code |
 | A4 | `/approve` shows lines built from the agent's JSON, not from the exact borsh action and challenge the passkey signs. It does not show the payer wallet, the full mint, the nonce, the expiry or the chain tag. It does not compare the signed decimals with the mint's. `updateAgentLimits` formats every mint with the first mint's decimals. The agent's note is not marked as unverified. | P0 | open | code |

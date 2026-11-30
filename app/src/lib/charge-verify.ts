@@ -190,11 +190,15 @@ export async function verifyWriteProof(
   return { kind: "agent", agent: agent.toBase58() };
 }
 
-/** "legacy": a record written before proofs were stored (no proof to check). "none": nothing to check. */
-export type WriteCheck = "verified" | "legacy" | "invalid" | "none";
+/**
+ * "unsigned": a record written before proofs were stored (v1, no proof to check). It is never
+ * payable: anyone holding the store's token could write one, so honouring it would let them
+ * downgrade a charge to "unsigned but payable". "none": nothing to check.
+ */
+export type WriteCheck = "verified" | "unsigned" | "invalid" | "none";
 
 export interface RecordCheck {
-  create: "verified" | "legacy" | "invalid";
+  create: "verified" | "unsigned" | "invalid";
   /** Why the creation did not verify. */
   problem: string | null;
   revocation: WriteCheck;
@@ -235,7 +239,7 @@ async function verdict(fn: () => Promise<unknown>): Promise<string | null> {
  * the chain. Throws only when the chain cannot be read (fail closed).
  */
 export async function checkRecord(chain: AccountReader, r: ChargeRecord | PublicCharge, chainTag: string = DEVNET_CHAIN_TAG): Promise<RecordCheck> {
-  const legacy = r.v === 1 && !r.created;
+  const unsigned = r.v === 1 && !r.created;
   let wallet: PublicKey;
   try {
     wallet = parseKey(r.wallet, "wallet");
@@ -243,9 +247,9 @@ export async function checkRecord(chain: AccountReader, r: ChargeRecord | Public
     return { create: "invalid", problem: "wallet: not an address", revocation: "none", deletion: "none" };
   }
 
-  let create: RecordCheck["create"] = "legacy";
+  let create: RecordCheck["create"] = "unsigned";
   let problem: string | null = null;
-  if (!legacy) {
+  if (!unsigned) {
     problem = await verdict(async () => {
       if (!r.created) throw new ChargeError("no proof");
       const expected = chargeMessage({ chainTag, wallet, action: "create", fields: r, nonce: r.created.nonce, at: r.created.at });
@@ -257,7 +261,7 @@ export async function checkRecord(chain: AccountReader, r: ChargeRecord | Public
 
   const owner = async (action: "revoke" | "delete", at: number | null, w: SignedWrite | null | undefined): Promise<WriteCheck> => {
     if (at === null) return "none";
-    if (legacy) return "legacy";
+    if (unsigned) return "unsigned";
     const bad = await verdict(async () => {
       if (!w) throw new ChargeError("no proof");
       const expected = chargeMessage({ chainTag, wallet, action, reference: r.reference, nonce: w.nonce, at: w.at });
@@ -268,6 +272,15 @@ export async function checkRecord(chain: AccountReader, r: ChargeRecord | Public
   const revocation = await owner("revoke", r.revokedAt, r.revocation);
   const deletion = "deletedAt" in r ? await owner("delete", r.deletedAt, r.deletion) : "none";
   return { create, problem, revocation, deletion };
+}
+
+/**
+ * Why a registered charge must not be paid, from its record alone: "invalid" (the creation does
+ * not verify) or "unsigned" (no proof at all: "This charge must be created again"). null: the
+ * creation verifies. Every reader uses it: /c, Pay, /api/pay, the Charges screen and check_payment.
+ */
+export function recordBlock(c: Pick<RecordCheck, "create">): "invalid" | "unsigned" | null {
+  return c.create === "verified" ? null : c.create;
 }
 
 /** The status a reader may act on: a revocation whose proof does not verify is ignored. */

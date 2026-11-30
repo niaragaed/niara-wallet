@@ -97,3 +97,16 @@ test("create_charge signs the registration with the agent key and the signer's t
   assert.equal(out.data.reference, s.fields.reference);
   assert.match(String(out.data.chargeLink), /\/c\//);
 });
+
+// ---- phase 1, item 2: a record with no proof is never payable
+
+test("check_payment says a charge with no proof must be created again, and looks up no payment", async () => {
+  const reference = Keypair.generate().publicKey.toBase58();
+  const unsigned = { v: 1, reference, wallet: walletKey.toBase58(), amount: "5000000", mint: "8iWQ7VxYrkUv471vEoZ664eLwDzWinPiCJpRvcTUA24y", decimals: 6, label: "", message: "", createdAt: 1_800_000_000, created: null, revokedAt: null, revocation: null, status: "open" };
+  const { agent: a, requests } = withApp((path) => (path === `/api/charges/${reference}` ? json(200, { ok: true, charge: unsigned }) : json(404, { ok: false })));
+  // `devnet` has no getSignaturesForAddress: a payment lookup would throw.
+  const out = await a.checkPayment(reference);
+  assert.match(out.text, /^THIS CHARGE MUST BE CREATED AGAIN\./);
+  assert.deepEqual(out.data, { found: false, mustBeCreatedAgain: true });
+  assert.deepEqual(requests, [`/api/charges/${reference}`]);
+});
