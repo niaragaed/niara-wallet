@@ -2,6 +2,9 @@
 //      status (open, paid, revoked, paid after revocation).
 // POST /api/charges/<reference> { action: "revoke" | "delete", wallet, nonce, proof }: the owner
 //      revokes an open charge, or hides a paid or revoked one from the list (one passkey).
+// POST /api/charges/<reference> { action: "reissue", wallet, nonce, at, proof }: the owner signs an
+//      open charge again with the current device (passkey or session key), before removing the
+//      device that created it.
 import { handle } from "@/lib/server/charges-http";
 import { changeCharge, publicCharge } from "@/lib/server/charges-api";
 

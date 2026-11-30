@@ -18,6 +18,11 @@
 // delegated to (SessionDelegation), with no new passkey prompt. The nonce is issued by the server,
 // single use, valid 5 minutes.
 //
+// Before a device is removed, the app signs the open charges that device created again: the same
+// create message over the stored fields, with a fresh nonce and time, by the current device (its
+// passkey or its session key). The record's creation proof, signer and createdAt are replaced; the
+// fields never change. Without this, a removed device's charges could no longer be verified.
+//
 // Every record keeps the exact signed message, the nonce and the proof of its creation, and of its
 // revocation and removal (charge-verify.ts), so the browser can check a record itself against the
 // wallet's on-chain keys instead of trusting the store. Records written before proofs existed
@@ -118,7 +123,14 @@ export interface ChargeRecord extends ChargeFields {
 
 export type ChargeStatus = "open" | "paid" | "revoked" | "paid-after-revocation";
 
-export class ChargeError extends Error {}
+export class ChargeError extends Error {
+  /** A machine-readable reason, when a reader acts on it (e.g. "agent-revoked"). */
+  readonly code: string | null;
+  constructor(message: string, code: string | null = null) {
+    super(message);
+    this.code = code;
+  }
+}
 
 /** What payers and the owner are told about a record with no proof (charge-verify.ts, recordBlock). */
 export const CHARGE_UNSIGNED = { en: "This charge must be created again", pt: "Esta cobrança precisa ser criada de novo" } as const;

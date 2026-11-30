@@ -100,7 +100,8 @@ export async function createCharge(deps: Deps, body: Record<string, unknown>): P
 export async function changeCharge(deps: Deps, reference: string, body: Record<string, unknown>): Promise<ApiResult> {
   parseKey(reference, "reference");
   const action = body.action;
-  if (action !== "revoke" && action !== "delete") return fail(400, "bad-request", "action must be revoke or delete");
+  if (action === "reissue") return reissueCharge(deps, reference, body);
+  if (action !== "revoke" && action !== "delete") return fail(400, "bad-request", "action must be revoke, delete or reissue");
   const record = await getCharge(reference);
   if (!record) return fail(404, "not-found", "No such charge");
   const { wallet, by, signed } = await prove(deps, body, action, { reference }, { agent: false, session: false });
@@ -118,6 +119,29 @@ export async function changeCharge(deps: Deps, reference: string, body: Record<s
   }
   await saveCharge(record);
   return ok({ charge: record }, by.kind === "owner" ? record.wallet : undefined);
+}
+
+/**
+ * The owner signs an open charge again with the current device (a passkey, or the session key it
+ * delegated to), before removing the device that created it. The signed message is the create
+ * message over the STORED fields, so nothing but the proof, the signer and createdAt changes. Only
+ * an open charge created by one of the owner's devices, whose creation still verifies, qualifies.
+ */
+async function reissueCharge(deps: Deps, reference: string, body: Record<string, unknown>): Promise<ApiResult> {
+  const record = await getCharge(reference);
+  if (!record) return fail(404, "not-found", "No such charge");
+  const fields = validateFields(record);
+  const { wallet, by, signed } = await prove(deps, body, "create", { fields }, { agent: false, session: true });
+  if (record.wallet !== wallet.toBase58()) return fail(403, "not-yours", "This charge belongs to another wallet");
+  if (record.createdBy.kind !== "owner") return fail(409, "not-owner-charge", "Only a charge created by one of your devices can be signed again");
+  const check = await checkRecord(deps.connection, record);
+  if (check.create !== "verified") return fail(409, "not-verified", "This charge's record does not verify; create it again instead");
+  if (verifiedStatus(chargeStatus(record), check) !== "open") return fail(409, "not-open", "Only an open charge can be signed again");
+  record.created = signed;
+  record.createdAt = signed.at;
+  record.createdBy = by;
+  await saveCharge(record);
+  return ok({ charge: record });
 }
 
 /**

@@ -4,9 +4,14 @@
 // protected actions and transfers above the daily allowance need, and the
 // daily single-device allowances. Changing the policy needs the current
 // threshold of devices.
+//
+// Removing a device: the open charges it created are first signed again by THIS device (one
+// passkey tap at most, then the 12-hour session key), so payers can still verify them once the
+// device is gone; only then is the removal sent. If that step fails, nothing is removed.
 import { useCallback, useEffect, useState } from "react";
 import { MonitorSmartphone, Plus, Trash2 } from "lucide-react";
-import { fetchWallet } from "@/lib/chain";
+import { connection, fetchWallet } from "@/lib/chain";
+import { reissueChargesOf } from "@/lib/charges-client";
 import type { WalletAccount } from "@/lib/accounts";
 import { equalBytes, hex } from "@/lib/bytes";
 import { errorText } from "@/lib/error-text";
@@ -28,6 +33,9 @@ export function SettingsScreen({ session }: { session: Session }) {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<{ text: string; sig: string } | null>(null);
   const [pending, setPending] = useState<NeedsApproval | null>(null);
+  /** Open charges of the removed device signed again by this one (null: not done in this view). */
+  const [resigned, setResigned] = useState<number | null>(null);
+  const [resigning, setResigning] = useState(false);
 
   const apply = useCallback((w: WalletAccount | null) => {
     setWallet(w);
@@ -62,6 +70,29 @@ export function SettingsScreen({ session }: { session: Session }) {
     }
   }
 
+  /** Signs the device's open charges again with this device, then removes it. */
+  async function removeDevice(pubkey: Uint8Array, me: boolean) {
+    if (!window.confirm(me ? `${t.settings.removeConfirm}\n\n${t.settings.removeSelfCharges}` : t.settings.removeConfirm)) return;
+    const key = hex(pubkey);
+    setBusy(key);
+    setError(null);
+    setDone(null);
+    setResigned(null);
+    if (!me) {
+      try {
+        setResigning(true);
+        setResigned(await reissueChargesOf(session, connection(), key));
+      } catch (e) {
+        setError(`${t.settings.resignFailed} ${errorText(e, t)}`);
+        setBusy(null);
+        return;
+      } finally {
+        setResigning(false);
+      }
+    }
+    await run(key, { kind: "removePasskey", pubkey }, t.settings.removed);
+  }
+
   async function savePolicy(action: SetPolicy) {
     await run("policy", action, t.settings.policySaved);
   }
@@ -81,6 +112,12 @@ export function SettingsScreen({ session }: { session: Session }) {
         </Notice>
       ) : null}
       {pending ? <CosignPanel pending={pending} /> : null}
+      {resigning ? <Notice kind="info">{t.settings.resigning}</Notice> : null}
+      {resigned !== null && resigned > 0 ? (
+        <Notice kind="info">
+          <span data-testid="settings-resigned" data-count={resigned}>{t.settings.resigned(resigned)}</span>
+        </Notice>
+      ) : null}
       {wallet.legacy ? <Notice kind="info">{t.settings.legacy}</Notice> : null}
 
       <Card title={t.settings.devices}>
@@ -100,7 +137,7 @@ export function SettingsScreen({ session }: { session: Session }) {
                     variant="ghost"
                     busy={busy === hex(p.pubkey)}
                     disabled={!!busy}
-                    onClick={() => window.confirm(t.settings.removeConfirm) && run(hex(p.pubkey), { kind: "removePasskey", pubkey: p.pubkey }, t.settings.removed)}
+                    onClick={() => void removeDevice(p.pubkey, me)}
                     data-testid={`device-remove-${i + 1}`}
                   >
                     <Trash2 className="h-4 w-4" aria-hidden="true" />

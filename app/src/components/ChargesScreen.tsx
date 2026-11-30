@@ -15,21 +15,26 @@
 // unsigned. When the owner opens a charge's details, that transaction is checked again against the
 // paid rule (charge-verify.ts, verifyCachedFinal); a cached Paid without a signature, or one whose
 // transaction does not prove it, is shown as "Paid (not verified)".
+//
+// An open charge whose agent was revoked can no longer be verified (the chain keeps no revocation
+// time), so payers are refused: it shows "Blocked: agent revoked". For it, and for a record with no
+// proof, the owner gets "Create again": the same amount, asset, label and message under a new
+// reference, signed by the owner (session key), with a new link to send.
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { PublicKey } from "@solana/web3.js";
+import { Keypair, PublicKey } from "@solana/web3.js";
 import { connection, fetchMint } from "@/lib/chain";
 import { SOL_DECIMALS, USDT_MINT, USDT_SYMBOL } from "@/lib/config";
 import { chargeStatus, checkPlan, type ChargeRecord } from "@/lib/charges";
 import { cachedReader, checkRecord, verifiedStatus, verifyCachedFinal, type RecordCheck } from "@/lib/charge-verify";
-import { ChargesApiError, changeCharge, checkChargesOnServer, fetchAgentNames, fetchCharges, openChargesSession } from "@/lib/charges-client";
+import { ChargesApiError, changeCharge, checkChargesOnServer, fetchAgentNames, fetchCharges, openChargesSession, registerCharge } from "@/lib/charges-client";
 import { errorText } from "@/lib/error-text";
 import { verifyPayment, type PaymentVerdict } from "@/lib/payment-proof";
 import { startPolling } from "@/lib/rpc/poll";
 import { formatUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
 import { useI18n } from "./providers";
-import { Button, Card, Mono, Notice, PageTitle, TxLink, short } from "./ui";
+import { Button, Card, CopyButton, Mono, Notice, PageTitle, TxLink, short } from "./ui";
 
 type Live = Record<string, PaymentVerdict>;
 type FinalCheck = "checking" | "verified" | "unverified" | "error";
@@ -63,6 +68,8 @@ export function ChargesScreen({ session }: { session: Session }) {
   /** The charge whose details are open, and the checks of cached final states (run when details open). */
   const [details, setDetails] = useState<string | null>(null);
   const [finalChecks, setFinalChecks] = useState<Record<string, FinalCheck>>({});
+  /** The link of the charge just created again (old reference -> new short link). */
+  const [recreated, setRecreated] = useState<{ from: string; link: string } | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -173,6 +180,24 @@ export function ChargesScreen({ session }: { session: Session }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onceKey, revokedRound, lookUp]);
 
+  /** Same amount, asset, label and message under a new reference, signed by the owner; the old one stays refused. */
+  async function createAgain(c: ChargeRecord) {
+    if (!window.confirm(t.charges.createAgainConfirm(amountText(c), c.label || c.message || short(c.reference, 6)))) return;
+    setBusy(c.reference);
+    setError(null);
+    setNotice(null);
+    setRecreated(null);
+    try {
+      const fresh = await registerCharge(session, { reference: Keypair.generate().publicKey.toBase58(), amount: c.amount, mint: c.mint, decimals: c.decimals, label: c.label, message: c.message });
+      setCharges((cur) => [fresh, ...(cur ?? [])]);
+      setRecreated({ from: c.reference, link: `${window.location.origin}/c/${fresh.reference}` });
+    } catch (e) {
+      setError(errorText(e, t));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function toggleDetails(c: ChargeRecord) {
     if (details === c.reference) {
       setDetails(null);
@@ -235,6 +260,12 @@ export function ChargesScreen({ session }: { session: Session }) {
         </Notice>
       ) : null}
       {checkFailed ? <Notice kind="warning">{t.charges.checkFailed}</Notice> : null}
+      {recreated ? (
+        <Notice kind="success">
+          <span data-testid="charge-recreated">{t.charges.createdAgain}</span>{" "}
+          <Mono className="text-xs" data-testid="charge-recreated-link">{recreated.link}</Mono> <CopyButton value={recreated.link} label={t.common.copy} />
+        </Notice>
+      ) : null}
       {plan.once.length > 0 ? (
         <p className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
           <span data-testid="charges-revoked-note">{t.charges.revokedChecked}</span>
@@ -267,6 +298,9 @@ export function ChargesScreen({ session }: { session: Session }) {
           {shown.map((c) => {
             const status = statusOf(c);
             const proof = checkOf(c);
+            /** Created by an agent revoked since then: no payer can verify it any more. */
+            const agentRevoked = c.createdBy.kind === "agent" && proof?.create === "invalid" && proof.problemCode === "agent-revoked";
+            const canCreateAgain = status === "open" && (agentRevoked || proof?.create === "unsigned");
             const v = live[c.reference];
             const invalid = v && v.state !== "unpaid" ? v.invalid : [];
             return (
@@ -297,10 +331,18 @@ export function ChargesScreen({ session }: { session: Session }) {
                       </p>
                     </div>
                     <span className="rounded-sm bg-bg-base px-2 py-1 text-xs font-semibold" data-testid="charge-status">
-                      {finalUnverified(c) ? t.charges.paidUnverified : t.charges.status[status]}
+                      {agentRevoked && status === "open" ? t.charges.blockedAgentRevoked : finalUnverified(c) ? t.charges.paidUnverified : t.charges.status[status]}
                     </span>
                   </div>
-                  {proof?.create === "invalid" ? (
+                  {agentRevoked ? (
+                    <div className="mt-2">
+                      <Notice kind="error">
+                        <span data-testid="charge-agent-revoked">
+                          <strong>{t.charges.blockedAgentRevoked}.</strong> {t.charges.blockedAgentRevokedText}
+                        </span>
+                      </Notice>
+                    </div>
+                  ) : proof?.create === "invalid" ? (
                     <div className="mt-2">
                       <Notice kind="error">
                         <span data-testid="charge-record-invalid">
@@ -345,6 +387,11 @@ export function ChargesScreen({ session }: { session: Session }) {
                     </div>
                   ) : null}
                   <div className="mt-3 flex flex-wrap gap-2">
+                    {canCreateAgain ? (
+                      <Button onClick={() => createAgain(c)} busy={busy === c.reference} disabled={busy !== null} data-testid="charge-create-again">
+                        {t.charges.createAgain}
+                      </Button>
+                    ) : null}
                     {status === "open" ? (
                       <Button variant="secondary" onClick={() => act(c, "revoke")} busy={busy === c.reference} disabled={busy !== null} data-testid="charge-revoke">
                         {t.charges.revoke}

@@ -187,7 +187,7 @@ export async function verifyWriteProof(
   }
   if (policy && !policy.wallet.equals(wallet)) throw new ChargeError("this agent is not registered on the wallet");
   const status = agentStatusOf(policy, opts.activeAt);
-  if (status !== "registered") throw new ChargeError(`this agent is ${status === "unknown" ? "not registered on the wallet" : status}`);
+  if (status !== "registered") throw new ChargeError(`this agent is ${status === "unknown" ? "not registered on the wallet" : status}`, `agent-${status}`);
   return { kind: "agent", agent: agent.toBase58() };
 }
 
@@ -202,6 +202,8 @@ export interface RecordCheck {
   create: "verified" | "unsigned" | "invalid";
   /** Why the creation did not verify. */
   problem: string | null;
+  /** The same, as a code a screen can act on: "agent-revoked", "agent-expired", "agent-unknown", or null. */
+  problemCode: string | null;
   revocation: WriteCheck;
   deletion: WriteCheck;
 }
@@ -224,12 +226,12 @@ const sameCreator = (a: ChargeCreator, b: ChargeCreator) =>
   a.kind === b.kind && (a.kind === "owner" ? a.passkey === (b as { passkey: string }).passkey : a.agent === (b as { agent: string }).agent);
 
 /** Only a ChargeError means "does not verify"; anything else (RPC) is rethrown. */
-async function verdict(fn: () => Promise<unknown>): Promise<string | null> {
+async function verdict(fn: () => Promise<unknown>): Promise<{ message: string; code: string | null } | null> {
   try {
     await fn();
     return null;
   } catch (e) {
-    if (e instanceof ChargeError) return e.message;
+    if (e instanceof ChargeError) return { message: e.message, code: e.code };
     throw e;
   }
 }
@@ -245,11 +247,11 @@ export async function checkRecord(chain: AccountReader, r: ChargeRecord | Public
   try {
     wallet = parseKey(r.wallet, "wallet");
   } catch {
-    return { create: "invalid", problem: "wallet: not an address", revocation: "none", deletion: "none" };
+    return { create: "invalid", problem: "wallet: not an address", problemCode: null, revocation: "none", deletion: "none" };
   }
 
   let create: RecordCheck["create"] = "unsigned";
-  let problem: string | null = null;
+  let problem: { message: string; code: string | null } | null = null;
   if (!unsigned) {
     problem = await verdict(async () => {
       if (!r.created) throw new ChargeError("no proof");
@@ -272,7 +274,7 @@ export async function checkRecord(chain: AccountReader, r: ChargeRecord | Public
   };
   const revocation = await owner("revoke", r.revokedAt, r.revocation);
   const deletion = "deletedAt" in r ? await owner("delete", r.deletedAt, r.deletion) : "none";
-  return { create, problem, revocation, deletion };
+  return { create, problem: problem?.message ?? null, problemCode: problem?.code ?? null, revocation, deletion };
 }
 
 /**

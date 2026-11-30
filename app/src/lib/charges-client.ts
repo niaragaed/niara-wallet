@@ -6,11 +6,11 @@
 // always ask for a fresh passkey assertion.
 import { PublicKey } from "@solana/web3.js";
 import { hex, toBase64Url } from "./bytes.ts";
-import { CHARGE_SESSION_TTL_SEC, chargeChallenge, chargeMessage, delegationMessage, type ChargeAction, type ChargeFields, type ChargeRecord, type PublicCharge, type SessionDelegation } from "./charges.ts";
+import { CHARGE_SESSION_TTL_SEC, chargeChallenge, chargeMessage, chargeStatus, delegationMessage, type ChargeAction, type ChargeFields, type ChargeRecord, type PublicCharge, type SessionDelegation } from "./charges.ts";
 import { forgetSessionKey, generateSessionKey, loadSessionKey, saveSessionKey, signWithSessionKey, type ChargeSessionKey } from "./charge-session-key.ts";
 import { getAssertion } from "./passkey.ts";
 import { agentNameMessage, verifiedAgentNames, validateAgentName, type AgentName } from "./agent-names.ts";
-import type { AccountReader } from "./charge-verify.ts";
+import { cachedReader, checkRecord, verifiedStatus, type AccountReader } from "./charge-verify.ts";
 import type { Session } from "./session.ts";
 
 export class ChargesApiError extends Error {
@@ -96,6 +96,51 @@ export async function registerCharge(session: Session, fields: ChargeFields): Pr
     if (e instanceof ChargesApiError && e.status === 400 && /session|delegation|not a device/.test(e.message)) await forgetSessionKey(wallet);
     throw e;
   }
+}
+
+/** The open charges `device` (hex) created on this wallet whose record still verifies: what a removal would strand. */
+export async function openChargesOf(session: Session, chain: AccountReader, device: string): Promise<ChargeRecord[]> {
+  const wallet = session.wallet.toBase58();
+  const reader = cachedReader(chain);
+  const mine = (await fetchCharges()).filter((c) => c.wallet === wallet && c.deletedAt === null && c.createdBy.kind === "owner" && c.createdBy.passkey === device);
+  const out: ChargeRecord[] = [];
+  for (const c of mine) {
+    const check = await checkRecord(reader, c);
+    if (check.create === "verified" && verifiedStatus(chargeStatus(c), check) === "open") out.push(c);
+  }
+  return out;
+}
+
+/**
+ * Before `device` (hex) is removed from the wallet: signs every open charge it created again with
+ * THIS device, so payers can still verify them. One passkey assertion at most (it opens the 12-hour
+ * session when there is none); every charge is then signed by the session key. Each message is
+ * built from the record this browser checked, so the server cannot make it sign other fields.
+ * Throws on the first failure: the caller must not remove the device then.
+ */
+export async function reissueChargesOf(session: Session, chain: AccountReader, device: string): Promise<number> {
+  if (device === hex(session.passkeyPubkey)) throw new Error("the charges of this device can only be signed again from another device");
+  const wallet = session.wallet.toBase58();
+  // A session key delegated by the device being removed would be refused once it is gone: open a new one.
+  let key = await loadSessionKey(wallet, nowSec());
+  if (!key || key.delegation.proof.passkey === device) key = await openChargesSession(session);
+  let todo: ChargeRecord[];
+  try {
+    todo = await openChargesOf(session, chain, device);
+  } catch (e) {
+    if (e instanceof ChargesApiError && e.status === 503 && e.code === "not-configured") return 0; // no charges service: nothing to keep
+    if (!(e instanceof ChargesApiError && e.status === 401)) throw e;
+    key = await openChargesSession(session); // the list cookie was gone: the same single passkey tap opens both
+    todo = await openChargesOf(session, chain, device);
+  }
+  for (const c of todo) {
+    const { nonce, chainTag } = await freshNonce(session);
+    const at = nowSec();
+    const message = chargeMessage({ chainTag, wallet: session.wallet, action: "create", fields: c, nonce, at });
+    const proof = { kind: "session" as const, delegation: key.delegation, signature: toBase64Url(await signWithSessionKey(key.privateKey, message)) };
+    await call(`/api/charges/${c.reference}`, { method: "POST", body: { action: "reissue", wallet, nonce, at, proof } });
+  }
+  return todo.length;
 }
 
 export async function changeCharge(session: Session, reference: string, action: "revoke" | "delete"): Promise<ChargeRecord> {
