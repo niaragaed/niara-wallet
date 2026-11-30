@@ -19,6 +19,7 @@ import { formatUnits, toBaseUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
 import { useI18n } from "./providers";
 import { QrScanner } from "./qr";
+import { AliasWarningNotice } from "./AliasWarning";
 import { CosignPanel } from "./share";
 import { Button, Card, Input, Mono, Notice, PageTitle, Row, TxLink, short } from "./ui";
 
@@ -380,7 +381,8 @@ export function PayScreen({ session }: { session: Session }) {
             </Row>
             <Row label={t.pay.to}>
               {draft.recipientAlias ? <span className="block font-mono text-base" data-testid="pay-recipient-alias">{draft.recipientAlias}</span> : null}
-              <Mono className="text-xs" data-testid="pay-recipient">
+              {/* The full address is always shown, next to the alias when there is one. */}
+              <Mono className="text-xs break-all" data-testid="pay-recipient">
                 {draft.request.recipient.toBase58()}
               </Mono>
             </Row>
@@ -407,6 +409,7 @@ export function PayScreen({ session }: { session: Session }) {
           </dl>
 
           <div className="mt-5 space-y-3">
+            <AliasWarningNotice handle={draft.recipientAlias} testId="pay-alias-warning" />
             {draft.fixedAmount === null ? (
               <p className="text-xs text-text-muted" data-testid="pay-no-amount">
                 {t.pay.noAmountNote}

@@ -4,6 +4,7 @@ import { useMemo, useState, useSyncExternalStore } from "react";
 import { Fingerprint, KeyRound, ShieldCheck } from "lucide-react";
 import { CONFIGURED_ORIGINS, USDT_MINT, rpIdForHost } from "@/lib/config";
 import { fetchWallet, relay, relayerPubkey, resolveAlias, usdtMeta } from "@/lib/chain";
+import { aliasWarning } from "@/lib/alias-warning";
 import { equalBytes } from "@/lib/bytes";
 import { errorText } from "@/lib/error-text";
 import { createWalletIx, normalizeHandle, walletPda } from "@/lib/niara";
@@ -268,6 +269,16 @@ export function Onboarding() {
                 data-testid="alias-input"
               />
             </Field>
+            {(() => {
+              const w = aliasWarning(alias);
+              return w ? (
+                <Notice kind="warning">
+                  <span data-testid="alias-register-warning" data-kind={w.kind}>
+                    {w.kind === "domain" ? t.aliasWarning.registerDomain(w.suffix) : t.aliasWarning.registerReserved(w.name)}
+                  </span>
+                </Notice>
+              ) : null;
+            })()}
             <div className="flex flex-wrap gap-2">
               <Button onClick={registerAlias} busy={busy} disabled={alias.trim().length < 3} data-testid="alias-register">
                 {busy ? t.common.signing : t.onboarding.aliasRegister}

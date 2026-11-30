@@ -37,6 +37,13 @@ export const en = {
     unknown: "Unknown",
     language: "Language",
   },
+  aliasWarning: {
+    domain: (suffix: string) => `This payment key ends in “.${suffix}”, like a domain or a name-service name. Niara payment keys are not domains: check the full address before you pay.`,
+    reserved: (name: string) => `This payment key looks like “${name}”: a bank, a payment brand, Niara or a support account. Banks, Niara and support teams never ask you to pay a payment key. Check the full address before you pay.`,
+    registerDomain: (suffix: string) => `Payment keys ending in “.${suffix}” look like domains or name-service names, so everyone who pays it will see a warning.`,
+    registerReserved: (name: string) => `This looks like “${name}” (a bank, a payment brand, Niara or a support account), so everyone who pays it will see a warning.`,
+    addAnyway: "Add it to the allowed recipients anyway?",
+  },
   nav: {
     home: "Home",
     pay: "Pay",

@@ -5,6 +5,7 @@ import { Bot, Plus } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { USDT_MINT, USDT_SYMBOL } from "@/lib/config";
 import { agentsOf, connection, fetchMint, resolveAlias, type AgentEntry } from "@/lib/chain";
+import { aliasWarning } from "@/lib/alias-warning";
 import { fetchAgentNames, setAgentName } from "@/lib/charges-client";
 import { cachedReader } from "@/lib/charge-verify";
 import { MAX_AGENT_NAME_LEN, verifiedAgentNames } from "@/lib/agent-names";
@@ -205,6 +206,8 @@ export function AgentsScreen({ session }: { session: Session }) {
           alias = null;
         }
         if (!alias) throw new Error(t.agents.unknownRecipient(line));
+        const w = aliasWarning(alias.handle);
+        if (w && !window.confirm(`${line} → ${alias.wallet.toBase58()}\n\n${w.kind === "domain" ? t.aliasWarning.domain(w.suffix) : t.aliasWarning.reserved(w.name)}\n\n${t.aliasWarning.addAnyway}`)) return;
         recipients.push(alias.wallet);
       }
       const limits: AgentLimits = {

@@ -23,6 +23,7 @@ import type { Session } from "@/lib/session";
 import type { PublicKey } from "@solana/web3.js";
 import { useI18n } from "./providers";
 import { CosignPanel, ShareLink } from "./share";
+import { AliasWarningNotice } from "./AliasWarning";
 import { Button, Card, Mono, Notice, PageTitle, Row, TxLink, short } from "./ui";
 
 export function ApproveScreen({ session, encoded }: { session: Session; encoded: string | null }) {
@@ -308,6 +309,9 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
           </div>
         ) : null}
 
+        <div className="mt-4">
+          <AliasWarningNotice handle={a && a.kind !== "updateAgentLimits" ? recipientAlias : null} testId="approve-alias-warning" />
+        </div>
         {agentStatus ? (
           <div className="mt-4" data-testid="approve-agent-status" data-status={agentStatus}>
             <Notice kind={statusNotice[agentStatus].kind}>{statusNotice[agentStatus].text}</Notice>

@@ -1,0 +1,41 @@
+// Phase 1, item 7: payment keys that look like a domain or a reserved name are flagged in the app.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { RESERVED_NAMES, aliasWarning } from "../src/lib/alias-warning.ts";
+
+test("a handle that ends like a domain or a name-service name is flagged", () => {
+  for (const [h, suffix] of [["maria.sol", "sol"], ["vitalik.eth", "eth"], ["loja.com", "com"], ["cz.bnb", "bnb"], ["joao.com.br", "com.br"], ["@Maria.SOL", "sol"]] as const) {
+    assert.deepEqual(aliasWarning(h), { kind: "domain", suffix }, h);
+  }
+  assert.equal(aliasWarning("sol"), null, "a bare word is not a suffix");
+});
+
+test("banks, payment brands, Niara names and support words are flagged, also inside a handle", () => {
+  for (const [h, name] of [
+    ["admin", "admin"],
+    ["support", "support"],
+    ["suporte", "suporte"],
+    ["suporte.niara", "suporte"],
+    ["itau-oficial", "itau"],
+    ["nubank2", "nubank"],
+    ["niara", "niara"],
+    ["nubankoficial", "nubank"],
+    ["meu_bradesco_seguro", "bradesco"],
+    ["mercado.pago", "mercadopago"],
+  ] as const) {
+    assert.deepEqual(aliasWarning(h), { kind: "reserved", name }, h);
+  }
+});
+
+test("ordinary payment keys are not flagged", () => {
+  for (const h of ["maria.silva", "joao_123", "cafe.da.esquina", "niarateste.pc", "isaac", "padaria-sao-jose"]) {
+    assert.equal(aliasWarning(h), null, h);
+  }
+});
+
+test("the reserved list is kept in one file", () => {
+  assert.ok(RESERVED_NAMES.includes("admin") && RESERVED_NAMES.includes("support") && RESERVED_NAMES.includes("suporte"));
+  const src = readFileSync(new URL("../src/lib/alias-warning.ts", import.meta.url), "utf8");
+  assert.match(src, /export const RESERVED_NAMES/);
+});

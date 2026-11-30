@@ -38,6 +38,13 @@ export const pt: Dictionary = {
     unknown: "Desconhecido",
     language: "Idioma",
   },
+  aliasWarning: {
+    domain: (suffix: string) => `Esta chave de pagamento termina em “.${suffix}”, como um domínio ou um nome de serviço de nomes. Chaves de pagamento da Niara não são domínios: confira o endereço completo antes de pagar.`,
+    reserved: (name: string) => `Esta chave de pagamento parece “${name}”: um banco, uma marca de pagamento, a Niara ou uma conta de suporte. Bancos, a Niara e equipes de suporte nunca pedem que você pague uma chave de pagamento. Confira o endereço completo antes de pagar.`,
+    registerDomain: (suffix: string) => `Chaves de pagamento que terminam em “.${suffix}” parecem domínios ou nomes de serviço de nomes, então todos que pagarem verão um aviso.`,
+    registerReserved: (name: string) => `Isto parece “${name}” (um banco, uma marca de pagamento, a Niara ou uma conta de suporte), então todos que pagarem verão um aviso.`,
+    addAnyway: "Adicionar aos destinatários permitidos mesmo assim?",
+  },
   nav: {
     home: "Início",
     pay: "Pagar",

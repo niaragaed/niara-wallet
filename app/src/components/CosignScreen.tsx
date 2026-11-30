@@ -25,6 +25,7 @@ import { usePendingSetup } from "@/lib/setup";
 import { useI18n } from "./providers";
 import { CosignPanel } from "./share";
 import { Button, Card, Mono, Notice, PageTitle, Row, TxLink, short } from "./ui";
+import { AliasWarningNotice } from "./AliasWarning";
 
 /** Decimals of every mint the action mentions (SOL is 9). */
 function mintsOf(a: WalletAction): PublicKey[] {
@@ -79,6 +80,7 @@ export function ActionDetails({ action, wallet }: { action: WalletAction; wallet
           </Row>
           <Row label={t.common.recipient}>
             {alias ? <span className="block font-mono">{alias}</span> : null}
+            <AliasWarningNotice handle={alias} testId="cosign-alias-warning" />
             <Mono className="text-xs" data-testid="cosign-recipient">
               {a.recipient.toBase58()}
             </Mono>

@@ -20,6 +20,10 @@ The production URL is https://wallet.niaraglobal.com. Locally it runs on http://
 | `GET/POST /api/pay` | Solana Pay transaction request for a test-USDT charge (see below). |
 | `POST /api/faucet` | 100 test USDT per wallet per UTC day. |
 
+## Payment keys: anti-phishing warnings
+
+The program accepts any payment key of 3 to 32 characters from `a-z 0-9 . _ -`; an on-chain rule against lookalikes is planned for phase 2 (see [docs/pre-mainnet-checklist.md](../docs/pre-mainnet-checklist.md)). Until then the app warns, without blocking, when a payment key is registered (onboarding) or resolved (Pay, `/approve`, `/cosign`, the Agents allowlist), if it ends like a domain or a name-service name (`.sol`, `.eth`, `.com`, `.bnb`, `.com.br` and similar) or matches a reserved name: banks and payment brands in Brazil, wallets and exchanges, Niara's names, and staff words such as `admin`, `support` and `suporte`. The list is kept in one file, `src/lib/alias-warning.ts`. The Pay confirmation always shows the full recipient address next to the payment key.
+
 ## Relayer
 
 - Checks the RPC's genesis hash and refuses anything but devnet.
