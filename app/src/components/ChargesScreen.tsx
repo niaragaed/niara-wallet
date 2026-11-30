@@ -10,13 +10,18 @@
 // whose creation does not verify is flagged "could not be verified", a revocation or removal whose
 // proof does not verify is ignored (with a warning), and a record from before proofs (no proof at
 // all) is "must be created again": no payer can pay it.
+//
+// A cached final state (Paid, Paid after revocation) is stored with the transaction that paid it,
+// unsigned. When the owner opens a charge's details, that transaction is checked again against the
+// paid rule (charge-verify.ts, verifyCachedFinal); a cached Paid without a signature, or one whose
+// transaction does not prove it, is shown as "Paid (not verified)".
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { PublicKey } from "@solana/web3.js";
 import { connection, fetchMint } from "@/lib/chain";
 import { SOL_DECIMALS, USDT_MINT, USDT_SYMBOL } from "@/lib/config";
 import { chargeStatus, checkPlan, type ChargeRecord } from "@/lib/charges";
-import { cachedReader, checkRecord, verifiedStatus, type RecordCheck } from "@/lib/charge-verify";
+import { cachedReader, checkRecord, verifiedStatus, verifyCachedFinal, type RecordCheck } from "@/lib/charge-verify";
 import { ChargesApiError, changeCharge, checkChargesOnServer, fetchAgentNames, fetchCharges, openChargesSession } from "@/lib/charges-client";
 import { errorText } from "@/lib/error-text";
 import { verifyPayment, type PaymentVerdict } from "@/lib/payment-proof";
@@ -27,6 +32,15 @@ import { useI18n } from "./providers";
 import { Button, Card, Mono, Notice, PageTitle, TxLink, short } from "./ui";
 
 type Live = Record<string, PaymentVerdict>;
+type FinalCheck = "checking" | "verified" | "unverified" | "error";
+
+/** A cached final state names a transaction signature (base58), or it cannot be proved at all. */
+const hasSignature = (c: ChargeRecord) => typeof c.final?.signature === "string" && /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(c.final.signature);
+
+async function checkFinal(c: ChargeRecord): Promise<"verified" | "unverified"> {
+  const tokenProgram = c.mint === null ? null : (await fetchMint(new PublicKey(c.mint))).tokenProgram;
+  return verifyCachedFinal(connection(), c, tokenProgram);
+}
 
 async function liveVerdict(c: ChargeRecord): Promise<PaymentVerdict> {
   const asset = c.mint === null ? ({ kind: "sol" } as const) : { kind: "token" as const, mint: new PublicKey(c.mint), tokenProgram: (await fetchMint(new PublicKey(c.mint))).tokenProgram };
@@ -46,6 +60,9 @@ export function ChargesScreen({ session }: { session: Session }) {
   const [agentNames, setAgentNames] = useState<Map<string, string>>(new Map());
   /** Proof checks by reference; "error" when the chain could not be read (shown as not checked yet). */
   const [proofs, setProofs] = useState<Record<string, RecordCheck | "error">>({});
+  /** The charge whose details are open, and the checks of cached final states (run when details open). */
+  const [details, setDetails] = useState<string | null>(null);
+  const [finalChecks, setFinalChecks] = useState<Record<string, FinalCheck>>({});
 
   const load = useCallback(async () => {
     try {
@@ -156,6 +173,21 @@ export function ChargesScreen({ session }: { session: Session }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onceKey, revokedRound, lookUp]);
 
+  async function toggleDetails(c: ChargeRecord) {
+    if (details === c.reference) {
+      setDetails(null);
+      return;
+    }
+    setDetails(c.reference);
+    if (!c.final || !hasSignature(c) || finalChecks[c.reference] === "verified" || finalChecks[c.reference] === "checking") return;
+    setFinalChecks((cur) => ({ ...cur, [c.reference]: "checking" }));
+    const result: FinalCheck = await checkFinal(c).catch(() => "error" as const);
+    setFinalChecks((cur) => ({ ...cur, [c.reference]: result }));
+  }
+
+  /** "Paid (not verified)" for a cached final state without a signature, or whose transaction does not prove it. */
+  const finalUnverified = (c: ChargeRecord) => !!c.final && (!hasSignature(c) || finalChecks[c.reference] === "unverified");
+
   async function openList() {
     setBusy("session");
     setError(null);
@@ -238,7 +270,14 @@ export function ChargesScreen({ session }: { session: Session }) {
             const v = live[c.reference];
             const invalid = v && v.state !== "unpaid" ? v.invalid : [];
             return (
-              <li key={c.reference} data-testid="charge-row" data-reference={c.reference} data-status={status} data-proof={proof?.create ?? "checking"}>
+              <li
+                key={c.reference}
+                data-testid="charge-row"
+                data-reference={c.reference}
+                data-status={status}
+                data-proof={proof?.create ?? "checking"}
+                data-final-check={c.final ? (hasSignature(c) ? (finalChecks[c.reference] ?? "not-opened") : "unverified") : "none"}
+              >
                 <Card>
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
@@ -258,7 +297,7 @@ export function ChargesScreen({ session }: { session: Session }) {
                       </p>
                     </div>
                     <span className="rounded-sm bg-bg-base px-2 py-1 text-xs font-semibold" data-testid="charge-status">
-                      {t.charges.status[status]}
+                      {finalUnverified(c) ? t.charges.paidUnverified : t.charges.status[status]}
                     </span>
                   </div>
                   {proof?.create === "invalid" ? (
@@ -292,7 +331,7 @@ export function ChargesScreen({ session }: { session: Session }) {
                       </Notice>
                     </div>
                   ) : null}
-                  {c.final ? (
+                  {c.final && hasSignature(c) ? (
                     <p className="mt-2 text-sm">
                       <TxLink signature={c.final.signature} />
                       {c.final.payments > 1 ? <span className="block text-xs text-text-muted" data-testid="charge-payments">{t.charges.payments(c.final.payments)}</span> : null}
@@ -315,8 +354,39 @@ export function ChargesScreen({ session }: { session: Session }) {
                         {t.charges.remove}
                       </Button>
                     )}
+                    <Button variant="ghost" onClick={() => void toggleDetails(c)} aria-expanded={details === c.reference} data-testid="charge-details-toggle">
+                      {details === c.reference ? t.charges.hideDetails : t.charges.details}
+                    </Button>
                     <Mono className="self-center text-xs text-text-muted">{short(c.reference, 6)}</Mono>
                   </div>
+                  {details === c.reference ? (
+                    <dl className="mt-3 space-y-1 border-t border-border/60 pt-3 text-xs" data-testid="charge-details">
+                      <div>
+                        <dt className="text-text-muted">{t.common.reference}</dt>
+                        <dd><Mono>{c.reference}</Mono></dd>
+                      </div>
+                      <div>
+                        <dt className="text-text-muted">{t.charges.signedAt}</dt>
+                        <dd>{date(c.createdAt)}</dd>
+                      </div>
+                      {c.final ? (
+                        <div>
+                          <dt className="text-text-muted">{t.charges.paymentProof}</dt>
+                          <dd data-testid="charge-final-check" data-state={hasSignature(c) ? (finalChecks[c.reference] ?? "checking") : "unverified"}>
+                            {!hasSignature(c)
+                              ? t.charges.finalNoSignature
+                              : finalChecks[c.reference] === "verified"
+                                ? t.charges.finalVerified
+                                : finalChecks[c.reference] === "unverified"
+                                  ? t.charges.finalUnverified
+                                  : finalChecks[c.reference] === "error"
+                                    ? t.charges.finalCheckFailed
+                                    : t.charges.finalChecking}
+                          </dd>
+                        </div>
+                      ) : null}
+                    </dl>
+                  ) : null}
                 </Card>
               </li>
             );

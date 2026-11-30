@@ -2,11 +2,14 @@
 // registry and opens the Pay page on that charge (which checks the record again in the browser).
 // The record is checked here against the wallet's on-chain keys (lib/charge-verify.ts): a record
 // whose creation does not verify is refused, a record with no proof at all must be created again,
-// and a revocation whose proof does not verify is ignored.
+// and a revocation whose proof does not verify is ignored. A cached Paid state is honoured only
+// when the transaction it names proves it (verifyCachedFinal): a forged one cannot turn payers away.
 import { NextResponse } from "next/server";
 import { getCharge } from "@/lib/server/charge-store";
 import { CHARGE_UNSIGNED, chargeStatus } from "@/lib/charges";
-import { checkRecord, recordBlock, verifiedStatus } from "@/lib/charge-verify";
+import { PublicKey } from "@solana/web3.js";
+import { checkRecord, recordBlock, verifiedStatus, verifyCachedFinal } from "@/lib/charge-verify";
+import { tokenProgramOf } from "@/lib/server/payment";
 import { serverConnection } from "@/lib/server/env";
 
 export const runtime = "nodejs";
@@ -22,8 +25,13 @@ export async function GET(request: Request, { params }: { params: Promise<{ refe
   const r = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(reference) ? await getCharge(reference) : null;
   if (!r) return new NextResponse(page("This charge does not exist", "Esta cobrança não existe", "Check the link with the person who sent it. / Confira o link com quem enviou."), { status: 404, headers: HEADERS });
   let check;
+  let finalOk = false;
   try {
     check = await checkRecord(serverConnection(), r);
+    if (r.final) {
+      const tokenProgram = r.mint === null ? null : await tokenProgramOf(serverConnection(), new PublicKey(r.mint));
+      finalOk = (await verifyCachedFinal(serverConnection(), r, tokenProgram)) === "verified";
+    }
   } catch {
     return new NextResponse(page("Try again in a moment", "Tente de novo em instantes", "Could not check this charge right now. / Não foi possível verificar esta cobrança agora."), { status: 503, headers: HEADERS });
   }
@@ -39,7 +47,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ refe
       { status: 409, headers: HEADERS },
     );
   }
-  const status = verifiedStatus(chargeStatus(r), check);
+  const status = verifiedStatus(chargeStatus(finalOk ? r : { ...r, final: null }), check);
   if (status === "revoked") return new NextResponse(page("Charge cancelled", "Cobrança cancelada", "The owner cancelled this charge. Do not pay it. / O dono cancelou esta cobrança. Não pague."), { status: 410, headers: HEADERS });
   if (status === "paid" || status === "paid-after-revocation") return new NextResponse(page("Payment already made", "Pagamento já efetuado", "This charge was already paid. / Esta cobrança já foi paga."), { status: 410, headers: HEADERS });
   const res = NextResponse.redirect(new URL(`/pay?charge=${encodeURIComponent(reference)}`, request.url), 302);

@@ -523,3 +523,35 @@ test("agent names: set by the owner (session key or passkey), shown only when th
   assert.match(String((await name("x".repeat(MAX_AGENT_NAME_LEN + 1))).body.error), /at most 32/);
   assert.equal((await name("x".repeat(MAX_AGENT_NAME_LEN))).status, 200);
 });
+
+// ---- phase 1, item 3: a cached Paid state is shown as Paid only when its transaction proves it
+
+test("a cached Paid state is verified against the transaction it names; otherwise it is Paid (not verified)", async () => {
+  const { verifyCachedFinal } = await import("../src/lib/charge-verify.ts");
+  const { fakeTx } = await import("./fake-tx.ts");
+  const { associatedTokenAddress } = await import("../src/lib/spl.ts");
+  const T22 = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
+  const f = fields();
+  const mint = new PublicKey(f.mint!);
+  const payer = Keypair.generate().publicKey;
+  const ata = associatedTokenAddress(wallet, mint, T22);
+  const pays = (amount: bigint, at: number, reference = new PublicKey(f.reference)) =>
+    fakeTx({ keys: [payer, ata, reference], blockTime: at, tokens: [{ index: 0, mint, owner: payer, pre: 10n ** 9n, post: 10n ** 9n - amount }, { index: 1, mint, owner: wallet, pre: 0n, post: amount }] });
+  const SIG = "5".repeat(87);
+  const txs = new Map<string, ReturnType<typeof fakeTx>>([[SIG, pays(12_500_000n, NOW)]]);
+  const source = { async getTransaction(s: string) { return txs.get(s) ?? null; } };
+  const record = (final: ChargeRecord["final"], revokedAt: number | null = null) => ({ reference: f.reference, wallet: wallet.toBase58(), amount: f.amount, mint: f.mint, revokedAt, final });
+  const paid = { state: "paid" as const, signature: SIG, payments: 1, checkedAt: NOW };
+
+  assert.equal(await verifyCachedFinal(source, record(paid), T22), "verified");
+  assert.equal(await verifyCachedFinal(source, record({ ...paid, signature: undefined as unknown as string }), T22), "unverified", "no signature stored");
+  assert.equal(await verifyCachedFinal(source, record({ ...paid, signature: "6".repeat(87) }), T22), "unverified", "no such transaction");
+  assert.equal(await verifyCachedFinal(source, record({ ...paid, state: "paid-after-revocation" }, NOW + 60), T22), "unverified", "paid before the revocation, not after");
+  assert.equal(await verifyCachedFinal(source, record(paid, NOW - 60), T22), "unverified", "the transaction landed after the revocation: the state should say so");
+  assert.equal(await verifyCachedFinal(source, record({ ...paid, state: "paid-after-revocation" }, NOW - 60), T22), "verified");
+  txs.set(SIG, pays(1n, NOW));
+  assert.equal(await verifyCachedFinal(source, record(paid), T22), "unverified", "a transaction that pays another amount");
+  txs.set(SIG, pays(12_500_000n, NOW, Keypair.generate().publicKey));
+  assert.equal(await verifyCachedFinal(source, record(paid), T22), "unverified", "a transaction without this charge's reference");
+  await assert.rejects(() => verifyCachedFinal({ async getTransaction() { throw new Error("rpc down"); } }, record(paid), T22), /rpc down/, "an RPC failure is not a verdict");
+});

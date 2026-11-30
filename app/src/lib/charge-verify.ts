@@ -11,7 +11,7 @@
 // a compromised Niara server, which also serves this code and the /api/rpc proxy it reads through.
 import { ed25519 } from "@noble/curves/ed25519";
 import { p256 } from "@noble/curves/nist";
-import type { PublicKey } from "@solana/web3.js";
+import type { PublicKey, VersionedTransactionResponse } from "@solana/web3.js";
 import { decodeAgentPolicy, decodeWallet, DISC } from "./accounts.ts";
 import { agentStatusOf } from "./approval-gate.ts";
 import { equalBytes, fromBase64Url, fromHex, toBase64Url } from "./bytes.ts";
@@ -33,6 +33,7 @@ import {
 } from "./charges.ts";
 import { DEVNET_CHAIN_TAG, PROGRAM_ID, agentPda, base64url, sha256 } from "./niara.ts";
 import { checkAssertion } from "./webauthn-check.ts";
+import { validPayment, type ExpectedPayment } from "./payment-proof.ts";
 
 /** The part of web3.js `Connection` the check needs (tests pass a fake). */
 export interface AccountReader {
@@ -287,4 +288,42 @@ export function recordBlock(c: Pick<RecordCheck, "create">): "invalid" | "unsign
 export function verifiedStatus(status: ChargeStatus, c: RecordCheck): ChargeStatus {
   if (c.revocation !== "invalid") return status;
   return status === "revoked" ? "open" : status === "paid-after-revocation" ? "paid" : status;
+}
+
+/** The part of web3.js `Connection` the cached-Paid check needs (tests pass a fake). */
+export interface TransactionReader {
+  getTransaction(signature: string, options: { maxSupportedTransactionVersion: 0; commitment: "confirmed" }): Promise<VersionedTransactionResponse | null>;
+}
+
+/**
+ * Checks a cached final state (Paid, Paid after revocation) against the transaction it names,
+ * with the shared paid rule (payment-proof.ts, validPayment): successful, lists the reference,
+ * credits exactly the charge's amount of its mint to the charging wallet, and lands after the
+ * owner's revocation exactly when the state says so. The cache is written by the server and kept
+ * in the store unsigned, so it is only shown as Paid once this passes.
+ *   "verified"   the transaction proves the cached state;
+ *   "unverified" no signature, no such transaction, or it does not prove the state ("Paid (not verified)").
+ * `tokenProgram` is the mint's program (null for SOL). Throws when the chain cannot be read.
+ */
+export async function verifyCachedFinal(source: TransactionReader, r: Pick<ChargeRecord, "reference" | "wallet" | "amount" | "mint" | "revokedAt" | "final">, tokenProgram: PublicKey | null): Promise<"verified" | "unverified"> {
+  const f = r.final;
+  if (!f || typeof f.signature !== "string" || !/^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(f.signature)) return "unverified";
+  if (r.mint !== null && !tokenProgram) throw new Error("the token program of the mint is required");
+  let expected: ExpectedPayment;
+  try {
+    expected = {
+      reference: parseKey(r.reference, "reference"),
+      recipient: parseKey(r.wallet, "wallet"),
+      asset: r.mint === null ? { kind: "sol" } : { kind: "token", mint: parseKey(r.mint, "mint"), tokenProgram: tokenProgram! },
+      amount: BigInt(r.amount),
+    };
+  } catch {
+    return "unverified";
+  }
+  const tx = await source.getTransaction(f.signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
+  if (!tx) return "unverified";
+  const paid = validPayment(tx, expected);
+  if (!paid) return "unverified";
+  const after = r.revokedAt !== null && paid.blockTime !== null && paid.blockTime > r.revokedAt;
+  return (after ? "paid-after-revocation" : "paid") === f.state ? "verified" : "unverified";
 }
