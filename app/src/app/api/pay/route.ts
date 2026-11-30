@@ -11,7 +11,7 @@ import { USDT_MINT } from "@/lib/config";
 import { PayRequestError, parsePayParams } from "@/lib/pay-request";
 import { buildPayTransaction, parseAccount } from "@/lib/server/pay-transaction";
 import { clientIp, ensureDevnet, serverConnection } from "@/lib/server/env";
-import { hit } from "@/lib/server/rate-limit";
+import { STORE_MISSING_MESSAGE, hit, sharedStoreMissing } from "@/lib/server/rate-limit";
 import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
 import { getCharge } from "@/lib/server/charge-store";
 import { CHARGE_UNSIGNED, chargeStatus } from "@/lib/charges";
@@ -55,6 +55,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  if (sharedStoreMissing()) return fail("store-missing", STORE_MISSING_MESSAGE, 503);
   const ip = clientIp(request.headers);
   const limited = await hit([{ name: "pay:ip", key: ip, max: 30, windowSec: 600 }]);
   if (limited) return fail("rate-limited", "Too many requests; wait a few minutes", 429);

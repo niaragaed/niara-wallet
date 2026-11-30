@@ -1,11 +1,16 @@
-// Fixed-window rate limits for the relayer and faucet routes.
+// Fixed-window rate limits for the relayer, faucet, pay, RPC proxy, short-link and charges routes.
 //
 // With UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN (or Vercel's
-// KV_REST_API_URL + KV_REST_API_TOKEN) the counters are shared by every server
-// instance. Without them they live in this instance's memory: fine for local
-// development, best effort on Vercel. The daily caps that cost SOL (rent,
-// faucet) do not depend on this: they are enforced on-chain (markers.ts).
+// KV_REST_API_URL + KV_REST_API_TOKEN) the counters, and the stores in kv.ts and
+// short-store.ts, are shared by every server instance.
+//
+// Fails closed: in production (NODE_ENV=production) a missing store is an error,
+// never a fallback to one instance's memory, and every rate-limited route answers
+// 503. Only development (next dev, unit tests) and the end-to-end setup on a local
+// validator (NIARA_ALLOW_LOCAL_VALIDATOR=1 with a 127.0.0.1 RPC, env.ts) use memory.
+// The daily caps that cost SOL (rent, faucet) are also enforced on-chain (markers.ts).
 import "server-only";
+import { localValidatorAllowed } from "./env.ts";
 
 export interface Limit {
   /** Counter name, e.g. "relay:ip". */
@@ -17,11 +22,40 @@ export interface Limit {
 
 const memory = new Map<string, { count: number; resetAt: number }>();
 
-/** Upstash (or Vercel KV) REST credentials, if set. Also used by short-store.ts. */
+/** Upstash (or Vercel KV) REST credentials, if set. */
 export function redisConfig(): { url: string; token: string } | null {
   const url = process.env.UPSTASH_REDIS_REST_URL ?? process.env.KV_REST_API_URL;
   const token = process.env.UPSTASH_REDIS_REST_TOKEN ?? process.env.KV_REST_API_TOKEN;
   return url && token ? { url: url.replace(/\/$/, ""), token } : null;
+}
+
+export const STORE_MISSING_MESSAGE = "This server is not configured with its shared store, so it refuses the request; try again later";
+
+/** Thrown in production when the shared store is not configured (routes answer 503). */
+export class SharedStoreMissing extends Error {
+  constructor() {
+    super(STORE_MISSING_MESSAGE);
+  }
+}
+
+/** True when this server must not fall back to its own memory: production, except the local-validator test setup. */
+export function sharedStoreRequired(): boolean {
+  return process.env.NODE_ENV === "production" && !localValidatorAllowed();
+}
+
+/** True when a rate-limited route must answer 503: the store is required and not configured. */
+export function sharedStoreMissing(): boolean {
+  return sharedStoreRequired() && redisConfig() === null;
+}
+
+/**
+ * The store to use: Upstash, or null for this instance's memory (development and tests only).
+ * Throws SharedStoreMissing in production without Upstash. kv.ts and short-store.ts use it too.
+ */
+export function storeConfig(): { url: string; token: string } | null {
+  const cfg = redisConfig();
+  if (!cfg && sharedStoreRequired()) throw new SharedStoreMissing();
+  return cfg;
 }
 
 async function incrRedis(cfg: { url: string; token: string }, key: string, windowSec: number): Promise<number> {
@@ -54,7 +88,7 @@ function incrMemory(key: string, windowSec: number, now: number): number {
 
 /** Counts one hit against every limit; returns the first limit that is exceeded, if any. */
 export async function hit(limits: Limit[]): Promise<Limit | null> {
-  const cfg = redisConfig();
+  const cfg = storeConfig();
   const now = Date.now();
   for (const l of limits) {
     const window = Math.floor(now / (l.windowSec * 1000));

@@ -30,7 +30,8 @@ The production URL is https://wallet.niaraglobal.com. Locally it runs on http://
   - ATA `CreateIdempotent` for a niara_wallet wallet.
 - Only the relayer signs, and only as payer.
 - Every transaction is simulated first; the relayer's own spend (fee plus rent) is bounded before sending.
-- Rate limits are per IP and per wallet. New wallets are capped per IP per day.
+- Rate limits are per IP and per wallet, in Upstash (shared by every instance; required in production). New wallets are capped per IP per day.
+- One rent-paying request per wallet at a time, across instances: a lock in Upstash (`SET NX EX 60`, released by its holder).
 - Rent-paying owner actions (payment key, agent) are capped at 3 per wallet per UTC day. That cap, and the faucet's once-per-day limit, live on-chain as 0-lamport "marker" transfers, so they survive restarts.
 
 The relayer can't move funds. Every owner action is a passkey signature that the program checks. That signature commits to the chain tag, program, wallet, action, nonce and expiry, so the relayer can't change any of them.
@@ -78,7 +79,7 @@ Transaction size: authenticatorData is not repeated, and clientDataJSON is sent 
 An agent's approval link is about 560 characters, and a multi-device link longer. `POST /api/short { link }` takes an `/approve#a=…` or `/cosign#…` link and returns `{ url: "<origin>/a/<id>", expiresAt }`; `GET /a/<id>` answers with a 302 to the full link.
 
 - The server checks the request the way its page will (for an approval, the agent's ed25519 signature and expiry; for a multi-device link, its shape and expiry) and refuses any other link.
-- It stores the request in Upstash under a random 8-character base62 id, until the request expires and at most 30 minutes. Without Upstash it keeps them in the instance's memory, which only suits local development.
+- It stores the request in Upstash under a random 8-character base62 id, until the request expires and at most 30 minutes. In production without Upstash it refuses (503); only development and the local-validator tests keep them in memory.
 - 30 requests per IP per 10 minutes.
 - The short link authorizes nothing: the page it opens decodes and verifies the same signed request as before, and the program checks it again. Unlike the full link, the request is stored on the server for that time.
 - The multi-device panels and the approve share box show the short link when the server makes one, else the full link. Pasting a short link in Setup works too.
@@ -96,7 +97,7 @@ The browser never calls an RPC node: its chain reads go to the same-origin `POST
 | `RELAYER_SECRET_KEY` | **secret** | yes | Fee payer key, as a JSON array or base58. Devnet only. Keep about 1 devnet SOL on it. |
 | `FAUCET_SECRET_KEY` | **secret** | for the faucet | Holds test USDT and a little SOL. Never a mint authority. Fill it with `scripts/fund-faucet.ts`. |
 | `SOLANA_RPC_URL` | **secret** | **yes in production** | The only RPC URL of the app: relayer, faucet, `/api/pay` and the `/api/rpc` proxy the browser uses. A private endpoint (it may include an API key). Never `NEXT_PUBLIC_*`. Only when it is missing does the server fall back to `https://api.devnet.solana.com`, whose per-method rate limit returns 429. 429/5xx are retried with exponential backoff and jitter. |
-| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | **secret** | no (yes for short links in production) | Shared rate-limit counters and the short-link store. Vercel's Upstash integration sets `KV_REST_API_URL` and `KV_REST_API_TOKEN`, which work too. Without them, limits are per instance. The daily caps that cost SOL are on-chain and don't depend on this. |
+| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | **secret** | **yes in production** | Shared rate-limit counters, the short-link and charge stores, and the relayer's per-wallet lock. Vercel's Upstash integration sets `KV_REST_API_URL` and `KV_REST_API_TOKEN`, which work too. In production (`NODE_ENV=production`) without them every rate-limited route (`/api/relay`, `/api/faucet`, `/api/pay`, `/api/rpc`, `/api/short`, `/api/short/used`, `/api/charges/*`) and `/c`, `/a` answer 503: nothing falls back to one instance's memory. Only `next dev` and the local-validator e2e setup (`NIARA_ALLOW_LOCAL_VALIDATOR=1` with a 127.0.0.1 RPC) use memory. |
 | `NEXT_PUBLIC_USDT_MINT` | public | no | Default `8iWQ7VxYrkUv471vEoZ664eLwDzWinPiCJpRvcTUA24y`, the Exchange's mock USDT (Token-2022, 6 decimals). |
 | `NIARA_ALLOW_LOCAL_VALIDATOR` | test only | **never on Vercel** | Lets the relayer use a local validator, and only when `SOLANA_RPC_URL` is on 127.0.0.1. |
 

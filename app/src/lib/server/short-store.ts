@@ -1,8 +1,9 @@
 // Storage for short links (see lib/short-link.ts). Upstash when configured
-// (shared by every server instance), else this instance's memory: fine for
-// local development and the e2e tests, not for production on Vercel.
+// (shared by every server instance), else this instance's memory, which is only
+// allowed in local development and the e2e tests: in production storeConfig()
+// throws SharedStoreMissing (rate-limit.ts).
 import "server-only";
-import { redisConfig } from "./rate-limit.ts";
+import { storeConfig } from "./rate-limit.ts";
 import type { ShortTarget } from "../short-link";
 
 const memory = new Map<string, { value: string; expiresAt: number }>();
@@ -22,7 +23,7 @@ async function redis(cfg: { url: string; token: string }, command: string[]): Pr
 /** Stores `t` under `id` for `ttlSec`; false if the id is taken. */
 export async function putShort(id: string, t: ShortTarget, ttlSec: number): Promise<boolean> {
   const value = JSON.stringify({ k: t.kind, f: t.fragment });
-  const cfg = redisConfig();
+  const cfg = storeConfig();
   if (cfg) return (await redis(cfg, ["SET", key(id), value, "NX", "EX", String(ttlSec)])) === "OK";
   const now = Date.now();
   const cur = memory.get(id);
@@ -33,7 +34,7 @@ export async function putShort(id: string, t: ShortTarget, ttlSec: number): Prom
 }
 
 export async function getShort(id: string): Promise<ShortTarget | null> {
-  const cfg = redisConfig();
+  const cfg = storeConfig();
   let raw: unknown;
   if (cfg) raw = await redis(cfg, ["GET", key(id)]);
   else {
@@ -64,7 +65,7 @@ const paidMemory = new Map<string, { signature: string; expiresAt: number }>();
  * the chain: /a/<id> trusts the marker and answers "already paid" without an RPC call.
  */
 export async function markPaid(reference: string, signature: string): Promise<void> {
-  const cfg = redisConfig();
+  const cfg = storeConfig();
   if (cfg) {
     await redis(cfg, ["SET", paidKey(reference), signature, "EX", String(PAID_MARKER_TTL_SEC)]);
     return;
@@ -77,7 +78,7 @@ export async function markPaid(reference: string, signature: string): Promise<vo
 /** The signature of the payment that was marked, or null. A store failure reads as null (the page then checks the chain). */
 export async function getPaid(reference: string): Promise<string | null> {
   try {
-    const cfg = redisConfig();
+    const cfg = storeConfig();
     if (cfg) {
       const raw = await redis(cfg, ["GET", paidKey(reference)]);
       return typeof raw === "string" && /^[1-9A-HJ-NP-Za-km-z]{60,100}$/.test(raw) ? raw : null;

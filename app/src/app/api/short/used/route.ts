@@ -6,7 +6,7 @@
 // call. The chain stays the source of truth: a missing marker only means the page checks again.
 import { NextResponse } from "next/server";
 import { clientIp, ensureDevnet, serverConnection } from "@/lib/server/env";
-import { hit } from "@/lib/server/rate-limit";
+import { STORE_MISSING_MESSAGE, hit, sharedStoreMissing } from "@/lib/server/rate-limit";
 import { markPaid } from "@/lib/server/short-store";
 import { tokenProgramOf } from "@/lib/server/payment";
 import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
@@ -21,6 +21,7 @@ function json(body: unknown, status: number) {
 }
 
 export async function POST(request: Request) {
+  if (sharedStoreMissing()) return json({ ok: false, code: "store-missing", error: STORE_MISSING_MESSAGE }, 503);
   const limited = await hit([{ name: "short-used:ip", key: clientIp(request.headers), max: 30, windowSec: 600 }]);
   if (limited) return json({ ok: false, code: "rate-limited" }, 429);
 

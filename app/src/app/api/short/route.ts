@@ -6,7 +6,7 @@
 // the program. See lib/short-link.ts.
 import { NextResponse } from "next/server";
 import { clientIp } from "@/lib/server/env";
-import { hit } from "@/lib/server/rate-limit";
+import { STORE_MISSING_MESSAGE, hit, sharedStoreMissing } from "@/lib/server/rate-limit";
 import { putShort } from "@/lib/server/short-store";
 import { MAX_COSIGN_LINK } from "@/lib/cosign";
 import { ShortLinkError, newShortId, parseFullLink, shortLinkTtl } from "@/lib/short-link";
@@ -25,6 +25,7 @@ function fail(code: string, error: string, status: number) {
 }
 
 export async function POST(request: Request) {
+  if (sharedStoreMissing()) return fail("store-missing", STORE_MISSING_MESSAGE, 503);
   const ip = clientIp(request.headers);
   const limited = await hit([{ name: "short:ip", key: ip, max: 30, windowSec: 600 }]);
   if (limited) return fail("rate-limited", "Too many requests; wait a few minutes", 429);

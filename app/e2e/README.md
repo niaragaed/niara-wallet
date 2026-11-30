@@ -60,7 +60,7 @@ You need:
 - a relayer key with about 0.1 devnet SOL;
 - a faucet funded with `scripts/fund-faucet.ts`.
 
-Start the app with `RELAYER_SECRET_KEY` and `FAUCET_SECRET_KEY`, and no RPC overrides. Then run:
+Start the app with `RELAYER_SECRET_KEY`, `FAUCET_SECRET_KEY` and the Upstash variables (a production build refuses to serve its rate-limited routes without them), and no RPC overrides. Then run:
 
 ```bash
 E2E_RPC_URL=https://api.devnet.solana.com npx playwright test

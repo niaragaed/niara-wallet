@@ -11,6 +11,7 @@ import { PublicKey } from "@solana/web3.js";
 import { checkRecord, recordBlock, verifiedStatus, verifyCachedFinal } from "@/lib/charge-verify";
 import { tokenProgramOf } from "@/lib/server/payment";
 import { serverConnection } from "@/lib/server/env";
+import { sharedStoreMissing } from "@/lib/server/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -22,6 +23,7 @@ const HEADERS = { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "
 
 export async function GET(request: Request, { params }: { params: Promise<{ reference: string }> }) {
   const { reference } = await params;
+  if (sharedStoreMissing()) return new NextResponse(page("Try again in a moment", "Tente de novo em instantes", "This server cannot read charges right now. / Este servidor não consegue ler cobranças agora."), { status: 503, headers: HEADERS });
   const r = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(reference) ? await getCharge(reference) : null;
   if (!r) return new NextResponse(page("This charge does not exist", "Esta cobrança não existe", "Check the link with the person who sent it. / Confira o link com quem enviou."), { status: 404, headers: HEADERS });
   let check;

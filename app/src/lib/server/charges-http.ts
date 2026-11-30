@@ -3,7 +3,7 @@
 import "server-only";
 import { NextResponse } from "next/server";
 import { clientIp, ensureDevnet, serverConnection } from "./env.ts";
-import { hit } from "./rate-limit.ts";
+import { STORE_MISSING_MESSAGE, hit, sharedStoreMissing } from "./rate-limit.ts";
 import { NOT_DEVNET_MESSAGE, NotDevnetError } from "./cluster.ts";
 import { readCookie, sessionCookie, sessionKey, signSession, verifySession } from "./charge-session.ts";
 import { guard, type ApiResult, type Deps } from "./charges-api.ts";
@@ -36,6 +36,8 @@ export async function handle(
   kind: "write" | "read",
   fn: (deps: Deps, body: Record<string, unknown>) => Promise<ApiResult>,
 ): Promise<NextResponse> {
+  // Production without the shared store: refuse, never fall back to one instance's memory.
+  if (sharedStoreMissing()) return respond(failure(503, "store-missing", STORE_MISSING_MESSAGE), request);
   const ip = clientIp(request.headers);
   const ipLimit = kind === "write" ? { name: "charges:ip", key: ip, max: 60, windowSec: 600 } : { name: "charges-read:ip", key: ip, max: 240, windowSec: 600 };
   if (await hit([ipLimit])) return respond(failure(429, "rate-limited", "Too many requests; wait a few minutes"), request);

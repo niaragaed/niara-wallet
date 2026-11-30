@@ -5,6 +5,7 @@
 import { NextResponse } from "next/server";
 import { PublicKey } from "@solana/web3.js";
 import { getPaid, getShort } from "@/lib/server/short-store";
+import { sharedStoreMissing } from "@/lib/server/rate-limit";
 import { SHORT_ID_RE, fullPath, type ShortTarget } from "@/lib/short-link";
 import { ApprovalError, decodeProposal } from "@/lib/approval";
 import { explorerTx } from "@/lib/config";
@@ -43,6 +44,7 @@ function referenceOf(t: ShortTarget): string | null {
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  if (sharedStoreMissing()) return new NextResponse(`${PAGE_HEAD}<h1 style="font-size:1.25rem">Try again in a moment</h1><p>This server cannot read short links right now. Use the full link that came with it.</p></body></html>`, { status: 503, headers: HEADERS });
   const target = SHORT_ID_RE.test(id) ? await getShort(id) : null;
   if (!target) return new NextResponse(GONE, { status: 404, headers: HEADERS });
 

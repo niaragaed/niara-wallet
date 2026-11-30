@@ -6,7 +6,8 @@ import { NextResponse } from "next/server";
 import { fromWire, type RelayResponse } from "@/lib/wire";
 import { planRelay, RelayRejected } from "@/lib/server/relay-policy";
 import { clientIp, ensureDevnet, isNiaraWallet, secretKeypair, serverConnection } from "@/lib/server/env";
-import { hit, sharedStore } from "@/lib/server/rate-limit";
+import { STORE_MISSING_MESSAGE, hit, sharedStore, sharedStoreMissing } from "@/lib/server/rate-limit";
+import { acquireLock, releaseLock } from "@/lib/server/lock";
 import { freeMarker, markerInstruction } from "@/lib/server/markers";
 import { simulateAndSend } from "@/lib/server/send";
 import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
@@ -20,7 +21,8 @@ const RENT_CAP_PER_DAY = 3;
 const MAX_SPEND_LAMPORTS = 10_000_000;
 const MAX_BODY_BYTES = 16_384;
 
-const inflight = new Set<string>();
+/** How long a wallet's rent-paying request holds its lock (shared by every instance), if it never releases it. */
+const LOCK_TTL_SEC = 60;
 
 function json(body: RelayResponse, status: number) {
   return NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
@@ -43,6 +45,7 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  if (sharedStoreMissing()) return fail("store-missing", STORE_MISSING_MESSAGE, 503);
   const relayer = secretKeypair("RELAYER_SECRET_KEY");
   if (!relayer) return fail("not-configured", "The relayer is not configured on this server", 503);
 
@@ -59,7 +62,7 @@ export async function POST(request: Request) {
     return fail("bad-request", "Body must be JSON: { instructions: [...] }", 400);
   }
 
-  let lock: string | null = null;
+  let lock: { wallet: string; token: string } | null = null;
   try {
     await ensureDevnet();
     const list = (body as { instructions?: unknown })?.instructions;
@@ -87,9 +90,10 @@ export async function POST(request: Request) {
 
     const instructions = [...plan.instructions];
     if (plan.rentPaying) {
-      if (inflight.has(wallet)) return fail("busy", "Another request for this wallet is in progress", 409);
-      inflight.add(wallet);
-      lock = wallet;
+      // One rent-paying request per wallet at a time, across every server instance (Upstash).
+      const token = await acquireLock("relay", wallet, LOCK_TTL_SEC);
+      if (!token) return fail("busy", "Another request for this wallet is in progress", 409);
+      lock = { wallet, token };
       const marker = await freeMarker(serverConnection(), "rent", plan.wallet, RENT_CAP_PER_DAY);
       if (!marker) {
         return fail("daily-cap", `Daily limit reached: ${RENT_CAP_PER_DAY} new aliases or agents per wallet per day`, 429);
@@ -105,6 +109,6 @@ export async function POST(request: Request) {
     console.error("relay error", e);
     return fail("internal", "The relayer could not process this request", 502);
   } finally {
-    if (lock) inflight.delete(lock);
+    if (lock) await releaseLock("relay", lock.wallet, lock.token).catch((e) => console.error("relay: could not release the lock (it expires by itself)", e));
   }
 }

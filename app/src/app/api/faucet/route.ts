@@ -8,7 +8,7 @@ import { associatedTokenAddress, createAtaIdempotentIx, decodeTokenAccount, isTo
 import type { RelayResponse } from "@/lib/wire";
 import { RelayRejected } from "@/lib/server/relay-policy";
 import { clientIp, ensureDevnet, isNiaraWallet, secretKeypair, serverConnection } from "@/lib/server/env";
-import { hit } from "@/lib/server/rate-limit";
+import { STORE_MISSING_MESSAGE, hit, sharedStoreMissing } from "@/lib/server/rate-limit";
 import { freeMarker, markerInstruction } from "@/lib/server/markers";
 import { simulateAndSend } from "@/lib/server/send";
 import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
@@ -35,6 +35,7 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  if (sharedStoreMissing()) return fail("store-missing", STORE_MISSING_MESSAGE, 503);
   const faucet = secretKeypair("FAUCET_SECRET_KEY");
   if (!faucet) return fail("not-configured", "The faucet is not configured on this server", 503);
 

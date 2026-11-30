@@ -1,0 +1,32 @@
+// A per-key lock shared by every server instance: Upstash SET NX EX, with a short TTL so a request
+// that dies cannot hold it for long, and released only by its holder (compare-and-delete in one
+// script). Memory is used only where storeConfig() allows it (development, local-validator tests);
+// in production without Upstash kv() throws SharedStoreMissing (rate-limit.ts).
+import "server-only";
+import { randomBytes } from "node:crypto";
+import { kv } from "./kv.ts";
+
+const memory = new Map<string, { token: string; expiresAt: number }>();
+const lockKey = (name: string, key: string) => `niara-wallet:lock:${name}:${key}`;
+const RELEASE = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
+
+/** A token if the lock was free (now held for `ttlSec`), or null if another request holds it. */
+export async function acquireLock(name: string, key: string, ttlSec: number): Promise<string | null> {
+  const k = lockKey(name, key);
+  const token = randomBytes(16).toString("hex");
+  const set = await kv(["SET", k, token, "NX", "EX", String(ttlSec)]);
+  if (set) return set.result === "OK" ? token : null;
+  const now = Date.now();
+  const cur = memory.get(k);
+  if (cur && cur.expiresAt > now) return null;
+  memory.set(k, { token, expiresAt: now + ttlSec * 1000 });
+  return token;
+}
+
+/** Releases the lock if `token` still holds it (after the TTL another request may hold it). */
+export async function releaseLock(name: string, key: string, token: string): Promise<void> {
+  const k = lockKey(name, key);
+  const done = await kv(["EVAL", RELEASE, "1", k, token]);
+  if (done) return;
+  if (memory.get(k)?.token === token) memory.delete(k);
+}

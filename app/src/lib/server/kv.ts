@@ -1,10 +1,11 @@
-// One Upstash REST command, or null when Upstash is not configured (the callers then use this
-// instance's memory: fine for local development and the e2e tests, not for production on Vercel).
+// One Upstash REST command, or null when Upstash is not configured and this server may use its own
+// memory (local development and the e2e tests). In production without Upstash it throws
+// SharedStoreMissing instead (rate-limit.ts, storeConfig): nothing falls back to one instance's memory.
 import "server-only";
-import { redisConfig } from "./rate-limit.ts";
+import { storeConfig } from "./rate-limit.ts";
 
 export async function kv(command: string[]): Promise<{ result: unknown } | null> {
-  const cfg = redisConfig();
+  const cfg = storeConfig();
   if (!cfg) return null;
   const res = await fetch(cfg.url, {
     method: "POST",

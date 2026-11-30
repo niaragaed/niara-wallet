@@ -8,7 +8,7 @@ import { checkRpcBody, MAX_RPC_BODY_BYTES, RPC_LIMIT_PER_MINUTE } from "@/lib/rp
 import { RpcBusyError, retryingFetch } from "@/lib/rpc/backoff";
 import { clientIp, ensureDevnet, serverRpcUrl } from "@/lib/server/env";
 import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
-import { hit } from "@/lib/server/rate-limit";
+import { STORE_MISSING_MESSAGE, hit, sharedStoreMissing } from "@/lib/server/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,6 +23,7 @@ function rpcError(status: number, code: number, message: string, extra: Record<s
 }
 
 export async function POST(request: Request) {
+  if (sharedStoreMissing()) return rpcError(503, -32603, STORE_MISSING_MESSAGE);
   const declared = Number(request.headers.get("content-length") ?? 0);
   if (declared > MAX_RPC_BODY_BYTES) return rpcError(413, -32600, "Request body too large");
 
