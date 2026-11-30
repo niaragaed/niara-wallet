@@ -1,0 +1,43 @@
+# Pre-mainnet checklist
+
+What has to change before Niara Wallet holds real value. Today the program, the app and the
+connector run on **Solana devnet only**, with a test USDT. Nothing here is audited.
+
+- **Priority.** P0 blocks mainnet. P1 should be done before mainnet. P2 can follow soon after.
+- **Status.** *open*: not started or not finished. *done*: merged in this repository, with the commit
+  named. *decision pending*: needs a decision before any code.
+- **Owner.** *code*: a change in this repository. *founder*: an account, a key, a contract or a
+  decision outside the code.
+
+A row says *done* only when the change is in the repository. Planned work stays *open*.
+
+## Phase 1: app and repository (no program change)
+
+| # | Gap | Priority | Status | Owner |
+|---|---|---|---|---|
+| A1 | Charge records written before proofs (v1, unsigned) were still payable, marked "not verified". Anyone holding the Upstash token could write such a record and downgrade a charge to "unsigned but payable". | P0 | open | code |
+| A2 | A cached Paid state was shown without checking the transaction it names. | P1 | open | code |
+| A3 | Removing a device leaves the open charges it signed unverifiable (payers are told not to pay), and the open charges of a revoked agent have no clear state for the owner. | P1 | open | code |
+| A4 | `/approve` shows lines built from the agent's JSON, not from the exact borsh action and challenge the passkey signs. It does not show the payer wallet, the full mint, the nonce, the expiry or the chain tag. It does not compare the signed decimals with the mint's. `updateAgentLimits` formats every mint with the first mint's decimals. The agent's note is not marked as unverified. | P0 | open | code |
+| A5 | Without Upstash, rate limits and the stores fall back to one instance's memory, also in production. The relayer's per-wallet in-flight lock is in memory, so two instances can run the same wallet's rent-paying request at once. | P0 | open | code |
+| A6 | Payment aliases can imitate a domain (`.sol`, `.eth`, `.com`) or a bank, payment brand or Niara name, and the app does not warn. | P1 | open | code |
+| A7 | No CI: nothing runs the typecheck, lint, tests or build on a pull request or on `main`. | P0 | open | code |
+| A8 | No written way to report a vulnerability. | P1 | open | code |
+| A9 | `zod` 3.x in `mcp/` (GHSA-mrhx-c7xc-m3w5, high), and MCP tool inputs without explicit size limits. | P1 | open | code |
+
+## Program and operations
+
+| # | Gap | Priority | Status | Owner |
+|---|---|---|---|---|
+| D1 | The program's upgrade authority is a single keypair on disk, and it is also the config admin. Decision: a multisig plus a timelock, or making the program immutable. | P0 | decision pending | founder |
+| D4 | External audit of the program, plus fuzzing of the program's instruction and WebAuthn parsing. | P0 | decision pending | founder |
+| P1 | Independent exit: an owner key outside Niara's domain plus a time-locked recovery path, so a user can leave even if the web app or its domain is gone. This is a program change, outside phase 1. | P1 | open | code |
+| P2 | Passkey security rests on the `niaraglobal.com` domain (the WebAuthn rpId). Turn on 2FA at the registrar and DNS provider, a registrar lock, DNSSEC and CAA records. | P0 | open | founder |
+| P3 | A push to `main` deploys production. Require CI to pass and a review before merging to `main` (branch protection), and decide whether production deploys need a manual promotion. | P0 | open | founder |
+| D2 | The relayer pays the rent for wallet creation. On mainnet that gives anyone a Sybil cost paid by Niara: decide who pays (user, sponsor, deposit) and the limits. | P1 | decision pending | founder |
+| D3 | SPL delegation (`approve_checked` through the owner's `Approve` action) lets the delegate spend outside the program's limits (daily allowance, agent caps). Decide whether to keep, restrict or remove it. | P1 | decision pending | founder |
+| P4 | Alias squatting and lookalike suffixes such as `.sol`: the app warns (A6), but only an on-chain rule can refuse them. Planned for phase 2 (a program change). | P2 | open | code |
+| P5 | The program's config still lists the `localhost` relying party (`http://localhost:3000`), next to `https://wallet.niaraglobal.com`. A mainnet config must list only production origins. | P0 | open | founder |
+| P6 | The faucet and the mock USDT must not exist on mainnet. The app needs an allowlist of real mints, and the faucet route must be absent from a mainnet build. | P0 | open | code |
+| P7 | Monitoring and alerts: relayer balance, error rates, RPC failures, rate-limit hits, plus a written incident runbook (relayer key leak, Upstash token leak, domain hijack, RPC outage). | P1 | open | founder |
+| P8 | Reproducible program build (pinned toolchain, verifiable build) and published release hashes for the program binary and the app build. | P1 | open | code |
