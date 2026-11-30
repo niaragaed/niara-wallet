@@ -176,3 +176,49 @@ test("1 device by default; 2 devices chosen at creation; daily single-device all
 
   await Promise.all([ctxA.close(), ctxB.close(), ctxShop.close()]);
 });
+
+// Phase 1, item 4: removing a device first signs its open charges again with the device in use.
+test("removing a device keeps the open charges it created payable", async ({ browser }) => {
+  const ctxA = await browser.newContext();
+  const ctxB = await browser.newContext();
+  const a = await ctxA.newPage();
+  const b = await ctxB.newPage();
+  await withAuthenticator(ctxA, a);
+  await withAuthenticator(ctxB, b);
+  a.on("dialog", (d) => d.accept());
+
+  // A 1-device wallet (threshold 1) adds device B from Settings.
+  await onboard(a, `e2e-rm-${run}`);
+  await a.goto("/settings");
+  await a.getByTestId("add-device").click();
+  const joinUrl = (await a.getByTestId("join-link-url").textContent())!.trim();
+  await b.goto(joinUrl);
+  await b.getByTestId("join-create").click();
+  await a.goto(await cosignLink(b));
+  await a.getByTestId("cosign-approve").click();
+  await expect(a.getByTestId("cosign-sent")).toBeVisible();
+  await expect(b.getByTestId("join-ready")).toBeVisible({ timeout: 60_000 });
+
+  // Device B creates a charge (its passkey opens its own 12-hour session).
+  await b.goto("/");
+  await b.goto("/receive");
+  await b.getByTestId("charge-amount").fill("3");
+  await b.getByTestId("charge-create").click();
+  const link = (await b.getByTestId("charge-short-link").textContent())!.trim();
+  expect(link).toMatch(/^http:\/\/localhost:3000\/c\/[1-9A-HJ-NP-Za-km-z]{32,44}$/);
+  const opens = async () => (await a.request.get(link, { maxRedirects: 0 })).status();
+  expect(await opens()).toBe(302);
+
+  // Device A removes B: B's open charge is signed again by A first, then B is removed.
+  await a.goto("/settings");
+  await expect(a.getByTestId("devices")).toHaveAttribute("data-count", "2");
+  await a.getByTestId("device-remove-2").click();
+  await expect(a.getByTestId("settings-done")).toBeVisible({ timeout: 60_000 });
+  await expect(a.getByTestId("settings-resigned")).toHaveAttribute("data-count", "1");
+  await expect(a.getByTestId("devices")).toHaveAttribute("data-count", "1", { timeout: 30_000 });
+
+  // The charge still verifies against the wallet's remaining device: /c opens Pay, it does not refuse.
+  expect(await opens()).toBe(302);
+
+  await Promise.all([ctxA.close(), ctxB.close()]);
+});

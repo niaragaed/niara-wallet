@@ -165,7 +165,7 @@ const gate = async (reference: PublicKey | null, agent: PublicKey, amount = 3_00
   }
   const info = await c.getAccountInfo(agentPda(wallet, agent));
   const status: AgentStatus = agentStatusOf(info ? decodeAgentPolicy(info.data) : null, Number(await now()));
-  return { block: approveBlock({ ref, agent: status, decimalsReady: true }), status, ref };
+  return { block: approveBlock({ ref, agent: status, decimalsReady: true, signed: "ok" }), status, ref };
 };
 const gateRow = (name: string, g: { block: string | null; status: string; ref: RefState }, expected: string | null) =>
   rows.push([name, `${g.block === expected ? "PASS" : "FAIL"}: Approve ${g.block ? `OFF (${g.block})` : "ON"}, agent ${g.status}, reference ${g.ref.kind === "result" ? g.ref.state : g.ref.kind}`]);
