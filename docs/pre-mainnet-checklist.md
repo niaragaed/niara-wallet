@@ -22,7 +22,7 @@ A row says *done* only when the change is in the repository. Planned work stays 
 | A5 | Without Upstash, rate limits and the stores fall back to one instance's memory, also in production. The relayer's per-wallet in-flight lock is in memory, so two instances can run the same wallet's rent-paying request at once. | P0 | done | code |
 | A6 | Payment aliases can imitate a domain (`.sol`, `.eth`, `.com`) or a bank, payment brand or Niara name, and the app does not warn. | P1 | done | code |
 | A7 | No CI: nothing runs the typecheck, lint, tests or build on a pull request or on `main`. | P0 | done | code |
-| A8 | No written way to report a vulnerability. | P1 | open | code |
+| A8 | No written way to report a vulnerability. | P1 | done | code |
 | A9 | `zod` 3.x in `mcp/` (GHSA-mrhx-c7xc-m3w5, high), and MCP tool inputs without explicit size limits. | P1 | open | code |
 
 ## Program and operations
@@ -41,3 +41,4 @@ A row says *done* only when the change is in the repository. Planned work stays 
 | P6 | The faucet and the mock USDT must not exist on mainnet. The app needs an allowlist of real mints, and the faucet route must be absent from a mainnet build. | P0 | open | code |
 | P7 | Monitoring and alerts: relayer balance, error rates, RPC failures, rate-limit hits, plus a written incident runbook (relayer key leak, Upstash token leak, domain hijack, RPC outage). | P1 | open | founder |
 | P8 | Reproducible program build (pinned toolchain, verifiable build) and published release hashes for the program binary and the app build. | P1 | open | code |
+| P9 | Turn on GitHub's private vulnerability reporting in the repository settings. `SECURITY.md` sends reporters there; until it is on, that link does not accept reports. | P1 | open | founder |
