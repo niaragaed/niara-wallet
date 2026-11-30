@@ -1,0 +1,98 @@
+# Checks every pull request and every push to main: the web app (typecheck, lint, unit tests,
+# production build), the MCP connector (typecheck, unit tests) and the Anchor program (host build
+# and its unit tests). No secrets: nothing here talks to a cluster, deploys or publishes.
+# Every action is pinned by full commit SHA (the tag is in the comment).
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    name: Web app
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            app/package-lock.json
+      # The app imports ../client (the program client), whose dependencies are in the root package.
+      - name: Install (root, app)
+        run: |
+          npm ci
+          npm ci --prefix app
+      - name: Typecheck
+        working-directory: app
+        run: npm run typecheck
+      - name: Lint
+        working-directory: app
+        run: npm run lint
+      - name: Unit tests
+        working-directory: app
+        run: npm test
+      - name: Build
+        working-directory: app
+        run: npx next build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+
+  mcp:
+    name: MCP connector
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            app/package-lock.json
+            mcp/package-lock.json
+      # The connector reuses ../app/src/lib and ../client.
+      - name: Install (root, app, mcp)
+        run: |
+          npm ci
+          npm ci --prefix app
+          npm ci --prefix mcp
+      - name: Typecheck
+        working-directory: mcp
+        run: npm run typecheck
+      - name: Unit tests
+        working-directory: mcp
+        run: npm test
+
+  program:
+    name: Program
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rustup is preinstalled on the runner; rust-toolchain.toml pins the version it installs.
+      - name: Toolchain
+        run: rustup toolchain install && rustup show active-toolchain
+      - name: Build (host)
+        run: cargo build -p niara_wallet --locked
+      - name: Unit tests
+        run: cargo test -p niara_wallet --lib --locked
