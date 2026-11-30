@@ -104,7 +104,7 @@ const paid: RefState = { kind: "result", state: "paid", signature: "sig", paymen
 const misused: RefState = { kind: "result", state: "invalid", invalid: ["spam"] };
 
 test("a misused reference is shown but never blocks as paid", () => {
-  assert.equal(approveBlock({ ref: misused, agent: "registered", decimalsReady: true }), null);
+  assert.equal(approveBlock({ ref: misused, agent: "registered", decimalsReady: true, signed: "ok" }), null);
   assert.equal(chargeBlock(misused), null);
   assert.equal(referenceMisused(misused), true);
   assert.equal(paidSignatureOf(misused), null);
@@ -112,29 +112,29 @@ test("a misused reference is shown but never blocks as paid", () => {
 });
 
 test("Approve is offered only for an unpaid request of a live agent", () => {
-  assert.equal(approveBlock({ ref: unpaid, agent: "registered", decimalsReady: true }), null);
-  assert.equal(approveBlock({ ref: { kind: "none" }, agent: "registered", decimalsReady: true }), null, "old links without a reference keep working");
-  assert.equal(approveBlock({ ref: { kind: "na" }, agent: "registered", decimalsReady: true }), null);
+  assert.equal(approveBlock({ ref: unpaid, agent: "registered", decimalsReady: true, signed: "ok" }), null);
+  assert.equal(approveBlock({ ref: { kind: "none" }, agent: "registered", decimalsReady: true, signed: "ok" }), null, "old links without a reference keep working");
+  assert.equal(approveBlock({ ref: { kind: "na" }, agent: "registered", decimalsReady: true, signed: "ok" }), null);
   // An unregistered agent is warned about, not blocked (the warning stays on the page).
-  assert.equal(approveBlock({ ref: unpaid, agent: "unknown", decimalsReady: true }), null);
+  assert.equal(approveBlock({ ref: unpaid, agent: "unknown", decimalsReady: true, signed: "ok" }), null);
 });
 
 test("Approve is off when already paid, whatever else is true", () => {
-  assert.equal(approveBlock({ ref: paid, agent: "registered", decimalsReady: true }), "paid");
-  assert.equal(approveBlock({ ref: paid, agent: "revoked", decimalsReady: true }), "paid");
+  assert.equal(approveBlock({ ref: paid, agent: "registered", decimalsReady: true, signed: "ok" }), "paid");
+  assert.equal(approveBlock({ ref: paid, agent: "revoked", decimalsReady: true, signed: "ok" }), "paid");
 });
 
 test("Approve is off for a revoked or expired agent", () => {
-  assert.equal(approveBlock({ ref: unpaid, agent: "revoked", decimalsReady: true }), "agent-revoked");
-  assert.equal(approveBlock({ ref: unpaid, agent: "expired", decimalsReady: true }), "agent-expired");
-  assert.equal(approveBlock({ ref: { kind: "none" }, agent: "revoked", decimalsReady: true }), "agent-revoked");
+  assert.equal(approveBlock({ ref: unpaid, agent: "revoked", decimalsReady: true, signed: "ok" }), "agent-revoked");
+  assert.equal(approveBlock({ ref: unpaid, agent: "expired", decimalsReady: true, signed: "ok" }), "agent-expired");
+  assert.equal(approveBlock({ ref: { kind: "none" }, agent: "revoked", decimalsReady: true, signed: "ok" }), "agent-revoked");
 });
 
 test("Approve fails closed while the lookup is pending or has failed", () => {
-  assert.equal(approveBlock({ ref: { kind: "error" }, agent: "registered", decimalsReady: true }), "check-failed");
-  assert.equal(approveBlock({ ref: { kind: "checking" }, agent: "registered", decimalsReady: true }), "loading");
-  assert.equal(approveBlock({ ref: unpaid, agent: null, decimalsReady: true }), "loading");
-  assert.equal(approveBlock({ ref: unpaid, agent: "registered", decimalsReady: false }), "loading");
+  assert.equal(approveBlock({ ref: { kind: "error" }, agent: "registered", decimalsReady: true, signed: "ok" }), "check-failed");
+  assert.equal(approveBlock({ ref: { kind: "checking" }, agent: "registered", decimalsReady: true, signed: "ok" }), "loading");
+  assert.equal(approveBlock({ ref: unpaid, agent: null, decimalsReady: true, signed: "ok" }), "loading");
+  assert.equal(approveBlock({ ref: unpaid, agent: "registered", decimalsReady: false, signed: "ok" }), "loading");
 });
 
 test("paid markers: remembered after markPaid, unknown references read as null", async () => {

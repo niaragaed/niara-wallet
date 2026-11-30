@@ -57,26 +57,32 @@ export async function fetchWallet(wallet: PublicKey): Promise<WalletAccount | nu
   }
 }
 
-let origins: Promise<string[]> | null = null;
-/** The config's relying party origins, in on-chain order (compact clientDataJSON uses their index). */
-export function configOrigins(): Promise<string[]> {
-  origins ??= connection()
+let config: Promise<{ chainTag: string; origins: string[] }> | null = null;
+/** The program's config: the chain tag every owner challenge commits to, and the relying party origins. */
+export function configInfo(): Promise<{ chainTag: string; origins: string[] }> {
+  config ??= connection()
     .getAccountInfo(configPda())
     .then((info) => {
       if (!info || !info.owner.equals(PROGRAM_ID) || !equalBytes(info.data.subarray(0, 8), DISC.config)) throw new Error("config not found");
       const r = new Reader(info.data);
       r.bytes(8 + 32); // discriminator, admin
-      r.string(); // chain tag
-      return r.vec((r) => {
+      const chainTag = r.string();
+      const origins = r.vec((r) => {
         r.bytes(32);
         return r.string();
       });
+      return { chainTag, origins };
     })
     .catch((e) => {
-      origins = null;
+      config = null;
       throw e;
     });
-  return origins;
+  return config;
+}
+
+/** The config's relying party origins, in on-chain order (compact clientDataJSON uses their index). */
+export async function configOrigins(): Promise<string[]> {
+  return (await configInfo()).origins;
 }
 
 export interface TokenMeta {

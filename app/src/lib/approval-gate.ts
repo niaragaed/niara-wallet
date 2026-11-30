@@ -37,14 +37,21 @@ export function referenceMisused(ref: RefState): boolean {
   return ref.kind === "result" && ref.state === "invalid";
 }
 
-export type ApproveBlock = "paid" | "agent-revoked" | "agent-expired" | "check-failed" | "loading" | null;
+export type ApproveBlock = "action-mismatch" | "decimals-mismatch" | "paid" | "agent-revoked" | "agent-expired" | "check-failed" | "loading" | null;
 
-export function approveBlock(p: { ref: RefState; agent: AgentStatus | null; decimalsReady: boolean }): ApproveBlock {
+/**
+ * `signed`: what the page decoded from the exact bytes the passkey will sign (approval-view.ts):
+ * "ok", "action-mismatch" (the decoded action is not the proposal), "decimals-mismatch" (the signed
+ * decimals are not the mint's on-chain decimals), or null while it is being read.
+ */
+export function approveBlock(p: { ref: RefState; agent: AgentStatus | null; decimalsReady: boolean; signed: "ok" | "action-mismatch" | "decimals-mismatch" | null }): ApproveBlock {
+  if (p.signed === "action-mismatch") return "action-mismatch";
+  if (p.signed === "decimals-mismatch") return "decimals-mismatch";
   if (p.ref.kind === "result" && p.ref.state === "paid") return "paid";
   if (p.agent === "revoked") return "agent-revoked";
   if (p.agent === "expired") return "agent-expired";
   if (p.ref.kind === "error") return "check-failed";
-  if (p.ref.kind === "checking" || p.agent === null || !p.decimalsReady) return "loading";
+  if (p.ref.kind === "checking" || p.agent === null || !p.decimalsReady || p.signed === null) return "loading";
   return null;
 }
 

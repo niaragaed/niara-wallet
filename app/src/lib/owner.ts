@@ -2,7 +2,7 @@
 // the exact action (challenge = execute payload hash), and send
 // [precompile, execute] through the relayer. The relayer only pays the fee.
 import { PublicKey, type TransactionInstruction } from "@solana/web3.js";
-import { configOrigins, connection, fetchMint, fetchWallet, isNiaraWallet, relay, relayerPubkey, type TokenMeta } from "./chain.ts";
+import { configInfo, configOrigins, connection, fetchMint, fetchWallet, isNiaraWallet, relay, relayerPubkey, type TokenMeta } from "./chain.ts";
 import { approvalPolicy, type WalletAccount } from "./accounts.ts";
 import { equalBytes } from "./bytes.ts";
 import { COSIGN_TTL_SEC, CosignError, verifyCosign, type CosignRequest } from "./cosign.ts";
@@ -22,7 +22,8 @@ import {
 export const OWNER_REQUEST_TTL_SEC = 300;
 
 export class OwnerActionError extends Error {
-  readonly code: "no-wallet" | "unknown-passkey" | "no-token-account";
+  /** "stale": the wallet's nonce or the request's expiry changed since the page showed what will be signed. */
+  readonly code: "no-wallet" | "unknown-passkey" | "no-token-account" | "stale";
   constructor(code: OwnerActionError["code"], message: string) {
     super(message);
     this.code = code;
@@ -59,8 +60,8 @@ export async function approvalsNeeded(walletKey: PublicKey, action: WalletAction
   return wallet ? requiredApprovals(approvalPolicy(wallet), action) : 1;
 }
 
-async function signWith(session: Session, req: Pick<CosignRequest, "wallet" | "action" | "nonce" | "expiresAt">) {
-  const challenge = await executePayloadHash(DEVNET_CHAIN_TAG, req.wallet, req.action, req.nonce, req.expiresAt);
+async function signWith(session: Session, req: Pick<CosignRequest, "wallet" | "action" | "nonce" | "expiresAt">, chainTag = DEVNET_CHAIN_TAG) {
+  const challenge = await executePayloadHash(chainTag, req.wallet, req.action, req.nonce, req.expiresAt);
   const assertion = await getAssertion(session.rpId, challenge, session.credentialId);
   return { pubkey: session.passkeyPubkey, assertion };
 }
@@ -82,27 +83,69 @@ async function submit(req: CosignRequest, before: TransactionInstruction[]): Pro
 }
 
 /**
+ * Everything the passkey will sign for `action`, fixed BEFORE it is shown: the wallet's current
+ * nonce, the request's expiry, the program config's chain tag, and the resulting challenge. A page
+ * that shows these values passes them back to runOwnerAction (`prepared`), which signs exactly
+ * them or refuses (code "stale") if the wallet moved on or the request expired.
+ */
+export interface PreparedOwnerAction {
+  action: WalletAction;
+  chainTag: string;
+  nonce: bigint;
+  expiresAt: bigint;
+  /** Devices the action needs right now. */
+  required: number;
+  /** The 32 bytes the passkey will sign. */
+  challenge: Uint8Array;
+}
+
+/** Seconds before its expiry when a prepared request is no longer offered (time to tap the passkey and land). */
+export const PREPARED_MARGIN_SEC = 20;
+
+export async function prepareOwnerAction(session: Session, action: WalletAction): Promise<PreparedOwnerAction> {
+  const [wallet, config] = await Promise.all([loadWallet(session), configInfo()]);
+  const required = requiredApprovals(approvalPolicy(wallet), action);
+  const ttl = required > 1 ? COSIGN_TTL_SEC : OWNER_REQUEST_TTL_SEC;
+  const expiresAt = BigInt(Math.floor(Date.now() / 1000) + ttl);
+  const challenge = await executePayloadHash(config.chainTag, session.wallet, action, wallet.nonce, expiresAt);
+  return { action, chainTag: config.chainTag, nonce: wallet.nonce, expiresAt, required, challenge };
+}
+
+/**
  * Signs `action` with this device's passkey and sends it. If the wallet's
  * policy needs more devices, throws NeedsApproval with this device's
- * approval inside (nothing is sent).
+ * approval inside (nothing is sent). With `prepared`, signs exactly the
+ * nonce, expiry and chain tag that were shown, or throws OwnerActionError "stale".
  */
 export async function runOwnerAction(
   session: Session,
   action: WalletAction,
-  opts: { accounts?: ActionAccounts; before?: TransactionInstruction[] } = {},
+  opts: { accounts?: ActionAccounts; before?: TransactionInstruction[]; prepared?: PreparedOwnerAction } = {},
 ): Promise<string> {
   const wallet = await loadWallet(session);
   const required = requiredApprovals(approvalPolicy(wallet), action);
   const ttl = required > 1 ? COSIGN_TTL_SEC : OWNER_REQUEST_TTL_SEC;
+  const p = opts.prepared;
+  let chainTag = DEVNET_CHAIN_TAG;
+  let nonce = wallet.nonce;
+  let expiresAt = BigInt(Math.floor(Date.now() / 1000) + ttl);
+  if (p) {
+    if (p.action !== action) throw new OwnerActionError("stale", "The request shown is not the one being signed; review it again");
+    if (wallet.nonce !== p.nonce) throw new OwnerActionError("stale", "The wallet changed since this request was shown (another action was approved); review it again");
+    if (BigInt(Math.floor(Date.now() / 1000) + PREPARED_MARGIN_SEC) >= p.expiresAt) throw new OwnerActionError("stale", "The request shown has expired; review it again");
+    const again = await executePayloadHash(p.chainTag, session.wallet, action, p.nonce, p.expiresAt);
+    if (!equalBytes(again, p.challenge)) throw new OwnerActionError("stale", "The challenge does not match what was shown; review it again");
+    [chainTag, nonce, expiresAt] = [p.chainTag, p.nonce, p.expiresAt];
+  }
   const base = {
     wallet: session.wallet,
     action,
-    nonce: wallet.nonce,
-    expiresAt: BigInt(Math.floor(Date.now() / 1000) + ttl),
+    nonce,
+    expiresAt,
     accounts: opts.accounts ?? {},
     note: "",
   };
-  const req: CosignRequest = { ...base, approvals: [await signWith(session, base)] };
+  const req: CosignRequest = { ...base, approvals: [await signWith(session, base, chainTag)] };
   if (required > 1) throw new NeedsApproval(req, required);
   return submit(req, opts.before ?? []);
 }

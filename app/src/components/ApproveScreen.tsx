@@ -1,16 +1,23 @@
 "use client";
 
+// /approve: an agent's signed request for something its limits do not allow. What the page shows is
+// built from the exact bytes the passkey will sign (lib/approval-view.ts): the action is encoded to
+// borsh and decoded back, the challenge is recomputed with the wallet's nonce, the expiry and the
+// config's chain tag, and Approve stays off when the decoded action is not the proposal or when the
+// signed decimals are not the mint's on-chain decimals. The agent's note is shown as unverified text.
 import { useEffect, useMemo, useState } from "react";
 import { Bot, ShieldAlert } from "lucide-react";
 import { SOL_DECIMALS, USDT_MINT, USDT_SYMBOL } from "@/lib/config";
 import { aliasesOf, connection, fetchMint } from "@/lib/chain";
 import { decodeAgentPolicy } from "@/lib/accounts";
+import { buildApprovalView, checkDecimals, mintsOf, type ApprovalView } from "@/lib/approval-view";
+import { toBase64Url } from "@/lib/bytes";
 import { ApprovalError, decodeProposal, type Proposal } from "@/lib/approval";
 import { agentStatusOf, approveBlock, paidSignatureOf, referenceMisused, type AgentStatus, type RefState } from "@/lib/approval-gate";
 import { expectedForTransfer, verifyPayment } from "@/lib/payment-proof";
 import { errorText } from "@/lib/error-text";
 import { PROGRAM_ID, agentPda } from "@/lib/niara";
-import { NeedsApproval, runOwnerAction, tokenTransferPlan } from "@/lib/owner";
+import { NeedsApproval, OwnerActionError, prepareOwnerAction, runOwnerAction, tokenTransferPlan, type PreparedOwnerAction } from "@/lib/owner";
 import { formatUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
 import type { PublicKey } from "@solana/web3.js";
@@ -23,7 +30,12 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
   // Read once when the page opens; the link's expiry is checked against it.
   const [openedAt] = useState(() => Math.floor(Date.now() / 1000));
   const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null);
-  const [decimals, setDecimals] = useState<number | null>(null);
+  /** Each mint's decimals as read on-chain (base58 -> decimals). */
+  const [mintDecimals, setMintDecimals] = useState<Map<string, number>>(new Map());
+  /** What the passkey will sign (nonce, expiry, chain tag, challenge) and the view decoded from it. */
+  const [signing, setSigning] = useState<{ prepared: PreparedOwnerAction; view: ApprovalView } | null>(null);
+  const [planRound, setPlanRound] = useState(0);
+  const [refreshed, setRefreshed] = useState(false);
   const [recipientAlias, setRecipientAlias] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -79,15 +91,9 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
       const status = agentStatusOf(info && info.owner.equals(PROGRAM_ID) ? decodeAgentPolicy(info.data) : null, Math.floor(Date.now() / 1000));
       if (live) setAgentStatus(status);
       const a = proposal.action;
-      if (a.kind === "transferToken") {
-        const m = await fetchMint(a.mint);
-        if (live) setDecimals(m.decimals);
-      } else if (a.kind === "transferSol") {
-        if (live) setDecimals(SOL_DECIMALS);
-      } else if (a.limits.mints[0]) {
-        const m = await fetchMint(a.limits.mints[0].mint);
-        if (live) setDecimals(m.decimals);
-      }
+      // Every mint's own decimals, read on-chain (an agent-limits change may list several mints).
+      const metas = await Promise.all(mintsOf(a).map((m) => fetchMint(m)));
+      if (live) setMintDecimals(new Map(metas.map((m) => [m.mint.toBase58(), m.decimals])));
       if (a.kind !== "updateAgentLimits") {
         const al = await aliasesOf(a.recipient).catch(() => []);
         if (live) setRecipientAlias(al[0]?.handle ?? null);
@@ -98,6 +104,20 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
     };
   }, [proposal, session.wallet, t]);
 
+  // The exact request the passkey will sign, rebuilt when the owner must review it again.
+  useEffect(() => {
+    if (!proposal) return;
+    let live = true;
+    (async () => {
+      const prepared = await prepareOwnerAction(session, proposal.action);
+      const view = await buildApprovalView(proposal, { wallet: session.wallet, chainTag: prepared.chainTag, nonce: prepared.nonce, expiresAt: prepared.expiresAt });
+      if (live) setSigning({ prepared, view });
+    })().catch((e) => live && setError(errorText(e, t)));
+    return () => {
+      live = false;
+    };
+  }, [proposal, session, planRound, t]);
+
   const symbol = (mint: PublicKey) => (mint.equals(USDT_MINT) ? USDT_SYMBOL : short(mint.toBase58()));
   const date = (sec: bigint) => new Date(Number(sec) * 1000).toLocaleString(lang === "pt" ? "pt-BR" : "en-US");
 
@@ -106,13 +126,15 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
     setBusy(true);
     setError(null);
     try {
+      if (!signing) return;
       const a = proposal.action;
+      const prepared = signing.prepared;
       let sig: string;
       if (a.kind === "transferToken") {
         const plan = await tokenTransferPlan(session.wallet, a.recipient, a.mint);
-        sig = await runOwnerAction(session, a, { accounts: plan.accounts, before: plan.before });
+        sig = await runOwnerAction(session, a, { accounts: plan.accounts, before: plan.before, prepared });
       } else {
-        sig = await runOwnerAction(session, a);
+        sig = await runOwnerAction(session, a, { prepared });
       }
       setResult({ kind: "approved", sig });
       if (reference) {
@@ -124,7 +146,12 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
         }).catch(() => {});
       }
     } catch (e) {
-      if (e instanceof NeedsApproval) {
+      if (e instanceof OwnerActionError && e.code === "stale") {
+        // Nothing was signed: rebuild what the passkey would sign and let the owner review it again.
+        setSigning(null);
+        setRefreshed(true);
+        setPlanRound((n) => n + 1);
+      } else if (e instanceof NeedsApproval) {
         // Carry the agent's note so the next device sees who asked.
         e.request.note = `${t.approve.askedBy}: ${proposal.agent.toBase58()}${proposal.note ? ` — ${proposal.note}` : ""}`.slice(0, 140);
         setPending(e);
@@ -146,17 +173,31 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
   }
   if (!proposal) return <p className="text-sm">{t.common.loading}</p>;
 
-  const a = proposal.action;
+  // Every line below comes from the action decoded from the signed bytes, never from the agent's JSON.
+  const a = signing?.view.action ?? null;
+  const decimalsCheck = a ? checkDecimals(a, mintDecimals) : ({ state: "loading" } as const);
+  const signed: "ok" | "action-mismatch" | "decimals-mismatch" | null = !signing
+    ? null
+    : !signing.view.matches || !a
+      ? "action-mismatch"
+      : decimalsCheck.state === "mismatch"
+        ? "decimals-mismatch"
+        : "ok";
+  const decimalsOf = (mint: PublicKey) => mintDecimals.get(mint.toBase58()) ?? null;
+  const amountOf = (mint: PublicKey, units: bigint) => {
+    const d = decimalsOf(mint);
+    return d === null ? `${units} (${t.common.loading})` : `${formatUnits(units, d)} ${symbol(mint)}`;
+  };
   let headline = "";
-  if (a.kind === "transferToken" && decimals !== null) {
-    headline = t.approve.payTo(`${formatUnits(a.amount, decimals)} ${symbol(a.mint)}`, recipientAlias ?? short(a.recipient.toBase58()));
-  } else if (a.kind === "transferSol") {
+  if (a?.kind === "transferToken" && decimalsCheck.state === "ok") {
+    headline = t.approve.payTo(amountOf(a.mint, a.amount), recipientAlias ?? short(a.recipient.toBase58()));
+  } else if (a?.kind === "transferSol") {
     headline = t.approve.payTo(`${formatUnits(a.lamports, SOL_DECIMALS)} SOL`, recipientAlias ?? short(a.recipient.toBase58()));
-  } else if (a.kind === "updateAgentLimits") {
+  } else if (a?.kind === "updateAgentLimits") {
     headline = t.approve.kinds.updateAgentLimits;
   }
 
-  const block = approveBlock({ ref, agent: agentStatus, decimalsReady: decimals !== null });
+  const block = approveBlock({ ref, agent: agentStatus, decimalsReady: decimalsCheck.state !== "loading", signed });
   const paidSignature = paidSignatureOf(ref);
 
   const statusNotice: Record<AgentStatus, { kind: "success" | "warning" | "error"; text: string }> = {
@@ -171,60 +212,101 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
       <PageTitle sub={t.approve.intro}>{t.approve.title}</PageTitle>
 
       <Card title={t.approve.whatHappens}>
+        {!signing ? <p className="mb-4 text-sm text-text-muted" data-testid="approve-preparing">{t.approve.preparing}</p> : null}
         <p className="mb-4 text-xl font-semibold text-text-primary" data-testid="approve-headline">
           {headline}
         </p>
-        <dl>
-          <Row label={t.common.token}>{t.approve.kinds[a.kind]}</Row>
-          {a.kind === "transferToken" && decimals !== null ? (
-            <Row label={t.common.amount}>
-              <Mono data-testid="approve-amount">
-                {formatUnits(a.amount, decimals)} {symbol(a.mint)}
+        {a && (a.kind === "transferToken" || a.kind === "transferSol" || a.kind === "updateAgentLimits") ? (
+          <dl data-testid="approve-decoded" data-kind={a.kind}>
+            <Row label={t.common.token}>{t.approve.kinds[a.kind]}</Row>
+            <Row label={t.approve.payerWallet}>
+              <Mono className="text-xs" data-testid="approve-payer">
+                {session.wallet.toBase58()}
               </Mono>
             </Row>
-          ) : null}
-          {a.kind === "transferSol" ? (
-            <Row label={t.common.amount}>
-              <Mono data-testid="approve-amount">{formatUnits(a.lamports, SOL_DECIMALS)} SOL</Mono>
-            </Row>
-          ) : null}
-          {a.kind !== "updateAgentLimits" ? (
-            <Row label={t.common.recipient}>
-              {recipientAlias ? <span className="block font-mono">{recipientAlias}</span> : null}
-              <Mono className="text-xs" data-testid="approve-recipient">
-                {a.recipient.toBase58()}
-              </Mono>
-            </Row>
-          ) : (
-            <Row label={t.approve.newLimits}>
-              {a.limits.mints.map((m) => (
-                <span key={m.mint.toBase58()} className="block">
-                  {t.agents.perPayment}: <Mono>{formatUnits(m.maxPerPayment, decimals ?? 0)} {symbol(m.mint)}</Mono> · {t.agents.dailyCap}:{" "}
-                  <Mono>{formatUnits(m.dailyCap, decimals ?? 0)} {symbol(m.mint)}</Mono>
+            {a.kind === "transferToken" ? (
+              <>
+                <Row label={t.common.amount}>
+                  <Mono data-testid="approve-amount">{decimalsCheck.state === "ok" ? amountOf(a.mint, a.amount) : `${a.amount}`}</Mono>
+                </Row>
+                <Row label={t.approve.mint}>
+                  <Mono className="text-xs" data-testid="approve-mint">
+                    {a.mint.toBase58()}
+                  </Mono>
+                </Row>
+              </>
+            ) : null}
+            {a.kind === "transferSol" ? (
+              <Row label={t.common.amount}>
+                <Mono data-testid="approve-amount">{formatUnits(a.lamports, SOL_DECIMALS)} SOL</Mono>
+              </Row>
+            ) : null}
+            {a.kind !== "updateAgentLimits" ? (
+              <Row label={t.common.recipient}>
+                {recipientAlias ? <span className="block font-mono">{recipientAlias}</span> : null}
+                <Mono className="text-xs" data-testid="approve-recipient">
+                  {a.recipient.toBase58()}
+                </Mono>
+              </Row>
+            ) : (
+              <Row label={t.approve.newLimits}>
+                {a.limits.mints.map((m) => (
+                  <span key={m.mint.toBase58()} className="mb-1 block" data-testid="approve-limit">
+                    <Mono className="block text-xs">{m.mint.toBase58()}</Mono>
+                    {t.agents.perPayment}: <Mono>{amountOf(m.mint, m.maxPerPayment)}</Mono> · {t.agents.dailyCap}: <Mono>{amountOf(m.mint, m.dailyCap)}</Mono>
+                  </span>
+                ))}
+                <span className="block text-xs text-text-muted">
+                  {t.agents.recipients}:{" "}
+                  {a.limits.recipients.length ? a.limits.recipients.map((r) => <Mono key={r.toBase58()} className="block">{r.toBase58()}</Mono>) : t.agents.anyRecipient}
                 </span>
-              ))}
-              <span className="block text-xs text-text-muted">
-                {t.agents.recipients}: {a.limits.recipients.length ? a.limits.recipients.map((r) => short(r.toBase58())).join(", ") : t.agents.anyRecipient} ·{" "}
-                {t.agents.expiresAt(date(a.limits.expiresAt))}
+                <span className="block text-xs text-text-muted">{t.agents.expiresAt(date(a.limits.expiresAt))}</span>
+              </Row>
+            )}
+            {(a.kind === "transferToken" || a.kind === "transferSol") && a.reference ? (
+              <Row label={t.common.reference}>
+                <Mono className="text-xs">{a.reference.toBase58()}</Mono>
+              </Row>
+            ) : null}
+            <Row label={t.approve.askedBy}>
+              <span className="inline-flex items-center gap-1">
+                <Bot className="h-4 w-4 text-accent-cyan" aria-hidden="true" />
+                <Mono className="text-xs" data-testid="approve-agent">
+                  {proposal.agent.toBase58()}
+                </Mono>
               </span>
             </Row>
-          )}
-          {"reference" in a && a.reference ? (
-            <Row label={t.common.reference}>
-              <Mono className="text-xs">{a.reference.toBase58()}</Mono>
-            </Row>
-          ) : null}
-          <Row label={t.approve.askedBy}>
-            <span className="inline-flex items-center gap-1">
-              <Bot className="h-4 w-4 text-accent-cyan" aria-hidden="true" />
-              <Mono className="text-xs" data-testid="approve-agent">
-                {proposal.agent.toBase58()}
-              </Mono>
-            </span>
-          </Row>
-          {proposal.note ? <Row label={t.approve.note}>“{proposal.note}”</Row> : null}
-          <Row label={t.approve.expires}>{date(proposal.expiresAt)}</Row>
-        </dl>
+            {proposal.note ? (
+              <Row label={t.approve.note}>
+                <span data-testid="approve-note">“{proposal.note}”</span>
+              </Row>
+            ) : null}
+            <Row label={t.approve.linkExpires}>{date(proposal.expiresAt)}</Row>
+          </dl>
+        ) : null}
+
+        {signing ? (
+          <div className="mt-4 rounded-md border border-border/60 p-3" data-testid="approve-signed">
+            <p className="text-sm font-semibold">{t.approve.signedTitle}</p>
+            <p className="mb-2 text-xs text-text-muted">{t.approve.signedIntro}</p>
+            <dl className="text-xs">
+              <Row label={t.approve.nonce}>
+                <Mono data-testid="approve-nonce">{signing.prepared.nonce.toString()}</Mono>
+              </Row>
+              <Row label={t.approve.signedExpires}>
+                <span data-testid="approve-signed-expires">{date(signing.prepared.expiresAt)}</span>
+              </Row>
+              <Row label={t.approve.chainTag}>
+                <Mono data-testid="approve-chain-tag">{signing.prepared.chainTag}</Mono>
+              </Row>
+              <Row label={t.approve.challenge}>
+                <Mono className="break-all" data-testid="approve-challenge">
+                  {toBase64Url(signing.view.challenge)}
+                </Mono>
+              </Row>
+            </dl>
+          </div>
+        ) : null}
 
         {agentStatus ? (
           <div className="mt-4" data-testid="approve-agent-status" data-status={agentStatus}>
@@ -234,6 +316,21 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
 
         <div className="mt-5 space-y-3">
           {error ? <Notice kind="error">{error}</Notice> : null}
+          {refreshed && !result ? (
+            <Notice kind="info">
+              <span data-testid="approve-refreshed">{t.approve.refreshed}</span>
+            </Notice>
+          ) : null}
+          {!result && block === "action-mismatch" ? (
+            <Notice kind="error">
+              <span data-testid="approve-action-mismatch">{t.approve.actionMismatch}</span>
+            </Notice>
+          ) : null}
+          {!result && block === "decimals-mismatch" && decimalsCheck.state === "mismatch" ? (
+            <Notice kind="error">
+              <span data-testid="approve-decimals-mismatch">{t.approve.decimalsMismatch(decimalsCheck.mint, decimalsCheck.signed, decimalsCheck.onChain)}</span>
+            </Notice>
+          ) : null}
           {!result && block === "paid" && paidSignature ? (
             <Notice kind="warning">
               <span data-testid="approve-paid">
