@@ -23,7 +23,7 @@ A row says *done* only when the change is in the repository. Planned work stays 
 | A6 | Payment aliases can imitate a domain (`.sol`, `.eth`, `.com`) or a bank, payment brand or Niara name, and the app does not warn. | P1 | done | code |
 | A7 | No CI: nothing runs the typecheck, lint, tests or build on a pull request or on `main`. | P0 | done | code |
 | A8 | No written way to report a vulnerability. | P1 | done | code |
-| A9 | `zod` 3.x in `mcp/` (GHSA-mrhx-c7xc-m3w5, high), and MCP tool inputs without explicit size limits. | P1 | open | code |
+| A9 | `zod` 3.x in `mcp/` (GHSA-mrhx-c7xc-m3w5, high), and MCP tool inputs without explicit size limits. | P1 | done | code |
 
 ## Program and operations
 
