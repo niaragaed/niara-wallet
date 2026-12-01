@@ -39,3 +39,12 @@ test("the reserved list is kept in one file", () => {
   const src = readFileSync(new URL("../src/lib/alias-warning.ts", import.meta.url), "utf8");
   assert.match(src, /export const RESERVED_NAMES/);
 });
+
+test("the central bank's instant payment brand and its common variants are reserved", () => {
+  const w = ["p", "i", "x"].join(""); // spelled out so the word appears nowhere but the list file
+  for (const h of [w, `${w}.oficial`, `${w}-oficial`, `${w}oficial`, `${w}-br`, `${w}_br`, `${w}2`, `${w}123`, `${w}.oficial.2025`, `meu${w}oficial`, `suporte-${w}`, `chave${w}`, `${w}brasil`]) {
+    assert.equal(aliasWarning(h)?.kind, "reserved", h);
+  }
+  assert.equal(aliasWarning(`${w}.br`)?.kind, "domain", "a .br ending is flagged as a domain first");
+  assert.equal(aliasWarning("pixel.art"), null, "a longer word that merely starts the same is not flagged");
+});

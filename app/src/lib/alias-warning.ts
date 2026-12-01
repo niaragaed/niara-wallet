@@ -24,6 +24,10 @@ export const RESERVED_NAMES: readonly string[] = [
   "itau", "itauunibanco", "bradesco", "santander", "caixa", "caixaeconomica", "bb", "bancodobrasil", "nubank", "nu", "inter", "bancointer",
   "c6", "c6bank", "btg", "btgpactual", "xp", "xpinvestimentos", "safra", "banrisul", "sicoob", "sicredi", "original", "bancooriginal",
   "pan", "bancopan", "neon", "next", "agibank", "bmg", "mercantil", "daycoval", "banco", "bancocentral", "bacen", "febraban",
+  // the Brazilian central bank's instant payment scheme and its common lookalikes. DATA, never UI
+  // text: this file is the only place in src/ allowed to contain that word (test/i18n.test.ts), and
+  // a reserved match never echoes the matched name in the UI (components/AliasWarning.tsx).
+  "pix", "pixoficial", "pixbr", "pixbrasil", "pixbacen", "chavepix", "meupix", "pixsuporte", "suportepix",
   // payment brands and acquirers
   "picpay", "mercadopago", "pagseguro", "pagbank", "stone", "ton", "cielo", "rede", "getnet", "sumup", "infinitepay", "ame", "recargapay",
   "paypal", "visa", "mastercard", "elo", "hipercard", "amex", "americanexpress", "googlepay", "applepay", "samsungpay", "wise", "revolut",

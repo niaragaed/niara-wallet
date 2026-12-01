@@ -274,7 +274,7 @@ export function Onboarding() {
               return w ? (
                 <Notice kind="warning">
                   <span data-testid="alias-register-warning" data-kind={w.kind}>
-                    {w.kind === "domain" ? t.aliasWarning.registerDomain(w.suffix) : t.aliasWarning.registerReserved(w.name)}
+                    {w.kind === "domain" ? t.aliasWarning.registerDomain(w.suffix) : t.aliasWarning.registerReserved}
                   </span>
                 </Notice>
               ) : null;

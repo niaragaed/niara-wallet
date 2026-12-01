@@ -26,11 +26,26 @@ function files(dir: string): string[] {
   });
 }
 
-test('the word "Pix" never appears in the app', () => {
+/** The one file allowed to contain the word: the reserved payment-key list (data, never shown as text). */
+const RESERVED_LIST_FILE = "lib/alias-warning.ts";
+
+test('the word "Pix" never appears in the app, except as data in the reserved payment-key list', () => {
   const src = new URL("../src", import.meta.url).pathname;
   for (const f of files(src)) {
+    if (f === join(src, RESERVED_LIST_FILE)) continue;
     assert.doesNotMatch(readFileSync(f, "utf8"), /\bpix\b/i, f);
   }
   const strings = JSON.stringify(shape(en)) + JSON.stringify(en) + JSON.stringify(pt);
   assert.doesNotMatch(strings, /\bpix\b/i);
+});
+
+test("the reserved payment-key list holds the word only as data, and no UI string can echo it", async () => {
+  const { RESERVED_NAMES, aliasWarning } = await import("../src/lib/alias-warning.ts");
+  const word = ["p", "i", "x"].join("");
+  assert.ok(RESERVED_NAMES.includes(word));
+  // The UI messages for a reserved match take no name: nothing matched can be shown.
+  assert.equal(typeof en.aliasWarning.reserved, "string");
+  assert.equal(typeof en.aliasWarning.registerReserved, "string");
+  assert.equal(typeof pt.aliasWarning.reserved, "string");
+  assert.equal(aliasWarning(word)?.kind, "reserved");
 });

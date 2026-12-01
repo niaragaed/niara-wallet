@@ -207,7 +207,7 @@ export function AgentsScreen({ session }: { session: Session }) {
         }
         if (!alias) throw new Error(t.agents.unknownRecipient(line));
         const w = aliasWarning(alias.handle);
-        if (w && !window.confirm(`${line} → ${alias.wallet.toBase58()}\n\n${w.kind === "domain" ? t.aliasWarning.domain(w.suffix) : t.aliasWarning.reserved(w.name)}\n\n${t.aliasWarning.addAnyway}`)) return;
+        if (w && !window.confirm(`${line} → ${alias.wallet.toBase58()}\n\n${w.kind === "domain" ? t.aliasWarning.domain(w.suffix) : t.aliasWarning.reserved}\n\n${t.aliasWarning.addAnyway}`)) return;
         recipients.push(alias.wallet);
       }
       const limits: AgentLimits = {
