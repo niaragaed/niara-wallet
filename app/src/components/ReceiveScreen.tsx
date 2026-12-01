@@ -17,6 +17,7 @@ import { errorText } from "@/lib/error-text";
 import { useI18n } from "./providers";
 import { QrCode } from "./qr";
 import { Button, Card, CopyButton, Field, Input, Mono, Notice, PageTitle, TxLink } from "./ui";
+import { ReceiveTabs } from "./ReceiveTabs";
 
 type Asset = "USDT" | "SOL";
 
@@ -153,6 +154,7 @@ export function ReceiveScreen({ session }: { session: Session }) {
 
   return (
     <div className="space-y-6">
+      <ReceiveTabs />
       <PageTitle>{t.receive.title}</PageTitle>
       <p className="text-sm">
         <Link href="/charges" className="text-accent-cyan hover:underline" data-testid="receive-my-charges">

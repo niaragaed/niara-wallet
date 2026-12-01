@@ -57,11 +57,13 @@ export function Shell() {
   const { t } = useI18n();
   const { session, signOut } = useSession();
   const path = usePathname();
-  const links = [
+  const links: { href: string; label: string; also?: string[] }[] = [
     { href: "/", label: t.nav.home },
     { href: "/pay", label: t.nav.pay },
-    { href: "/receive", label: t.nav.receive },
-    { href: "/charges", label: t.nav.charges },
+    // Charges is a sub-area of Receive (ReceiveTabs); the header keeps Contacts and Cards instead.
+    { href: "/receive", label: t.nav.receive, also: ["/charges"] },
+    { href: "/contacts", label: t.nav.contacts },
+    { href: "/cards", label: t.nav.cards },
     { href: "/agents", label: t.nav.agents },
     { href: "/settings", label: t.nav.settings },
   ];
@@ -93,11 +95,13 @@ export function Shell() {
             <nav aria-label={t.nav.mainAriaLabel} className="w-full">
               <ul className="flex gap-1 overflow-x-auto">
                 {links.map((l) => {
-                  const active = l.href === "/" ? path === "/" : path.startsWith(l.href);
+                  const active = l.href === "/" ? path === "/" : [l.href, ...(l.also ?? [])].some((h) => path.startsWith(h));
                   return (
                     <li key={l.href}>
                       <Link
                         href={l.href}
+                        aria-current={active ? "page" : undefined}
+                        data-testid={`nav-${l.href === "/" ? "home" : l.href.slice(1)}`}
                         className={`block rounded-md px-3 py-1.5 text-sm ${
                           active ? "bg-bg-elevated text-text-primary" : "text-text-secondary hover:text-text-primary"
                         }`}

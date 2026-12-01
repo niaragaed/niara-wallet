@@ -66,15 +66,23 @@ export const en = {
     ownWallet: "This is your own wallet",
     invalidTarget: "Type a Solana address or a payment key (3 to 32 characters: a–z, 0–9, dot, dash, underscore)",
   },
+  cards: {
+    title: "Cards",
+    comingSoon: "Coming soon",
+    text: "Niara cards are not available yet. There is no card, no card number and no card balance in this wallet. The card is being designed and waits for a legal review before anything is offered.",
+  },
   nav: {
     home: "Home",
     pay: "Pay",
     receive: "Receive",
     charges: "Charges",
+    contacts: "Contacts",
+    cards: "Cards",
     agents: "Agents",
     settings: "Settings",
     signOut: "Forget this device",
     mainAriaLabel: "Main",
+    receiveAriaLabel: "Receive",
   },
   testnet: {
     label: "TESTNET — no real value",

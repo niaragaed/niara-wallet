@@ -35,6 +35,7 @@ import { formatUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
 import { useI18n } from "./providers";
 import { Button, Card, CopyButton, Mono, Notice, PageTitle, TxLink, short } from "./ui";
+import { ReceiveTabs } from "./ReceiveTabs";
 
 type Live = Record<string, PaymentVerdict>;
 type FinalCheck = "checking" | "verified" | "unverified" | "error";
@@ -249,6 +250,7 @@ export function ChargesScreen({ session }: { session: Session }) {
 
   return (
     <div className="mx-auto max-w-2xl space-y-6">
+      <ReceiveTabs />
       <PageTitle sub={t.charges.intro}>{t.charges.title}</PageTitle>
       <Notice kind="info">
         <span data-testid="charges-transfer-note">{t.charges.transferNote}</span>
