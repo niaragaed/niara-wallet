@@ -416,6 +416,12 @@ export function ChargesScreen({ session }: { session: Session }) {
                         <dt className="text-text-muted">{t.charges.signedAt}</dt>
                         <dd>{date(c.createdAt)}</dd>
                       </div>
+                      {c.resignedAt ? (
+                        <div>
+                          <dt className="text-text-muted">{t.charges.resignedAt}</dt>
+                          <dd data-testid="charge-resigned-at">{date(c.resignedAt)}</dd>
+                        </div>
+                      ) : null}
                       {c.final ? (
                         <div>
                           <dt className="text-text-muted">{t.charges.paymentProof}</dt>

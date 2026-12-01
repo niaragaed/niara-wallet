@@ -582,16 +582,28 @@ test("before a device is removed, another device signs its open charges again; t
   assert.equal(made.status, 200, JSON.stringify(made.body));
   assert.equal((await checkRecord(chainOf([passkeyB]), (await getCharge(f.reference))!)).create, "invalid", "without the re-signing, removing A strands the charge");
 
-  // Device B signs it again: the create message over the STORED fields, a fresh nonce and time.
+  // Device B signs it again: the STORED fields plus the ORIGINAL createdAt, a fresh nonce, at resignedAt.
   const k = await nonce();
   const later = NOW + 30;
-  const re = await guard(async () => changeCharge({ ...both, nowSec: later }, f.reference, { action: "reissue", wallet: wallet.toBase58(), at: later, nonce: k, proof: await proofB(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: later, action: "create", fields: f, nonce: k })) }));
+  const reissueMsg = (over: { createdAt?: number; at?: number; nonce?: string } = {}) =>
+    chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: over.at ?? later, action: "reissue", fields: f, createdAt: over.createdAt ?? NOW, nonce: over.nonce ?? k });
+  const re = await guard(async () => changeCharge({ ...both, nowSec: later }, f.reference, { action: "reissue", wallet: wallet.toBase58(), at: later, nonce: k, proof: await proofB(reissueMsg()) }));
   assert.equal(re.status, 200, JSON.stringify(re.body));
   const after = (await getCharge(f.reference))!;
   assert.deepEqual(after.createdBy, { kind: "owner", passkey: hex(passkeyB) });
-  assert.equal(after.createdAt, later);
+  assert.equal(after.createdAt, NOW, "the original creation time is kept");
+  assert.equal(after.resignedAt, later);
   assert.deepEqual([after.amount, after.mint, after.label, after.message], [f.amount, f.mint, f.label, f.message], "the fields never change");
   assert.equal((await checkRecord(chainOf([passkeyB]), after)).create, "verified", "A removed: still payable");
+  assert.equal(publicView(after).resignedAt, later, "payers see both times");
+  assert.equal((await checkRecord(chainOf([passkeyB]), publicView(after))).create, "verified");
+
+  // Both times are inside the signed message: changing either in the store breaks the record.
+  assert.equal((await checkRecord(chainOf([passkeyB]), { ...after, createdAt: NOW - 3600 })).create, "invalid", "createdAt changed");
+  assert.equal((await checkRecord(chainOf([passkeyB]), { ...after, resignedAt: later + 1 })).create, "invalid", "resignedAt changed");
+  assert.equal((await checkRecord(chainOf([passkeyB]), { ...after, resignedAt: null })).create, "invalid", "a re-signing passed off as the creation");
+  assert.throws(() => reissueMsg({ createdAt: later + 1 }), ChargeError, "createdAt after the re-signing");
+  assert.notDeepEqual(reissueMsg(), chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: later, action: "create", fields: f, nonce: k }), "a create signature is never a re-signing");
 
   // Signing other fields is refused: the server builds the message from the stored record.
   const k2 = await nonce();
@@ -609,14 +621,14 @@ test("only an open charge created by one of the owner's devices can be signed ag
   const k = await nonce();
   await changeCharge(deps(), revoked.reference, { action: "revoke", wallet: wallet.toBase58(), at: NOW, nonce: k, proof: await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "revoke", reference: revoked.reference, nonce: k })) });
   const k2 = await nonce();
-  const r1 = await guard(async () => changeCharge(deps(), revoked.reference, { action: "reissue", wallet: wallet.toBase58(), at: NOW, nonce: k2, proof: await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "create", fields: revoked, nonce: k2 })) }));
+  const r1 = await guard(async () => changeCharge(deps(), revoked.reference, { action: "reissue", wallet: wallet.toBase58(), at: NOW, nonce: k2, proof: await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "reissue", fields: revoked, createdAt: revoked.createdAt, nonce: k2 })) }));
   assert.deepEqual([r1.status, r1.body.code], [409, "not-open"]);
 
   const f = fields();
   const n = await nonce();
   await createCharge(deps(), { wallet: wallet.toBase58(), at: NOW, nonce: n, fields: f, proof: agentProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "create", fields: f, nonce: n })) });
   const k3 = await nonce();
-  const r2 = await guard(async () => changeCharge(deps(), f.reference, { action: "reissue", wallet: wallet.toBase58(), at: NOW, nonce: k3, proof: await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "create", fields: f, nonce: k3 })) }));
+  const r2 = await guard(async () => changeCharge(deps(), f.reference, { action: "reissue", wallet: wallet.toBase58(), at: NOW, nonce: k3, proof: await passkeyProof(chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, at: NOW, action: "reissue", fields: f, createdAt: NOW, nonce: k3 })) }));
   assert.deepEqual([r2.status, r2.body.code], [409, "not-owner-charge"], "an agent's charge is created again instead");
 });
 

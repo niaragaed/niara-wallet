@@ -18,10 +18,13 @@
 // delegated to (SessionDelegation), with no new passkey prompt. The nonce is issued by the server,
 // single use, valid 5 minutes.
 //
-// Before a device is removed, the app signs the open charges that device created again: the same
-// create message over the stored fields, with a fresh nonce and time, by the current device (its
-// passkey or its session key). The record's creation proof, signer and createdAt are replaced; the
-// fields never change. Without this, a removed device's charges could no longer be verified.
+// Before a device is removed, the app signs the open charges that device created again (action
+// "reissue"): the create body over the STORED fields plus the ORIGINAL createdAt, with a fresh
+// nonce, signed at `resignedAt` by another device of the wallet (its passkey or its session key):
+//   ... | u8 5 | create body | i64 createdAt | i64 resignedAt (the `at`) | nonce
+// The record keeps createdAt and gains resignedAt; its creation proof and signer are replaced. A
+// reader checks both times from the signed message. Without this, a removed device's charges could
+// no longer be verified.
 //
 // Every record keeps the exact signed message, the nonce and the proof of its creation, and of its
 // revocation and removal (charge-verify.ts), so the browser can check a record itself against the
@@ -38,7 +41,7 @@ export const CHARGE_CLOCK_SKEW_SEC = 5 * 60;
 export const CHARGE_NONCE_TTL_SEC = 5 * 60;
 export const CHARGE_SESSION_TTL_SEC = 12 * 60 * 60;
 /** 4 was "open the list" before session keys; the list now opens with a delegation (below). */
-export const CHARGE_ACTIONS = { create: 1, revoke: 2, delete: 3 } as const;
+export const CHARGE_ACTIONS = { create: 1, revoke: 2, delete: 3, reissue: 5 } as const;
 export const DELEGATION_DOMAIN = "niara-wallet:charges-session:v1";
 export type ChargeAction = keyof typeof CHARGE_ACTIONS;
 
@@ -110,8 +113,10 @@ export interface ChargeRecord extends ChargeFields {
   wallet: string;
   createdAt: number;
   createdBy: ChargeCreator;
-  /** The creation as signed (v2). */
+  /** The creation as signed (v2), or its re-signing by another device (then `resignedAt` is set). */
   created?: SignedWrite;
+  /** When another device signed the record again before the creating device was removed; createdAt stays the original. */
+  resignedAt?: number | null;
   revokedAt: number | null;
   /** The owner's signed revocation (v2): the tombstone. */
   revocation?: SignedWrite | null;
@@ -199,10 +204,10 @@ export function parseNonce(s: unknown): Uint8Array {
 }
 
 /** The exact bytes a charge write commits to (see the header). */
-export function chargeMessage(p: { chainTag: string; wallet: PublicKey; action: ChargeAction; fields?: ChargeFields; reference?: string; at: number; nonce: string }): Uint8Array {
+export function chargeMessage(p: { chainTag: string; wallet: PublicKey; action: ChargeAction; fields?: ChargeFields; reference?: string; createdAt?: number; at: number; nonce: string }): Uint8Array {
   if (!Number.isSafeInteger(p.at) || p.at < 0) throw new ChargeError("at: unix seconds");
   let body: Uint8Array;
-  if (p.action === "create") {
+  if (p.action === "create" || p.action === "reissue") {
     if (!p.fields) throw new ChargeError("create needs the charge fields");
     const f = p.fields;
     body = concat(
@@ -213,10 +218,15 @@ export function chargeMessage(p: { chainTag: string; wallet: PublicKey; action: 
       str(f.label),
       str(f.message),
     );
+    if (p.action === "reissue") {
+      const c = p.createdAt;
+      if (c === undefined || !Number.isSafeInteger(c) || c < 0 || c > p.at) throw new ChargeError("createdAt: the original creation time, not after the re-signing");
+      body = concat(body, i64(c));
+    }
   } else if (p.action === "revoke" || p.action === "delete") {
     body = parseKey(p.reference, "reference").toBytes();
   } else {
-    throw new ChargeError("action: create, revoke or delete");
+    throw new ChargeError("action: create, revoke, delete or reissue");
   }
   return concat(enc.encode(CHARGE_DOMAIN), str(p.chainTag), p.wallet.toBytes(), new Uint8Array([CHARGE_ACTIONS[p.action]]), body, i64(p.at), parseNonce(p.nonce));
 }
@@ -272,6 +282,7 @@ export interface PublicCharge {
   message: string;
   createdAt: number;
   created: SignedWrite | null;
+  resignedAt: number | null;
   revokedAt: number | null;
   revocation: SignedWrite | null;
   /** As stored, before the reader checks the revocation's proof. */
@@ -290,6 +301,7 @@ export function publicView(r: ChargeRecord): PublicCharge {
     message: r.message,
     createdAt: r.createdAt,
     created: r.created ?? null,
+    resignedAt: r.resignedAt ?? null,
     revokedAt: r.revokedAt,
     revocation: r.revocation ?? null,
     status: chargeStatus(r),

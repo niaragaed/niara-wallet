@@ -255,8 +255,14 @@ export async function checkRecord(chain: AccountReader, r: ChargeRecord | Public
   if (!unsigned) {
     problem = await verdict(async () => {
       if (!r.created) throw new ChargeError("no proof");
-      const expected = chargeMessage({ chainTag, wallet, action: "create", fields: r, nonce: r.created.nonce, at: r.created.at });
-      const by = await checkWrite(chain, wallet, r.created, expected, r.createdAt, { allowAgent: true, allowSession: true });
+      // A re-signed record: the signed message holds the original createdAt AND the re-signing time.
+      const resigned = r.resignedAt ?? null;
+      if (resigned !== null && (typeof resigned !== "number" || resigned < r.createdAt)) throw new ChargeError("the re-signing time is before the creation");
+      const expected =
+        resigned === null
+          ? chargeMessage({ chainTag, wallet, action: "create", fields: r, nonce: r.created.nonce, at: r.created.at })
+          : chargeMessage({ chainTag, wallet, action: "reissue", fields: r, createdAt: r.createdAt, nonce: r.created.nonce, at: r.created.at });
+      const by = await checkWrite(chain, wallet, r.created, expected, resigned ?? r.createdAt, { allowAgent: resigned === null, allowSession: true });
       if ("createdBy" in r && !sameCreator(by, r.createdBy)) throw new ChargeError("the record names another signer");
     });
     create = problem ? "invalid" : "verified";

@@ -60,7 +60,7 @@ async function prove(
   deps: Deps,
   body: Record<string, unknown>,
   action: ChargeAction,
-  extra: { fields?: ReturnType<typeof validateFields>; reference?: string },
+  extra: { fields?: ReturnType<typeof validateFields>; reference?: string; createdAt?: number },
   allow: { agent: boolean; session: boolean },
 ) {
   const wallet = parseKey(body.wallet, "wallet");
@@ -88,6 +88,7 @@ export async function createCharge(deps: Deps, body: Record<string, unknown>): P
     created: signed,
     revokedAt: null,
     revocation: null,
+    resignedAt: null,
     deletedAt: null,
     deletion: null,
     final: null,
@@ -131,14 +132,14 @@ async function reissueCharge(deps: Deps, reference: string, body: Record<string,
   const record = await getCharge(reference);
   if (!record) return fail(404, "not-found", "No such charge");
   const fields = validateFields(record);
-  const { wallet, by, signed } = await prove(deps, body, "create", { fields }, { agent: false, session: true });
+  const { wallet, by, signed } = await prove(deps, body, "reissue", { fields, createdAt: record.createdAt }, { agent: false, session: true });
   if (record.wallet !== wallet.toBase58()) return fail(403, "not-yours", "This charge belongs to another wallet");
   if (record.createdBy.kind !== "owner") return fail(409, "not-owner-charge", "Only a charge created by one of your devices can be signed again");
   const check = await checkRecord(deps.connection, record);
   if (check.create !== "verified") return fail(409, "not-verified", "This charge's record does not verify; create it again instead");
   if (verifiedStatus(chargeStatus(record), check) !== "open") return fail(409, "not-open", "Only an open charge can be signed again");
   record.created = signed;
-  record.createdAt = signed.at;
+  record.resignedAt = signed.at;
   record.createdBy = by;
   await saveCharge(record);
   return ok({ charge: record });

@@ -136,7 +136,7 @@ export async function reissueChargesOf(session: Session, chain: AccountReader, d
   for (const c of todo) {
     const { nonce, chainTag } = await freshNonce(session);
     const at = nowSec();
-    const message = chargeMessage({ chainTag, wallet: session.wallet, action: "create", fields: c, nonce, at });
+    const message = chargeMessage({ chainTag, wallet: session.wallet, action: "reissue", fields: c, createdAt: c.createdAt, nonce, at });
     const proof = { kind: "session" as const, delegation: key.delegation, signature: toBase64Url(await signWithSessionKey(key.privateKey, message)) };
     await call(`/api/charges/${c.reference}`, { method: "POST", body: { action: "reissue", wallet, nonce, at, proof } });
   }

@@ -4,7 +4,8 @@
 import { PublicKey, type TransactionInstruction } from "@solana/web3.js";
 import { configInfo, configOrigins, connection, fetchMint, fetchWallet, isNiaraWallet, relay, relayerPubkey, type TokenMeta } from "./chain.ts";
 import { approvalPolicy, type WalletAccount } from "./accounts.ts";
-import { equalBytes } from "./bytes.ts";
+import { equalBytes, hex } from "./bytes.ts";
+import { reissueChargesOf } from "./charges-client.ts";
 import { COSIGN_TTL_SEC, CosignError, verifyCosign, type CosignRequest } from "./cosign.ts";
 import { getAssertion } from "./passkey.ts";
 import type { Session } from "./session.ts";
@@ -22,8 +23,11 @@ import {
 export const OWNER_REQUEST_TTL_SEC = 300;
 
 export class OwnerActionError extends Error {
-  /** "stale": the wallet's nonce or the request's expiry changed since the page showed what will be signed. */
-  readonly code: "no-wallet" | "unknown-passkey" | "no-token-account" | "stale";
+  /**
+   * "stale": the wallet's nonce or the request's expiry changed since the page showed what will be signed.
+   * "self-removal": a device may never remove itself (its open charges could not be signed again).
+   */
+  readonly code: "no-wallet" | "unknown-passkey" | "no-token-account" | "stale" | "self-removal";
   constructor(code: OwnerActionError["code"], message: string) {
     super(message);
     this.code = code;
@@ -99,6 +103,20 @@ export interface PreparedOwnerAction {
   challenge: Uint8Array;
 }
 
+/**
+ * Every device removal goes through here, whatever screen starts it: a device may never remove
+ * itself, and the open charges the removed device created are first signed again by THIS device
+ * (charges-client.ts, reissueChargesOf), so payers can still verify them once it is gone. Returns
+ * how many were signed again. Throws (and nothing is signed for the removal) if that step fails.
+ */
+export async function prepareRemoval(session: Session, pubkey: Uint8Array): Promise<{ device: string; resigned: number }> {
+  if (equalBytes(pubkey, session.passkeyPubkey)) {
+    throw new OwnerActionError("self-removal", "A device cannot remove itself: remove it from another device of the wallet, which signs its open charges again first");
+  }
+  const device = hex(pubkey);
+  return { device, resigned: await reissueChargesOf(session, connection(), device) };
+}
+
 /** Seconds before its expiry when a prepared request is no longer offered (time to tap the passkey and land). */
 export const PREPARED_MARGIN_SEC = 20;
 
@@ -120,8 +138,10 @@ export async function prepareOwnerAction(session: Session, action: WalletAction)
 export async function runOwnerAction(
   session: Session,
   action: WalletAction,
-  opts: { accounts?: ActionAccounts; before?: TransactionInstruction[]; prepared?: PreparedOwnerAction } = {},
+  opts: { accounts?: ActionAccounts; before?: TransactionInstruction[]; prepared?: PreparedOwnerAction; removal?: { device: string } } = {},
 ): Promise<string> {
+  // A removal is never signed unless prepareRemoval ran for that device (it re-signs its charges).
+  if (action.kind === "removePasskey" && opts.removal?.device !== hex(action.pubkey)) await prepareRemoval(session, action.pubkey);
   const wallet = await loadWallet(session);
   const required = requiredApprovals(approvalPolicy(wallet), action);
   const ttl = required > 1 ? COSIGN_TTL_SEC : OWNER_REQUEST_TTL_SEC;
@@ -191,6 +211,12 @@ export async function cosign(
   await loadWallet(session);
   if (req.approvals.some((a) => equalBytes(a.pubkey, session.passkeyPubkey))) {
     throw new CosignError("this device has already approved; open the link on another device");
+  }
+  // A removal approved here: never by the device being removed, and its open charges are signed
+  // again by this device first (idempotent: charges already signed again are not touched).
+  if (req.action.kind === "removePasskey") {
+    if (equalBytes(req.action.pubkey, session.passkeyPubkey)) throw new CosignError("a device cannot approve its own removal");
+    await prepareRemoval(session, req.action.pubkey);
   }
   const next: CosignRequest = { ...req, approvals: [...req.approvals, await signWith(session, req)] };
   if (next.approvals.length < required) return { request: next, required };

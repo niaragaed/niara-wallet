@@ -10,13 +10,12 @@
 // device is gone; only then is the removal sent. If that step fails, nothing is removed.
 import { useCallback, useEffect, useState } from "react";
 import { MonitorSmartphone, Plus, Trash2 } from "lucide-react";
-import { connection, fetchWallet } from "@/lib/chain";
-import { reissueChargesOf } from "@/lib/charges-client";
+import { fetchWallet } from "@/lib/chain";
 import type { WalletAccount } from "@/lib/accounts";
 import { equalBytes, hex } from "@/lib/bytes";
 import { errorText } from "@/lib/error-text";
 import { MAX_PASSKEYS, type WalletAction } from "@/lib/niara";
-import { NeedsApproval, runOwnerAction } from "@/lib/owner";
+import { NeedsApproval, prepareRemoval, runOwnerAction } from "@/lib/owner";
 import type { Session } from "@/lib/session";
 import { useI18n } from "./providers";
 import { PolicyForm, SetupBanner, type SetPolicy } from "./policy";
@@ -53,13 +52,13 @@ export function SettingsScreen({ session }: { session: Session }) {
     };
   }, [apply, session.wallet, t]);
 
-  async function run(key: string, action: WalletAction, text: string) {
+  async function run(key: string, action: WalletAction, text: string, removal?: { device: string }) {
     setBusy(key);
     setError(null);
     setDone(null);
     setPending(null);
     try {
-      const sig = await runOwnerAction(session, action);
+      const sig = await runOwnerAction(session, action, { removal });
       setDone({ text, sig });
       await load();
     } catch (e) {
@@ -70,27 +69,28 @@ export function SettingsScreen({ session }: { session: Session }) {
     }
   }
 
-  /** Signs the device's open charges again with this device, then removes it. */
-  async function removeDevice(pubkey: Uint8Array, me: boolean) {
-    if (!window.confirm(me ? `${t.settings.removeConfirm}\n\n${t.settings.removeSelfCharges}` : t.settings.removeConfirm)) return;
+  /** Signs the device's open charges again with this device (prepareRemoval), then removes it. Never this device. */
+  async function removeDevice(pubkey: Uint8Array) {
+    if (!window.confirm(t.settings.removeConfirm)) return;
     const key = hex(pubkey);
     setBusy(key);
     setError(null);
     setDone(null);
     setResigned(null);
-    if (!me) {
-      try {
-        setResigning(true);
-        setResigned(await reissueChargesOf(session, connection(), key));
-      } catch (e) {
-        setError(`${t.settings.resignFailed} ${errorText(e, t)}`);
-        setBusy(null);
-        return;
-      } finally {
-        setResigning(false);
-      }
+    let removal: { device: string };
+    try {
+      setResigning(true);
+      const prepared = await prepareRemoval(session, pubkey);
+      setResigned(prepared.resigned);
+      removal = { device: prepared.device };
+    } catch (e) {
+      setError(`${t.settings.resignFailed} ${errorText(e, t)}`);
+      setBusy(null);
+      return;
+    } finally {
+      setResigning(false);
     }
-    await run(key, { kind: "removePasskey", pubkey }, t.settings.removed);
+    await run(key, { kind: "removePasskey", pubkey }, t.settings.removed, removal);
   }
 
   async function savePolicy(action: SetPolicy) {
@@ -132,12 +132,16 @@ export function SettingsScreen({ session }: { session: Session }) {
                   <Mono className="truncate text-xs text-text-muted">{short(hex(p.pubkey), 6)}</Mono>
                   {me ? <span className="text-xs text-positive">({t.settings.thisDevice})</span> : null}
                 </span>
-                {wallet.passkeys.length > 1 ? (
+                {wallet.passkeys.length > 1 && me ? (
+                  <span className="text-xs text-text-muted" data-testid={`device-self-${i + 1}`}>
+                    {t.settings.removeSelfBlocked}
+                  </span>
+                ) : wallet.passkeys.length > 1 ? (
                   <Button
                     variant="ghost"
                     busy={busy === hex(p.pubkey)}
                     disabled={!!busy}
-                    onClick={() => void removeDevice(p.pubkey, me)}
+                    onClick={() => void removeDevice(p.pubkey)}
                     data-testid={`device-remove-${i + 1}`}
                   >
                     <Trash2 className="h-4 w-4" aria-hidden="true" />
