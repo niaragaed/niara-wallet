@@ -1,5 +1,5 @@
-// POST /api/charges/nonce { wallet } -> { nonce, chainTag }: a single-use nonce (5 minutes) for one
-// charge write (create, revoke, delete) or for opening the list. See lib/charges.ts.
+// POST /api/charges/nonce { wallet } -> { nonce, chainTag }: a single-use nonce (5 minutes) for opening
+// the charge list with the session key, or for a contact or agent name write. See lib/charges.ts.
 import { handle } from "@/lib/server/charges-http";
 import { nonceFor } from "@/lib/server/charges-api";
 

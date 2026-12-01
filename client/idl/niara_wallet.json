@@ -8,6 +8,103 @@
   },
   "instructions": [
     {
+      "name": "agent_pay_charge",
+      "docs": [
+        "A Niara wallet's agent pays an open charge within its limits."
+      ],
+      "discriminator": [
+        57,
+        252,
+        52,
+        3,
+        115,
+        77,
+        26,
+        167
+      ],
+      "accounts": [
+        {
+          "name": "agent",
+          "docs": [
+            "The agent's own ed25519 key. It may also pay the fee."
+          ],
+          "signer": true,
+          "relations": [
+            "policy"
+          ]
+        },
+        {
+          "name": "wallet",
+          "relations": [
+            "policy"
+          ]
+        },
+        {
+          "name": "policy",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  103,
+                  101,
+                  110,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              },
+              {
+                "kind": "account",
+                "path": "agent"
+              }
+            ]
+          }
+        },
+        {
+          "name": "charge",
+          "writable": true
+        },
+        {
+          "name": "rent_payer",
+          "writable": true
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "source",
+          "writable": true
+        },
+        {
+          "name": "destination",
+          "writable": true
+        },
+        {
+          "name": "reference"
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "event_authority"
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
       "name": "agent_transfer",
       "docs": [
         "Agent path: token transfer within the agent's on-chain policy."
@@ -100,6 +197,136 @@
         {
           "name": "recipient",
           "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "close_charge_session",
+      "docs": [
+        "Anyone closes a charges session that has expired or whose opening",
+        "device is no longer on the wallet."
+      ],
+      "discriminator": [
+        50,
+        155,
+        112,
+        62,
+        115,
+        162,
+        66,
+        122
+      ],
+      "accounts": [
+        {
+          "name": "session",
+          "writable": true
+        },
+        {
+          "name": "wallet"
+        },
+        {
+          "name": "rent_payer",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "create_charge",
+      "docs": [
+        "Opens a charge to `wallet` for `amount` of `mint`, authorized by an",
+        "active agent of the wallet (signer) or a charges session key (one",
+        "secp256r1 signature in the transaction). The owner uses `execute`."
+      ],
+      "discriminator": [
+        94,
+        2,
+        35,
+        82,
+        16,
+        88,
+        153,
+        80
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "docs": [
+            "Pays the rent and becomes the charge's `rent_payer`."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "signer",
+          "docs": [
+            "Agent mode: the agent. Session mode: must be `payer`."
+          ],
+          "signer": true
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "wallet"
+        },
+        {
+          "name": "authority",
+          "writable": true
+        },
+        {
+          "name": "charge",
+          "writable": true
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "reference"
+        },
+        {
+          "name": "instructions",
+          "address": "Sysvar1nstructions1111111111111111111111111"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "event_authority"
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        },
+        {
+          "name": "label_hash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
         }
       ]
     },
@@ -322,6 +549,142 @@
       ]
     },
     {
+      "name": "pay_charge",
+      "docs": [
+        "Any signer pays an open charge exactly (amount, mint, recipient) and",
+        "closes it, in one instruction."
+      ],
+      "discriminator": [
+        11,
+        130,
+        192,
+        210,
+        245,
+        127,
+        173,
+        52
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "docs": [
+            "Any wallet that signs: the authority of `source`. It may also pay the fee."
+          ],
+          "signer": true
+        },
+        {
+          "name": "charge",
+          "writable": true
+        },
+        {
+          "name": "rent_payer",
+          "writable": true
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "source",
+          "writable": true
+        },
+        {
+          "name": "destination",
+          "writable": true
+        },
+        {
+          "name": "reference"
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "event_authority"
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "revoke_charge",
+      "docs": [
+        "Closes an open charge: the agent that created it, or a charges",
+        "session key. Rent back to the charge's rent payer."
+      ],
+      "discriminator": [
+        161,
+        23,
+        87,
+        17,
+        143,
+        238,
+        232,
+        9
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "docs": [
+            "Agent mode: the agent that created the charge. Session mode: any signer."
+          ],
+          "signer": true
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "wallet"
+        },
+        {
+          "name": "authority",
+          "writable": true
+        },
+        {
+          "name": "charge",
+          "writable": true
+        },
+        {
+          "name": "rent_payer",
+          "writable": true
+        },
+        {
+          "name": "reference"
+        },
+        {
+          "name": "instructions",
+          "address": "Sysvar1nstructions1111111111111111111111111"
+        },
+        {
+          "name": "event_authority"
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "update_config",
       "docs": [
         "Admin only: replace the pairs and/or hand over the admin role. The",
@@ -436,6 +799,58 @@
         37,
         10,
         233
+      ]
+    },
+    {
+      "name": "ChargeCreated",
+      "discriminator": [
+        83,
+        46,
+        211,
+        232,
+        72,
+        113,
+        85,
+        221
+      ]
+    },
+    {
+      "name": "ChargePaid",
+      "discriminator": [
+        111,
+        213,
+        171,
+        239,
+        104,
+        73,
+        88,
+        158
+      ]
+    },
+    {
+      "name": "ChargeRevoked",
+      "discriminator": [
+        219,
+        45,
+        218,
+        150,
+        120,
+        129,
+        129,
+        215
+      ]
+    },
+    {
+      "name": "ChargeSessionOpened",
+      "discriminator": [
+        162,
+        73,
+        130,
+        11,
+        34,
+        21,
+        238,
+        145
       ]
     },
     {
@@ -784,6 +1199,56 @@
       "code": 6055,
       "name": "InvalidAllowances",
       "msg": "Daily allowances: at most 4 unique mints, every amount greater than zero"
+    },
+    {
+      "code": 6056,
+      "name": "ChargeNotOpen",
+      "msg": "This charge is not open (paid, revoked or never created)"
+    },
+    {
+      "code": 6057,
+      "name": "ChargeMismatch",
+      "msg": "Payment does not match the charge: amount, mint or recipient"
+    },
+    {
+      "code": 6058,
+      "name": "NotChargeCreator",
+      "msg": "Only the agent that created this charge can revoke it"
+    },
+    {
+      "code": 6059,
+      "name": "InvalidChargeAuthority",
+      "msg": "Not an agent policy or charge session of this wallet"
+    },
+    {
+      "code": 6060,
+      "name": "InvalidSessionKey",
+      "msg": "Session key must be a 33-byte compressed P-256 key"
+    },
+    {
+      "code": 6061,
+      "name": "InvalidSessionExpiry",
+      "msg": "Session expiry must be in the future and at most 12 hours away"
+    },
+    {
+      "code": 6062,
+      "name": "SessionExpired",
+      "msg": "The charges session has expired"
+    },
+    {
+      "code": 6063,
+      "name": "SessionDeviceRemoved",
+      "msg": "The device that opened this session is no longer on the wallet"
+    },
+    {
+      "code": 6064,
+      "name": "SessionSignatureMismatch",
+      "msg": "The session key's signature is missing or does not match"
+    },
+    {
+      "code": 6065,
+      "name": "SessionStillValid",
+      "msg": "The charges session is still valid"
     }
   ],
   "types": [
@@ -942,6 +1407,219 @@
           {
             "name": "spent_today",
             "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ChargeCreated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "charge",
+            "type": "pubkey"
+          },
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "reference",
+            "type": "pubkey"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "label_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "creator_kind",
+            "docs": [
+              "`state::charge_by::*`."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "created_at",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ChargePaid",
+      "docs": [
+        "A charge was paid and closed. `payer` is the signing wallet (direct), the",
+        "paying Niara wallet (owner path or agent path)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "charge",
+            "type": "pubkey"
+          },
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "reference",
+            "type": "pubkey"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "label_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "payer",
+            "type": "pubkey"
+          },
+          {
+            "name": "source",
+            "type": "pubkey"
+          },
+          {
+            "name": "destination",
+            "type": "pubkey"
+          },
+          {
+            "name": "path",
+            "docs": [
+              "`state::pay_path::*`."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "created_at",
+            "type": "i64"
+          },
+          {
+            "name": "paid_at",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ChargeRevoked",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "charge",
+            "type": "pubkey"
+          },
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "reference",
+            "type": "pubkey"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "label_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "by_kind",
+            "docs": [
+              "`state::charge_by::*`."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "by",
+            "docs": [
+              "Owner: the wallet; agent: the agent key; session: the session account."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "revoked_at",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ChargeSessionOpened",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "session",
+            "type": "pubkey"
+          },
+          {
+            "name": "session_key",
+            "type": {
+              "array": [
+                "u8",
+                33
+              ]
+            }
+          },
+          {
+            "name": "passkey",
+            "type": {
+              "array": [
+                "u8",
+                33
+              ]
+            }
+          },
+          {
+            "name": "expires_at",
+            "type": "i64"
           }
         ]
       }
@@ -1559,6 +2237,80 @@
                     }
                   }
                 }
+              }
+            ]
+          },
+          {
+            "name": "CreateCharge",
+            "fields": [
+              {
+                "name": "reference",
+                "type": "pubkey"
+              },
+              {
+                "name": "mint",
+                "type": "pubkey"
+              },
+              {
+                "name": "amount",
+                "type": "u64"
+              },
+              {
+                "name": "label_hash",
+                "type": {
+                  "array": [
+                    "u8",
+                    32
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "name": "RevokeCharge",
+            "fields": [
+              {
+                "name": "reference",
+                "type": "pubkey"
+              }
+            ]
+          },
+          {
+            "name": "PayCharge",
+            "fields": [
+              {
+                "name": "recipient",
+                "type": "pubkey"
+              },
+              {
+                "name": "reference",
+                "type": "pubkey"
+              },
+              {
+                "name": "mint",
+                "type": "pubkey"
+              },
+              {
+                "name": "amount",
+                "type": "u64"
+              }
+            ]
+          },
+          {
+            "name": "OpenChargeSession",
+            "fields": [
+              {
+                "name": "session_key",
+                "type": {
+                  "array": [
+                    "u8",
+                    33
+                  ]
+                }
+              },
+              {
+                "name": "expires_at",
+                "type": "i64"
               }
             ]
           }

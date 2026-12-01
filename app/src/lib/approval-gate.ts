@@ -3,6 +3,7 @@
 // The program does not look at the proposing agent when the owner approves (the passkey
 // authorizes the transfer itself), and it does not remember that a proposal was approved. So the
 // page is the gate: on-chain facts, read through the RPC proxy, decide.
+import type { PublicKey } from "@solana/web3.js";
 import type { PaymentVerdict } from "./payment-proof.ts";
 
 export type AgentStatus = "registered" | "revoked" | "expired" | "unknown";
@@ -19,12 +20,14 @@ export type RefState =
   | { kind: "none" }
   | { kind: "checking" }
   | { kind: "error" }
-  /** A charge its owner revoked (charge registry, revocation verified). */
+  /** A charge its owner revoked (closed on-chain by a revoke). */
   | { kind: "cancelled" }
-  /** A registered charge whose record does not verify against the wallet's keys, or does not match the link. */
+  /** An open on-chain charge whose amount or token is not what the link shows. */
   | { kind: "record-invalid" }
-  /** A registered charge whose record carries no proof (written before records were signed): never payable. */
-  | { kind: "record-unsigned" }
+  /** A charge from before charges moved on-chain (store only): never payable, it must be created again. */
+  | { kind: "old-charge" }
+  /** An open on-chain charge matching the link: paid with pay_charge (PayCharge for a Niara wallet). */
+  | { kind: "charge"; rentPayer: PublicKey }
   | ({ kind: "result" } & PaymentVerdict);
 
 /** The first valid payment's signature, if the lookup found one. */
@@ -55,12 +58,12 @@ export function approveBlock(p: { ref: RefState; agent: AgentStatus | null; deci
   return null;
 }
 
-export type ChargeBlock = "record-invalid" | "record-unsigned" | "paid" | "cancelled" | "check-failed" | "loading" | null;
+export type ChargeBlock = "record-invalid" | "old-charge" | "paid" | "cancelled" | "check-failed" | "loading" | null;
 
 /** Same rule for a charge (a Solana Pay link) opened to be paid: unverifiable or unsigned record off, paid off, failed lookup off, pending off. */
 export function chargeBlock(ref: RefState): ChargeBlock {
   if (ref.kind === "record-invalid") return "record-invalid";
-  if (ref.kind === "record-unsigned") return "record-unsigned";
+  if (ref.kind === "old-charge") return "old-charge";
   if (ref.kind === "result" && ref.state === "paid") return "paid";
   if (ref.kind === "cancelled") return "cancelled";
   if (ref.kind === "error") return "check-failed";

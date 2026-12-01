@@ -1,17 +1,19 @@
-// Checks a charge write (lib/charges.ts) against the wallet's own on-chain keys. Shared by the
-// server (when a write arrives, and before /c and /api/pay honour a revocation) and the browser
-// (Pay, Charges), so a record changed in the store is caught where it is shown:
+// Checks an owner-signed record of the app's store (contacts, agent names: lib/contacts.ts,
+// lib/agent-names.ts) against the wallet's own on-chain keys. Charges no longer need this: they
+// live on-chain (lib/charge-chain.ts).
 //  - owner: a WebAuthn assertion over sha256(message) by ONE device key listed in the wallet's
-//    on-chain account (whatever the wallet's threshold: a charge moves no funds);
+//    on-chain account;
 //  - agent: an ed25519 signature over the message by an agent whose on-chain policy for this
 //    wallet exists, is not revoked and had not expired at the write's time;
 //  - session: a P-256 signature by the owner's session key, plus the passkey's delegation to that
 //    key (checked as an owner assertion), with the write's time inside the delegation's 12 hours.
+//    The delegation is the execute that registered the key on-chain (v2), or the older off-chain
+//    one (v1).
 // What this protects against: a leaked or misused store token (Upstash). It cannot protect against
 // a compromised Niara server, which also serves this code and the /api/rpc proxy it reads through.
 import { ed25519 } from "@noble/curves/ed25519";
 import { p256 } from "@noble/curves/nist";
-import type { PublicKey, VersionedTransactionResponse } from "@solana/web3.js";
+import type { PublicKey } from "@solana/web3.js";
 import { decodeAgentPolicy, decodeWallet, DISC } from "./accounts.ts";
 import { agentStatusOf } from "./approval-gate.ts";
 import { equalBytes, fromBase64Url, fromHex, toBase64Url } from "./bytes.ts";
@@ -19,21 +21,15 @@ import {
   CHARGE_SESSION_TTL_SEC,
   ChargeError,
   chargeChallenge,
-  chargeMessage,
   delegationMessage,
   parseKey,
   type ChargeCreator,
-  type ChargeRecord,
-  type ChargeStatus,
   type PasskeyProof,
-  type PublicCharge,
   type SessionDelegation,
-  type SignedWrite,
   type WriteProof,
 } from "./charges.ts";
-import { DEVNET_CHAIN_TAG, PROGRAM_ID, agentPda, base64url, sha256 } from "./niara.ts";
+import { DEVNET_CHAIN_TAG, PROGRAM_ID, agentPda, base64url, compressP256, executePayloadPreimage, sha256 } from "./niara.ts";
 import { checkAssertion } from "./webauthn-check.ts";
-import { validPayment, type ExpectedPayment } from "./payment-proof.ts";
 
 /** The part of web3.js `Connection` the check needs (tests pass a fake). */
 export interface AccountReader {
@@ -71,14 +67,20 @@ function parsePasskey(o: Record<string, unknown>): PasskeyProof {
   return { kind: "passkey", passkey: o.passkey, authenticatorData: o.authenticatorData as string, clientDataJSON: o.clientDataJSON as string, signature: o.signature as string };
 }
 
-/** Checks the shape of a session delegation. Throws ChargeError. */
+/** Checks the shape of a session delegation (v1 or v2). Throws ChargeError. */
 export function parseDelegation(d: unknown): SessionDelegation {
   const o = (d ?? {}) as Record<string, unknown>;
   if (typeof o.sessionKey !== "string" || !/^04[0-9a-f]{128}$/.test(o.sessionKey)) throw new ChargeError("session key: malformed");
   if (typeof o.expiresAt !== "number" || !Number.isSafeInteger(o.expiresAt)) throw new ChargeError("expiresAt: unix seconds");
+  const proof = parsePasskey((o.proof ?? {}) as Record<string, unknown>);
+  if (o.v === 2) {
+    if (typeof o.walletNonce !== "string" || !/^\d{1,20}$/.test(o.walletNonce)) throw new ChargeError("walletNonce: a u64");
+    if (typeof o.txExpiresAt !== "number" || !Number.isSafeInteger(o.txExpiresAt)) throw new ChargeError("txExpiresAt: unix seconds");
+    return { v: 2, sessionKey: o.sessionKey, expiresAt: o.expiresAt, walletNonce: o.walletNonce, txExpiresAt: o.txExpiresAt, proof };
+  }
   if (typeof o.nonce !== "string") throw new ChargeError("nonce: missing");
   b64(o.message, "delegation message");
-  return { sessionKey: o.sessionKey, expiresAt: o.expiresAt, nonce: o.nonce, message: o.message as string, proof: parsePasskey((o.proof ?? {}) as Record<string, unknown>) };
+  return { sessionKey: o.sessionKey, expiresAt: o.expiresAt, nonce: o.nonce, message: o.message as string, proof };
 }
 
 /** Checks the shape of a proof. Throws ChargeError. */
@@ -130,6 +132,13 @@ export async function verifyPasskey(
  * assertion by a device key of the wallet. Returns the device key (hex). Throws ChargeError.
  */
 export async function verifyDelegation(chain: AccountReader, wallet: PublicKey, d: SessionDelegation, chainTag: string = DEVNET_CHAIN_TAG): Promise<string> {
+  if (d.v === 2) {
+    // The execute that registered the session key on-chain: its payload preimage, whose sha256 the passkey signed.
+    const action = { kind: "openChargeSession" as const, sessionKey: compressP256(fromHex(d.sessionKey)), expiresAt: BigInt(d.expiresAt) };
+    const preimage = executePayloadPreimage(chainTag, wallet, action, BigInt(d.walletNonce), BigInt(d.txExpiresAt));
+    await verifyPasskey(chain, wallet, preimage, d.proof);
+    return d.proof.passkey;
+  }
   const expected = delegationMessage({ chainTag, wallet, sessionKey: fromHex(d.sessionKey), expiresAt: d.expiresAt, nonce: d.nonce });
   if (d.message !== toBase64Url(expected)) throw new ChargeError("the session delegation does not match what was signed");
   await verifyPasskey(chain, wallet, expected, d.proof);
@@ -189,149 +198,4 @@ export async function verifyWriteProof(
   const status = agentStatusOf(policy, opts.activeAt);
   if (status !== "registered") throw new ChargeError(`this agent is ${status === "unknown" ? "not registered on the wallet" : status}`, `agent-${status}`);
   return { kind: "agent", agent: agent.toBase58() };
-}
-
-/**
- * "unsigned": a record written before proofs were stored (v1, no proof to check). It is never
- * payable: anyone holding the store's token could write one, so honouring it would let them
- * downgrade a charge to "unsigned but payable". "none": nothing to check.
- */
-export type WriteCheck = "verified" | "unsigned" | "invalid" | "none";
-
-export interface RecordCheck {
-  create: "verified" | "unsigned" | "invalid";
-  /** Why the creation did not verify. */
-  problem: string | null;
-  /** The same, as a code a screen can act on: "agent-revoked", "agent-expired", "agent-unknown", or null. */
-  problemCode: string | null;
-  revocation: WriteCheck;
-  deletion: WriteCheck;
-}
-
-async function checkWrite(
-  chain: AccountReader,
-  wallet: PublicKey,
-  w: SignedWrite,
-  expected: Uint8Array,
-  at: number,
-  opts: { allowAgent: boolean; allowSession: boolean },
-): Promise<ChargeCreator> {
-  if (typeof w !== "object" || w === null) throw new ChargeError("no proof");
-  if (w.at !== at) throw new ChargeError("the record's time is not the signed time");
-  if (w.message !== toBase64Url(expected)) throw new ChargeError("the record does not match what was signed");
-  return verifyWriteProof(chain, wallet, expected, parseProof(w.proof), { ...opts, activeAt: at });
-}
-
-const sameCreator = (a: ChargeCreator, b: ChargeCreator) =>
-  a.kind === b.kind && (a.kind === "owner" ? a.passkey === (b as { passkey: string }).passkey : a.agent === (b as { agent: string }).agent);
-
-/** Only a ChargeError means "does not verify"; anything else (RPC) is rethrown. */
-async function verdict(fn: () => Promise<unknown>): Promise<{ message: string; code: string | null } | null> {
-  try {
-    await fn();
-    return null;
-  } catch (e) {
-    if (e instanceof ChargeError) return { message: e.message, code: e.code };
-    throw e;
-  }
-}
-
-/**
- * Recomputes every signed message of a record from the fields it shows (recipient = the signing
- * wallet, amount, mint, decimals, reference, label, message, time) and checks each proof against
- * the chain. Throws only when the chain cannot be read (fail closed).
- */
-export async function checkRecord(chain: AccountReader, r: ChargeRecord | PublicCharge, chainTag: string = DEVNET_CHAIN_TAG): Promise<RecordCheck> {
-  const unsigned = r.v === 1 && !r.created;
-  let wallet: PublicKey;
-  try {
-    wallet = parseKey(r.wallet, "wallet");
-  } catch {
-    return { create: "invalid", problem: "wallet: not an address", problemCode: null, revocation: "none", deletion: "none" };
-  }
-
-  let create: RecordCheck["create"] = "unsigned";
-  let problem: { message: string; code: string | null } | null = null;
-  if (!unsigned) {
-    problem = await verdict(async () => {
-      if (!r.created) throw new ChargeError("no proof");
-      // A re-signed record: the signed message holds the original createdAt AND the re-signing time.
-      const resigned = r.resignedAt ?? null;
-      if (resigned !== null && (typeof resigned !== "number" || resigned < r.createdAt)) throw new ChargeError("the re-signing time is before the creation");
-      const expected =
-        resigned === null
-          ? chargeMessage({ chainTag, wallet, action: "create", fields: r, nonce: r.created.nonce, at: r.created.at })
-          : chargeMessage({ chainTag, wallet, action: "reissue", fields: r, createdAt: r.createdAt, nonce: r.created.nonce, at: r.created.at });
-      const by = await checkWrite(chain, wallet, r.created, expected, resigned ?? r.createdAt, { allowAgent: resigned === null, allowSession: true });
-      if ("createdBy" in r && !sameCreator(by, r.createdBy)) throw new ChargeError("the record names another signer");
-    });
-    create = problem ? "invalid" : "verified";
-  }
-
-  const owner = async (action: "revoke" | "delete", at: number | null, w: SignedWrite | null | undefined): Promise<WriteCheck> => {
-    if (at === null) return "none";
-    if (unsigned) return "unsigned";
-    const bad = await verdict(async () => {
-      if (!w) throw new ChargeError("no proof");
-      const expected = chargeMessage({ chainTag, wallet, action, reference: r.reference, nonce: w.nonce, at: w.at });
-      await checkWrite(chain, wallet, w, expected, at, { allowAgent: false, allowSession: false });
-    });
-    return bad ? "invalid" : "verified";
-  };
-  const revocation = await owner("revoke", r.revokedAt, r.revocation);
-  const deletion = "deletedAt" in r ? await owner("delete", r.deletedAt, r.deletion) : "none";
-  return { create, problem: problem?.message ?? null, problemCode: problem?.code ?? null, revocation, deletion };
-}
-
-/**
- * Why a registered charge must not be paid, from its record alone: "invalid" (the creation does
- * not verify) or "unsigned" (no proof at all: "This charge must be created again"). null: the
- * creation verifies. Every reader uses it: /c, Pay, /api/pay, the Charges screen and check_payment.
- */
-export function recordBlock(c: Pick<RecordCheck, "create">): "invalid" | "unsigned" | null {
-  return c.create === "verified" ? null : c.create;
-}
-
-/** The status a reader may act on: a revocation whose proof does not verify is ignored. */
-export function verifiedStatus(status: ChargeStatus, c: RecordCheck): ChargeStatus {
-  if (c.revocation !== "invalid") return status;
-  return status === "revoked" ? "open" : status === "paid-after-revocation" ? "paid" : status;
-}
-
-/** The part of web3.js `Connection` the cached-Paid check needs (tests pass a fake). */
-export interface TransactionReader {
-  getTransaction(signature: string, options: { maxSupportedTransactionVersion: 0; commitment: "confirmed" }): Promise<VersionedTransactionResponse | null>;
-}
-
-/**
- * Checks a cached final state (Paid, Paid after revocation) against the transaction it names,
- * with the shared paid rule (payment-proof.ts, validPayment): successful, lists the reference,
- * credits exactly the charge's amount of its mint to the charging wallet, and lands after the
- * owner's revocation exactly when the state says so. The cache is written by the server and kept
- * in the store unsigned, so it is only shown as Paid once this passes.
- *   "verified"   the transaction proves the cached state;
- *   "unverified" no signature, no such transaction, or it does not prove the state ("Paid (not verified)").
- * `tokenProgram` is the mint's program (null for SOL). Throws when the chain cannot be read.
- */
-export async function verifyCachedFinal(source: TransactionReader, r: Pick<ChargeRecord, "reference" | "wallet" | "amount" | "mint" | "revokedAt" | "final">, tokenProgram: PublicKey | null): Promise<"verified" | "unverified"> {
-  const f = r.final;
-  if (!f || typeof f.signature !== "string" || !/^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(f.signature)) return "unverified";
-  if (r.mint !== null && !tokenProgram) throw new Error("the token program of the mint is required");
-  let expected: ExpectedPayment;
-  try {
-    expected = {
-      reference: parseKey(r.reference, "reference"),
-      recipient: parseKey(r.wallet, "wallet"),
-      asset: r.mint === null ? { kind: "sol" } : { kind: "token", mint: parseKey(r.mint, "mint"), tokenProgram: tokenProgram! },
-      amount: BigInt(r.amount),
-    };
-  } catch {
-    return "unverified";
-  }
-  const tx = await source.getTransaction(f.signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
-  if (!tx) return "unverified";
-  const paid = validPayment(tx, expected);
-  if (!paid) return "unverified";
-  const after = r.revokedAt !== null && paid.blockTime !== null && paid.blockTime > r.revokedAt;
-  return (after ? "paid-after-revocation" : "paid") === f.state ? "verified" : "unverified";
 }

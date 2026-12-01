@@ -27,7 +27,7 @@ export const INPUT_SCHEMAS = {
   create_charge: {
     amount: amount('Exact amount in whole units, e.g. "12.5"'),
     note: z.string().max(140).optional().describe("What the payment is for (shown to the payer, max 140 characters)"),
-    mint: z.string().min(1).max(64).optional().describe('"USDT" (default) or "SOL"'),
+    mint: z.string().min(1).max(64).optional().describe('"USDT" (the only asset a charge can ask for)'),
   },
   check_payment: { reference: z.string().min(32).max(44).describe("The reference returned by create_charge") },
   recent_activity: { limit: z.number().int().min(1).max(20).optional().describe("How many entries (default 10, at most 20)") },
@@ -51,10 +51,10 @@ export const DESCRIPTIONS = {
     "The result also says how many of the owner's devices must approve (approvalsRequired: the owner's wallet may need 2 or more devices for large payments) and gives a WhatsApp share link for the approval link. " +
     "Never split a payment into smaller ones to fit under a limit, never retry a refused payment, and never call this twice for the same payment: each successful call moves money.",
   create_charge:
-    "Ask to be paid: create a Solana Pay payment request to the owner's wallet for an exact amount, with a fresh reference. Returns the payment link, a QR code image and the same QR as text (scannable from a terminal) to show to the payer. USDT by default, or SOL. For USDT the link is a Solana Pay transaction request served by the Niara app (it works in Phantom and other wallets that cannot build the Token-2022 transfer themselves) and a plain transfer link is also returned as transferUrl; SOL returns a transfer link. Moves nothing. The charge is first saved in the owner's charge list, signed with the agent's key; if that fails (the app is unreachable, the agent is not active on the wallet, or the app refuses the signature) the tool returns an error and NO link or QR: tell the user, do not build a payment link yourself. Keep the returned reference and use check_payment to see whether it was paid. " +
+    "Ask to be paid: create a charge ON-CHAIN to the owner's wallet for an exact amount of test USDT, with a fresh reference, signed with this agent's key (the agent pays the network fee and about 0.0025 SOL of rent, returned when the charge is paid or revoked). Returns the payment link (a Solana Pay transaction request served by the Niara app; it works in Phantom and other Solana Pay wallets), a QR code image and the same QR as text (scannable from a terminal), and the charge link. A charge can be paid exactly once, only through that link; there is no transfer link for a charge. Moves nothing. If the program refuses (the agent is not active on the wallet) the tool returns an error and NO link or QR: tell the user, do not build a payment link yourself. To receive any amount or SOL, give the wallet address instead: that is a deposit, not a charge. Keep the returned reference and use check_payment to see whether it was paid. " +
     UNTRUSTED,
   check_payment:
-    "Check whether a payment request made with create_charge was paid: pass its reference. Reports found or not, the amount, the sender and the transaction signature; if the charge was paid more than once it lists every payment and the total received. Only a transaction that credited the owner's wallet counts. Read-only. If the amount differs from what was requested, tell the user.",
+    "Check a charge made with create_charge: pass its reference. Reads the chain only: open (not paid yet), paid (amount, payer, transaction; a charge is paid exactly once), revoked, an old charge that must be created again, or unknown. Read-only.",
   recent_activity:
     "List the owner wallet's recent activity (payments sent, received and by agents, with amounts, counterparties and transaction links), newest first. Read-only.",
 } as const;

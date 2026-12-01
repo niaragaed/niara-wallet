@@ -10,26 +10,22 @@ import {
   type TransactionInstruction,
 } from "@solana/web3.js";
 import QRCode from "qrcode";
-import { agentTransferIx } from "../../client/src/index.ts";
+import { agentPayChargeIx, agentPda, agentTransferIx, createChargeIx } from "../../client/src/index.ts";
 import { describeTransaction, fetchActivity, type ActivityItem } from "../../app/src/lib/activity.ts";
 import { spentToday } from "../../app/src/lib/accounts.ts";
 import { encodeProposal, type ApprovableAction } from "../../app/src/lib/approval.ts";
 import { approvalPolicy } from "../../app/src/lib/accounts.ts";
 import { whatsappShareUrl } from "../../app/src/lib/cosign.ts";
-import { encodeTransactionRequest } from "../../app/src/lib/pay-request.ts";
+import { PAY_ORIGIN, encodeTransactionRequest } from "../../app/src/lib/pay-request.ts";
 import { requiredApprovals } from "../../client/src/index.ts";
 import { SOL_DECIMALS, USDT_DECIMALS, explorerAddress, explorerTx } from "../../app/src/lib/config.ts";
 import { describeTxError } from "../../app/src/lib/program-errors.ts";
 import { requestShortLink } from "../../app/src/lib/short-link.ts";
-import { encodeSolanaPayUrl } from "../../app/src/lib/solana-pay.ts";
 import { associatedTokenAddress, createAtaIdempotentIx } from "../../app/src/lib/spl.ts";
 import { formatUnits, toBaseUnits } from "../../app/src/lib/units.ts";
 import { verifyPayment } from "../../app/src/lib/payment-proof.ts";
-import { CHARGE_UNSIGNED, chargeMessage, type ChargeFields, type ChargeStatus, type PublicCharge } from "../../app/src/lib/charges.ts";
-import { toBase64Url } from "../../app/src/lib/bytes.ts";
-import { checkRecord, recordBlock, verifiedStatus } from "../../app/src/lib/charge-verify.ts";
-import { DEVNET_CHAIN_TAG } from "../../client/src/index.ts";
-import { ed25519 } from "@noble/curves/ed25519";
+import { CHARGE_OLD, type PublicCharge } from "../../app/src/lib/charges.ts";
+import { chargeState, labelHash } from "../../app/src/lib/charge-chain.ts";
 import {
   aliasesOf,
   assertDevnet,
@@ -64,14 +60,6 @@ const short = (k: PublicKey | string) => {
   return `${s.slice(0, 4)}…${s.slice(-4)}`;
 };
 
-interface Charge {
-  amount: string;
-  asset: Asset;
-  createdAt: number;
-  /** From the owner's charge registry, when it was read from there. */
-  status?: ChargeStatus;
-}
-
 export class NiaraAgent {
   readonly settings: Settings;
   readonly keypair: Keypair;
@@ -82,7 +70,6 @@ export class NiaraAgent {
   private readonly log: (message: string) => void;
   /** The wallet lookup, started by the first tool call and shared by every later one. */
   private walletLookup: Promise<PublicKey> | null = null;
-  private readonly charges = new Map<string, Charge>();
 
   constructor(p: { settings: Settings; keypair: Keypair; connection: Connection; fetch?: typeof fetch; log?: (message: string) => void }) {
     this.settings = p.settings;
@@ -269,7 +256,8 @@ export class NiaraAgent {
 
     let intent;
     try {
-      intent = buildIntent({ target: args.target, amount: args.amount, mint: args.mint }, this.settings.usdtMint);
+      // Niara charge links (transaction requests to the app's /api/pay) are paid as the charge they name.
+      intent = buildIntent({ target: args.target, amount: args.amount, mint: args.mint }, this.settings.usdtMint, [PAY_ORIGIN, new URL(this.settings.appUrl).origin]);
     } catch (e) {
       if (e instanceof TargetError) throw new ConnectorError(e.message);
       throw e;
@@ -291,6 +279,20 @@ export class NiaraAgent {
       recipientText = recipient.toBase58();
     }
     if (recipient.equals(wallet)) throw new ConnectorError("The recipient is the owner's own wallet; there is nothing to pay.");
+
+    // A Niara charge lives on-chain: an open one is paid with agent_pay_charge (exactly, once); a
+    // paid or cancelled one is never paid. A reference with no charge is an ordinary Solana Pay link.
+    let charge: { rentPayer: PublicKey } | null = null;
+    if (intent.reference) {
+      const s = await chargeState(c, recipient, intent.reference);
+      if (s.state === "paid") {
+        return { isError: true, text: `NOT SENT. This charge was already paid (${explorerTx(s.signature)}). Nothing moved.`, data: { status: "refused", reason: "already-paid", signature: s.signature } };
+      }
+      if (s.state === "revoked") {
+        return { isError: true, text: "NOT SENT. The owner of this charge cancelled it. Do not pay it. Nothing moved.", data: { status: "refused", reason: "charge-cancelled" } };
+      }
+      if (s.state === "open") charge = { rentPayer: s.rentPayer };
+    }
 
     // What is paid, in base units.
     let meta: MintMeta | null = null;
@@ -329,6 +331,16 @@ export class NiaraAgent {
         data: { status: "refused", reason: decision.reason, ...summary },
       };
     }
+    if (decision.verdict === "needs-approval" && charge) {
+      // Over this agent's limits: the owner pays the charge in the Niara app (its PayCharge closes
+      // it on-chain). A passkey-approved transfer would only be a deposit and leave the charge open.
+      const link = `${this.settings.appUrl.replace(/\/+$/, "")}/c/${intent.reference!.toBase58()}`;
+      return {
+        isError: true,
+        text: `NOT SENT. Nothing moved. ${decision.message} This is a Niara charge: ask the owner to open its link and pay it in the Niara app with their passkey: ${link}`,
+        data: { status: "approval_required", reasons: decision.reasons, chargeLink: link, ...summary },
+      };
+    }
     if (decision.verdict === "needs-approval") {
       return await this.approvalOutput(decision, {
         wallet,
@@ -342,7 +354,7 @@ export class NiaraAgent {
         recipientText,
       });
     }
-    return this.send({ wallet, recipient, recipientText, meta: meta!, base, amountText, reference: intent.reference });
+    return this.send({ wallet, recipient, recipientText, meta: meta!, base, amountText, reference: intent.reference, charge });
   }
 
   private async approvalOutput(
@@ -430,6 +442,8 @@ export class NiaraAgent {
     base: bigint;
     amountText: string;
     reference: PublicKey | null;
+    /** An open on-chain charge at (recipient, reference): paid with agent_pay_charge. */
+    charge?: { rentPayer: PublicKey } | null;
   }): Promise<ToolOutput> {
     const c = this.connection;
     const agentLamports = BigInt(await c.getBalance(this.agentKey));
@@ -450,17 +464,30 @@ export class NiaraAgent {
       instructions.push(createAtaIdempotentIx({ payer: this.agentKey, owner: p.recipient, mint: p.meta.mint, tokenProgram: p.meta.tokenProgram }));
     }
     instructions.push(
-      await agentTransferIx({
-        agent: this.agentKey,
-        wallet: p.wallet,
-        mint: p.meta.mint,
-        source: source.account,
-        destination,
-        recipient: p.recipient,
-        reference,
-        tokenProgram: p.meta.tokenProgram,
-        amount: p.base,
-      }),
+      p.charge
+        ? await agentPayChargeIx({
+            agent: this.agentKey,
+            payerWallet: p.wallet,
+            wallet: p.recipient,
+            reference,
+            rentPayer: p.charge.rentPayer,
+            mint: p.meta.mint,
+            source: source.account,
+            destination,
+            tokenProgram: p.meta.tokenProgram,
+            amount: p.base,
+          })
+        : await agentTransferIx({
+            agent: this.agentKey,
+            wallet: p.wallet,
+            mint: p.meta.mint,
+            source: source.account,
+            destination,
+            recipient: p.recipient,
+            reference,
+            tokenProgram: p.meta.tokenProgram,
+            amount: p.base,
+          }),
     );
     const { blockhash, lastValidBlockHeight } = await c.getLatestBlockhash("confirmed");
     const tx = new VersionedTransaction(
@@ -511,102 +538,106 @@ export class NiaraAgent {
 
   // ------------------------------------------------------------------ create_charge
 
+  /**
+   * Creates a test-USDT charge ON-CHAIN, signed with this agent's own key (create_charge: the agent
+   * must be active on the wallet; it pays the fee and the charge's rent, which comes back when the
+   * charge is paid or revoked). The link is a Solana Pay transaction request to the app's /api/pay,
+   * which builds pay_charge: the only way to pay a charge. No transfer link is given for a charge.
+   */
   async createCharge(args: { amount: string | number; note?: string; mint?: string }): Promise<ToolOutput> {
     const note = args.note?.trim() ?? "";
     if (note.length > MAX_NOTE) throw new ConnectorError(`note: at most ${MAX_NOTE} characters`);
-    let amount: string;
-    let asset: Asset;
-    // Every charge has a fixed amount above zero ("any amount" is the plain wallet address, never a charge).
+    // Every charge has a fixed amount above zero ("any amount" is the plain wallet address, a deposit, never a charge).
     if (args.amount === undefined || args.amount === null || String(args.amount).trim() === "") {
       throw new ConnectorError("create_charge needs an exact amount greater than zero.");
     }
+    let amount: string;
+    let asset: Asset;
     try {
       amount = normalizeAmount(args.amount);
       asset = args.mint ? parseAsset(args.mint, this.settings.usdtMint) : { kind: "token", mint: this.settings.usdtMint };
     } catch (e) {
       throw new ConnectorError(e instanceof Error ? e.message : "invalid arguments");
     }
-    if (asset.kind === "token" && !asset.mint.equals(this.settings.usdtMint)) {
-      throw new ConnectorError('Charges can be made in "USDT" or "SOL".');
+    if (asset.kind !== "token" || !asset.mint.equals(this.settings.usdtMint)) {
+      throw new ConnectorError('Charges are made in "USDT" (test USDT). To receive any amount or SOL, give the wallet address: that is a deposit, not a charge.');
     }
-    const decimals = asset.kind === "sol" ? SOL_DECIMALS : USDT_DECIMALS;
     let units: bigint;
     try {
-      units = toBaseUnits(amount, decimals);
+      units = toBaseUnits(amount, USDT_DECIMALS);
     } catch {
-      throw new ConnectorError(`amount: at most ${decimals} decimal places`);
+      throw new ConnectorError(`amount: at most ${USDT_DECIMALS} decimal places`);
     }
     if (units <= 0n) throw new ConnectorError("The amount must be greater than zero.");
     const wallet = await this.wallet();
+    const c = this.connection;
+    const agentLamports = BigInt(await c.getBalance(this.agentKey));
+    if (agentLamports < LOW_AGENT_LAMPORTS) {
+      throw new ConnectorError(
+        `The agent key has ${sol(agentLamports)}: creating a charge costs the network fee and about 0.0025 SOL of rent (returned when the charge closes). Send about 0.02 devnet SOL to ${this.agentKey.toBase58()} and try again. No charge was created.`,
+      );
+    }
 
     const reference = Keypair.generate().publicKey;
-    // The transfer request works in any wallet that builds the transfer itself.
-    const transferUrl = encodeSolanaPayUrl({
-      recipient: wallet,
-      amount,
-      splToken: asset.kind === "token" ? asset.mint : undefined,
+    const label = "Niara Wallet";
+    const usdt = await this.usdt();
+    const ix = await createChargeIx({
+      payer: this.agentKey,
+      signer: this.agentKey,
+      wallet,
+      authority: agentPda(wallet, this.agentKey),
       reference,
-      label: "Niara Wallet",
-      message: note || undefined,
+      mint: usdt.mint,
+      amount: units,
+      labelHash: await labelHash(label, note),
     });
-    // Test USDT: a transaction request to the app's /api/pay (the same link the app's Charge
-    // screen shows). Phantom mobile cannot build Token-2022 transfers, so the server builds it.
-    // SOL has no such endpoint and keeps the transfer request.
-    const requestUrl =
-      asset.kind === "token"
-        ? encodeTransactionRequest(this.settings.appUrl, {
-            recipient: wallet,
-            amount: toBaseUnits(amount, USDT_DECIMALS),
-            reference,
-            label: "Niara Wallet",
-            message: note || undefined,
-          })
-        : null;
-    // Fails closed: the charge goes into the owner's list (no expiry), proved with this agent's own
-    // key, before any link or QR is returned. If the app is unreachable, the agent is not active on
-    // the wallet or the app refuses the signature, nothing is returned that a payer could pay.
-    const refused = await this.registerCharge(wallet, {
-      reference: reference.toBase58(),
-      amount: units.toString(),
-      mint: asset.kind === "token" ? asset.mint.toBase58() : null,
-      decimals,
-      label: "Niara Wallet",
-      message: note,
-    });
-    if (refused) throw new ConnectorError(`The charge was not created: ${refused} No payment link or QR code was made; nothing can be paid. Try again later or ask the owner to check this agent in the app (Agents).`);
-    this.charges.set(reference.toBase58(), { amount, asset, createdAt: Date.now() });
-    const chargeLink = `${this.settings.appUrl.replace(/\/+$/, "")}/c/${reference.toBase58()}`;
-    const url = requestUrl ?? transferUrl;
-    const png = await QRCode.toDataURL(url, { errorCorrectionLevel: url.length > 300 ? "L" : "M", margin: 2, width: 360 });
-
-    const label = asset.kind === "sol" ? "SOL" : "USDT";
-    const warnings: string[] = [];
-    if (asset.kind === "token") {
-      const meta = await this.usdt();
-      if (!(await tokenBalance(this.connection, wallet, meta)).exists) {
-        warnings.push("The wallet has no USDT account yet, so payers cannot send USDT until the owner opens the app once.");
-      }
+    const { blockhash, lastValidBlockHeight } = await c.getLatestBlockhash("confirmed");
+    const tx = new VersionedTransaction(new TransactionMessage({ payerKey: this.agentKey, recentBlockhash: blockhash, instructions: [ix] }).compileToV0Message());
+    tx.sign([this.keypair]);
+    const sim = await c.simulateTransaction(tx);
+    if (sim.value.err) {
+      const e = describeTxError(sim.value.err, sim.value.logs ?? []);
+      throw new ConnectorError(`The charge was not created: the program refused it: ${e.message} (${e.code}). No payment link or QR code was made; nothing can be paid. Ask the owner to check this agent in the app (Agents).`);
     }
+    const signature = await c.sendRawTransaction(tx.serialize());
+    try {
+      const res = await c.confirmTransaction({ signature, blockhash, lastValidBlockHeight }, "confirmed");
+      if (res.value.err) throw new Error("failed on-chain");
+    } catch {
+      throw new ConnectorError(`The charge's creation was submitted (signature ${signature}) but its confirmation could not be read. Check it with check_payment ${reference.toBase58()} before giving any link to a payer.`);
+    }
+
+    // The owner's list (label and message, checked by the app against the on-chain label hash).
+    const listed = await this.listCharge(wallet, reference, label, note);
+    const warnings: string[] = [];
+    if (listed) warnings.push(`The charge is on-chain and payable, but it is not in the owner's charge list yet (${listed}).`);
+    if (!(await tokenBalance(c, wallet, usdt)).exists) {
+      warnings.push("The wallet has no USDT account yet; the payer's wallet creates it when paying.");
+    }
+    const url = encodeTransactionRequest(this.settings.appUrl, { recipient: wallet, amount: units, reference, label, message: note || undefined });
+    const chargeLink = `${this.settings.appUrl.replace(/\/+$/, "")}/c/${reference.toBase58()}`;
+    const png = await QRCode.toDataURL(url, { errorCorrectionLevel: url.length > 300 ? "L" : "M", margin: 2, width: 360 });
     return {
       text: [
-        `Payment request for ${amount} ${label} to ${wallet.toBase58()}${note ? ` (${note})` : ""}.`,
-        requestUrl ? `Solana Pay link (transaction request, works in Phantom and other Solana Pay wallets): ${url}` : `Solana Pay link: ${url}`,
-        ...(requestUrl ? [`Transfer link (for wallets that build the transfer themselves): ${transferUrl}`] : []),
+        `Charge created on-chain: ${amount} USDT to ${wallet.toBase58()}${note ? ` (${note})` : ""}.`,
+        `Solana Pay link (transaction request, works in Phantom and other Solana Pay wallets): ${url}`,
         `Reference: ${reference.toBase58()}`,
-        `Charge link to share (never expires; it closes when paid or when the owner revokes it): ${chargeLink}`,
-        "Show the QR code or give the link to the payer. Use check_payment with this reference to see whether it was paid.",
+        `Charge link to share (never expires; it closes on-chain when paid or revoked): ${chargeLink}`,
+        "Show the QR code or give the link to the payer. It can be paid exactly once. Use check_payment with this reference to see whether it was paid.",
+        `Creation transaction: ${explorerTx(signature)}`,
         ...warnings,
       ].join("\n"),
       data: {
         url,
-        kind: requestUrl ? "transaction-request" : "transfer-request",
-        transferUrl,
+        kind: "transaction-request",
         reference: reference.toBase58(),
-        registered: true,
+        onChain: true,
+        listed: listed === null,
         chargeLink,
         amount,
-        asset: label,
+        asset: "USDT",
         wallet: wallet.toBase58(),
+        signature,
         qrPngDataUrl: png,
         warnings,
       },
@@ -615,8 +646,28 @@ export class NiaraAgent {
     };
   }
 
+  /** Lists an on-chain charge in the owner's list (no signature: the app checks the charge account). null when listed, else why not. */
+  private async listCharge(wallet: PublicKey, reference: PublicKey, label: string, message: string): Promise<string | null> {
+    const base = this.settings.appUrl.replace(/\/+$/, "");
+    try {
+      const r = await this.fetchImpl(`${base}/api/charges`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ wallet: wallet.toBase58(), reference: reference.toBase58(), label, message }),
+        signal: AbortSignal.timeout(5000),
+      });
+      if (r.ok) return null;
+      const e = ((await r.json().catch(() => ({}))) as { error?: unknown }).error;
+      return typeof e === "string" && e ? e.slice(0, 200) : `HTTP ${r.status}`;
+    } catch {
+      this.log("create_charge: the app could not be reached to list the charge");
+      return `the Niara app (${base}) could not be reached`;
+    }
+  }
+
   // ------------------------------------------------------------------ check_payment
 
+  /** The charge's state, from the chain only: the account exists = open; closed = paid or revoked. */
   async checkPayment(referenceArg: string): Promise<ToolOutput> {
     let reference: PublicKey;
     try {
@@ -626,142 +677,55 @@ export class NiaraAgent {
       throw new ConnectorError("reference must be the base58 reference returned by create_charge");
     }
     const wallet = await this.wallet();
-    const c = this.connection;
-    const charge = await this.chargeOf(reference);
-    if (charge === "unsigned") {
-      // A record with no proof could have been written by anyone holding the store's token: it is never payable.
+    const s = await chargeState(this.connection, wallet, reference);
+    const usdt = s.state === "open" || s.state === "paid" ? await this.usdt() : null;
+    const fmt = (amount: bigint, mint: PublicKey) => (usdt && mint.equals(usdt.mint) ? this.tokenText(amount, usdt) : `${amount} base units of ${short(mint)}`);
+    if (s.state === "open") {
       return {
-        text: `${CHARGE_UNSIGNED.en.toUpperCase()}. The owner's charge list holds this reference without any signature (it was written before charge records were signed), so what it should have paid cannot be checked and it cannot be confirmed as paid. Payers are told not to pay it. Ask the owner to create the charge again (create_charge gives a new reference and link).`,
-        data: { found: false, mustBeCreatedAgain: true },
+        text: `NOT PAID yet. The charge of ${fmt(s.amount, s.mint)} is open on-chain. Check again in a few seconds.`,
+        data: { found: false, state: "open", amount: formatUnits(s.amount, usdt!.decimals), mint: s.mint.toBase58() },
       };
     }
-    if (!charge) {
+    if (s.state === "paid") {
+      const first = {
+        amount: formatUnits(s.amount, usdt!.decimals),
+        asset: this.symbol(s.mint),
+        mint: s.mint.toBase58(),
+        from: s.payer.toBase58(),
+        signature: s.signature,
+        explorer: explorerTx(s.signature),
+        time: iso(s.at),
+        matchesCharge: true,
+      };
       return {
-        text:
-          "UNKNOWN CHARGE. This reference is not a charge this connector or the owner's charge list knows, so what it should have paid is unknown and it cannot be confirmed as paid. A reference alone proves nothing: anyone can put it in a transaction.",
-        data: { found: false, unknownCharge: true },
+        text: [`PAID: ${first.amount} ${first.asset} received from ${first.from}, exactly the charge. It was paid once and is closed on-chain; it cannot be paid again.`, `Transaction: ${first.explorer}`].join("\n"),
+        data: { found: true, state: "paid", paidMoreThanOnce: false, revoked: false, ...first },
       };
     }
-    const revokedNote =
-      charge.status === "revoked" || charge.status === "paid-after-revocation"
-        ? "The owner revoked this charge in the app; a payment that arrives anyway may need a refund."
-        : null;
-    const usdt = await this.usdt();
-    const meta = charge.asset.kind === "sol" ? null : charge.asset.mint.equals(usdt.mint) ? usdt : await fetchMintMeta(c, charge.asset.mint);
-    const decimals = meta ? meta.decimals : SOL_DECIMALS;
-    const asset = meta ? this.symbol(meta.mint) : "SOL";
-    const expected = toBaseUnits(charge.amount, decimals);
-    // The shared rule (app/src/lib/payment-proof.ts): the reference AND exactly this amount of this asset to this wallet.
-    const verdict = await verifyPayment(c, {
-      reference,
-      recipient: wallet,
-      asset: meta ? { kind: "token", mint: meta.mint, tokenProgram: meta.tokenProgram } : { kind: "sol" },
-      amount: expected,
-    });
-    if (verdict.state !== "paid") {
-      const invalid = verdict.state === "invalid" ? verdict.invalid.length : 0;
+    if (s.state === "revoked") {
       return {
-        text: (invalid
-          ? `NOT PAID. Reference used, payment not valid: ${invalid} transaction(s) list this reference but none paid exactly ${charge.amount} ${asset} to the wallet, so they do not count.`
-          : "NOT PAID yet. No transaction with this reference has paid the wallet. Check again in a few seconds.") + (revokedNote ? ` ${revokedNote}` : ""),
-        data: { found: false, revoked: !!revokedNote, transactionsWithoutCredit: invalid, invalidSignatures: verdict.state === "invalid" ? verdict.invalid : [] },
+        text: `REVOKED. The charge was cancelled on-chain (${explorerTx(s.signature)}); it cannot be paid.`,
+        data: { found: false, state: "revoked", revoked: true, signature: s.signature },
       };
     }
-    const row = (p: (typeof verdict.payments)[number]) => ({
-      amount: formatUnits(p.amount, decimals),
-      asset,
-      mint: meta ? meta.mint.toBase58() : null,
-      from: p.from?.toBase58() ?? null,
-      signature: p.signature,
-      explorer: explorerTx(p.signature),
-      time: p.blockTime ? iso(p.blockTime) : null,
-      matchesCharge: true,
-    });
-    const payments = verdict.payments.map(row);
-    const first = payments[0]!;
-    if (payments.length > 1) {
-      // One charge, several valid payments (e.g. a wallet that builds the transaction again): say so plainly.
-      const total = `${formatUnits(verdict.payments.reduce((n, p) => n + p.amount, 0n), decimals)} ${asset}`;
+    // No charge on-chain: an old charge from the owner's list (store only), or not a charge at all.
+    let old = false;
+    try {
+      const res = await this.fetchImpl(`${this.settings.appUrl.replace(/\/+$/, "")}/api/charges/${reference.toBase58()}`, { signal: AbortSignal.timeout(5000) });
+      if (res.ok) old = !!((await res.json()) as { charge?: PublicCharge }).charge?.old;
+    } catch {
+      // The list is optional here.
+    }
+    if (old) {
       return {
-        text: [
-          `PAID MORE THAN ONCE: this charge was paid ${payments.length} times. Total received: ${total}.`,
-          ...payments.map((p, i) => `${i + 1}. ${p.amount} ${p.asset}${p.from ? ` from ${p.from}` : ""}: ${p.explorer}`),
-          "Tell the user: the extra payment(s) were not needed and may need to be refunded by the owner.",
-          ...(revokedNote ? [revokedNote] : []),
-        ].join("\n"),
-        data: { found: true, paidMoreThanOnce: true, revoked: !!revokedNote, paymentCount: payments.length, total, payments, ...first },
+        text: `${CHARGE_OLD.en.toUpperCase()}. This reference is a charge from before charges moved on-chain: it cannot be paid or confirmed as paid. Ask the owner to create it again (create_charge gives a new reference and link).`,
+        data: { found: false, state: "old", mustBeCreatedAgain: true },
       };
     }
     return {
-      text: [
-        `PAID: ${first.amount} ${first.asset} received${first.from ? ` from ${first.from}` : ""}, exactly the charge.`,
-        `Transaction: ${first.explorer}`,
-        ...(verdict.invalid.length ? [`${verdict.invalid.length} other transaction(s) list this reference without paying it; they do not count.`] : []),
-        ...(revokedNote ? [revokedNote] : []),
-      ].join("\n"),
-      data: { found: true, paidMoreThanOnce: false, revoked: !!revokedNote, ...first },
+      text: "UNKNOWN CHARGE. There is no charge with this reference on the owner's wallet, so it cannot be confirmed as paid. A reference alone proves nothing: anyone can put it in a transaction.",
+      data: { found: false, state: "none", unknownCharge: true },
     };
-  }
-
-  /** What a reference should have paid: a charge in the owner's charge registry, or one made by this process. */
-  /** "unsigned": the registry holds a record with no proof (never payable, whatever this process remembers). */
-  private async chargeOf(reference: PublicKey): Promise<Charge | "unsigned" | null> {
-    const local = this.charges.get(reference.toBase58());
-    try {
-      const res = await this.fetchImpl(`${this.settings.appUrl.replace(/\/+$/, "")}/api/charges/${reference.toBase58()}`, { signal: AbortSignal.timeout(5000) });
-      if (res.ok) {
-        const c = ((await res.json()) as { charge?: PublicCharge }).charge;
-        // The record is checked against the wallet's on-chain keys: one changed in the store is not used.
-        const check = c && c.wallet === (await this.wallet()).toBase58() ? await checkRecord(this.connection, c) : null;
-        if (check && recordBlock(check) === "unsigned") return "unsigned";
-        if (c && check && recordBlock(check) === null) {
-          return {
-            amount: formatUnits(BigInt(c.amount), c.decimals).replace(/,/g, ""),
-            asset: c.mint ? { kind: "token", mint: new PublicKey(c.mint) } : { kind: "sol" },
-            createdAt: c.createdAt * 1000,
-            status: verifiedStatus(c.status, check),
-          };
-        }
-        if (check) this.log(`check_payment: the charge list's record for ${reference.toBase58()} could not be verified (${check.problem}); it is not used`);
-      }
-    } catch {
-      // The registry is optional here: fall back to what this process remembers.
-    }
-    return local ?? null;
-  }
-
-  /** Registers a charge in the owner's list with this agent's signature. null when registered, else why not (one sentence). */
-  private async registerCharge(wallet: PublicKey, fields: ChargeFields): Promise<string | null> {
-    const base = this.settings.appUrl.replace(/\/+$/, "");
-    const post = (path: string, body: unknown) =>
-      this.fetchImpl(`${base}${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(5000) });
-    const refusal = async (r: Response) => {
-      const e = ((await r.json().catch(() => ({}))) as { error?: unknown }).error;
-      return typeof e === "string" && e ? e.slice(0, 200) : `HTTP ${r.status}`;
-    };
-    let n: Response;
-    try {
-      n = await post("/api/charges/nonce", { wallet: wallet.toBase58() });
-    } catch {
-      this.log("create_charge: the app could not be reached");
-      return `the Niara app (${base}) could not be reached.`;
-    }
-    if (!n.ok) return `the Niara app did not answer (${await refusal(n)}).`;
-    const { nonce } = (await n.json().catch(() => ({}))) as { nonce?: string };
-    if (typeof nonce !== "string") return "the Niara app gave no approval nonce.";
-    const at = Math.floor(Date.now() / 1000);
-    const message = chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, action: "create", fields, nonce, at });
-    const signature = ed25519.sign(message, this.keypair.secretKey.subarray(0, 32));
-    let r: Response;
-    try {
-      r = await post("/api/charges", { wallet: wallet.toBase58(), nonce, at, fields, proof: { kind: "agent", agent: this.agentKey.toBase58(), signature: toBase64Url(signature) } });
-    } catch {
-      return `the Niara app (${base}) could not be reached.`;
-    }
-    if (r.ok) return null;
-    const why = await refusal(r);
-    this.log(`create_charge: the app refused the charge (${why})`);
-    return `the Niara app refused it (${why}).`;
   }
 
   // ------------------------------------------------------------------ recent_activity

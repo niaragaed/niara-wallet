@@ -24,6 +24,14 @@ test("discriminators match the IDL and Anchor's rule", () => {
   assert.equal(hex(DISC.policyUpdated), byName(idl.events, "PolicyUpdated"));
   assert.equal(hex(DISC.ixCreateWallet), byName(idl.instructions, "create_wallet"));
   assert.equal(hex(DISC.ixExecute), byName(idl.instructions, "execute"));
+  assert.equal(hex(DISC.charge), anchor("account:Charge"));
+  assert.equal(hex(DISC.chargeSession), anchor("account:ChargeSession"));
+  assert.equal(hex(DISC.chargeCreated), byName(idl.events, "ChargeCreated"));
+  assert.equal(hex(DISC.chargePaid), byName(idl.events, "ChargePaid"));
+  assert.equal(hex(DISC.chargeRevoked), byName(idl.events, "ChargeRevoked"));
+  assert.equal(hex(DISC.ixCreateCharge), byName(idl.instructions, "create_charge"));
+  assert.equal(hex(DISC.ixRevokeCharge), byName(idl.instructions, "revoke_charge"));
+  assert.equal(hex(DISC.ixPayCharge), byName(idl.instructions, "pay_charge"));
   // EVENT_IX_TAG = 0x1d9acb512ea545e4, little-endian.
   assert.equal(hex(DISC.eventIxTag), "e445a52e51cb9a1d");
 });

@@ -1,5 +1,6 @@
-// The charge registry (see lib/charges.ts) in the app's Upstash store, with NO expiry:
-//   niara-wallet:charges:<wallet>     hash: reference -> ChargeRecord JSON (the owner's list)
+// The charge list (see lib/charges.ts) in the app's Upstash store, with NO expiry. Charges
+// themselves live on-chain; the store keeps the owner's list index and the label and message:
+//   niara-wallet:charges:<wallet>     hash: reference -> ChargeIndex JSON (v3), or an old record (v1, v2)
 //   niara-wallet:charge:<reference>   string: wallet (lookup by reference, for links and /api/pay)
 //   niara-wallet:charge-nonce:<nonce> string: wallet, 5 minutes, deleted when used (GETDEL)
 //   niara-wallet:agent-names:<wallet> hash: agent -> AgentName JSON (owner-signed labels, lib/agent-names.ts)
@@ -7,7 +8,7 @@
 // Without Upstash, this instance's memory is used (local development and tests).
 import "server-only";
 import { randomBytes } from "node:crypto";
-import { CHARGE_NONCE_TTL_SEC, type ChargeRecord } from "../charges.ts";
+import { CHARGE_NONCE_TTL_SEC, type StoredCharge } from "../charges.ts";
 import type { AgentName } from "../agent-names.ts";
 import type { Contact } from "../contacts.ts";
 import { toBase64Url } from "../bytes.ts";
@@ -21,25 +22,32 @@ const memLists = new Map<string, Map<string, string>>();
 const memRefs = new Map<string, string>();
 const memNonces = new Map<string, { wallet: string; expiresAt: number }>();
 
-function parse(raw: unknown): ChargeRecord | null {
+function parse(raw: unknown): StoredCharge | null {
   if (typeof raw !== "string") return null;
   try {
-    const r = JSON.parse(raw) as ChargeRecord;
-    return (r?.v === 1 || r?.v === 2) && typeof r.reference === "string" ? r : null;
+    const r = JSON.parse(raw) as StoredCharge;
+    return (r?.v === 1 || r?.v === 2 || r?.v === 3) && typeof r.reference === "string" && typeof r.wallet === "string" ? r : null;
   } catch {
     return null;
   }
 }
 
-/** Stores a new charge. false if the reference is already registered (to any wallet). */
-export async function insertCharge(r: ChargeRecord): Promise<boolean> {
+/**
+ * Lists a charge under its wallet. false if the reference is already listed under ANOTHER wallet;
+ * listing the same reference again for the same wallet replaces the entry (a retried write).
+ */
+export async function insertCharge(r: StoredCharge): Promise<boolean> {
   const set = await kv(["SET", refKey(r.reference), r.wallet, "NX"]);
   if (set) {
-    if (set.result !== "OK") return false;
+    if (set.result !== "OK") {
+      const owner = await kv(["GET", refKey(r.reference)]);
+      if (owner?.result !== r.wallet) return false;
+    }
     await kv(["HSET", listKey(r.wallet), r.reference, JSON.stringify(r)]);
     return true;
   }
-  if (memRefs.has(r.reference)) return false;
+  const owner = memRefs.get(r.reference);
+  if (owner && owner !== r.wallet) return false;
   memRefs.set(r.reference, r.wallet);
   const list = memLists.get(r.wallet) ?? new Map<string, string>();
   list.set(r.reference, JSON.stringify(r));
@@ -47,14 +55,14 @@ export async function insertCharge(r: ChargeRecord): Promise<boolean> {
   return true;
 }
 
-/** Replaces an existing charge record (revoke, delete, final state). */
-export async function saveCharge(r: ChargeRecord): Promise<void> {
+/** Replaces an existing entry (removal from the list). */
+export async function saveCharge(r: StoredCharge): Promise<void> {
   const done = await kv(["HSET", listKey(r.wallet), r.reference, JSON.stringify(r)]);
   if (done) return;
   memLists.get(r.wallet)?.set(r.reference, JSON.stringify(r));
 }
 
-export async function getCharge(reference: string): Promise<ChargeRecord | null> {
+export async function getCharge(reference: string): Promise<StoredCharge | null> {
   const w = await kv(["GET", refKey(reference)]);
   if (w) {
     if (typeof w.result !== "string") return null;
@@ -64,8 +72,10 @@ export async function getCharge(reference: string): Promise<ChargeRecord | null>
   return wallet ? parse(memLists.get(wallet)?.get(reference)) : null;
 }
 
-/** Every charge of `wallet`, newest first (deleted ones included: callers filter). */
-export async function listCharges(wallet: string): Promise<ChargeRecord[]> {
+const listedAt = (r: StoredCharge) => (r.v === 3 ? r.listedAt : r.createdAt);
+
+/** Every entry of `wallet`, newest first (removed ones included: callers filter). */
+export async function listCharges(wallet: string): Promise<StoredCharge[]> {
   const all = await kv(["HGETALL", listKey(wallet)]);
   let raws: unknown[];
   if (all) {
@@ -74,7 +84,7 @@ export async function listCharges(wallet: string): Promise<ChargeRecord[]> {
   } else {
     raws = [...(memLists.get(wallet)?.values() ?? [])];
   }
-  return raws.map(parse).filter((r): r is ChargeRecord => r !== null).sort((a, b) => b.createdAt - a.createdAt);
+  return raws.map(parse).filter((r): r is StoredCharge => r !== null).sort((a, b) => listedAt(b) - listedAt(a));
 }
 
 /** A fresh single-use nonce for a write by (or for) `wallet`. */

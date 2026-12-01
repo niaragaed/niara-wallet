@@ -21,18 +21,21 @@ function asKey(s: string): PublicKey | null {
   }
 }
 
-/** A `solana:` Solana Pay transfer URL, a wallet/token-owner address, or a payment key (alias, "@" optional). */
-export function parseTarget(input: string): Target {
+/**
+ * A `solana:` Solana Pay transfer URL, a Niara charge link (a transaction request to `payOrigins`'
+ * /api/pay, read as the charge it pays), a wallet/token-owner address, or a payment key (alias, "@" optional).
+ */
+export function parseTarget(input: string, payOrigins: readonly string[] = []): Target {
   const s = input.trim();
   if (s === "") throw new TargetError("target is empty");
   if (s.length > 1024) throw new TargetError("target is too long");
   if (/^solana:/i.test(s)) {
     let request: TransferRequest;
     try {
-      request = parseSolanaPayUrl(s);
+      request = parseSolanaPayUrl(s, payOrigins);
     } catch (e) {
       if (e instanceof SolanaPayError && e.code === "transaction-request") {
-        throw new TargetError("transaction-request links (solana:https://...) are not supported; only transfer requests");
+        throw new TargetError("transaction-request links (solana:https://...) are only supported from the Niara app (its charge links); other ones are not");
       }
       throw new TargetError(`invalid solana: URL (${e instanceof Error ? e.message : "unreadable"})`);
     }
@@ -87,8 +90,8 @@ export interface PaymentIntent {
  * Without an explicit asset, a plain alias or address means USDT and a link means what the link says
  * (no spl-token = SOL, per the Solana Pay spec).
  */
-export function buildIntent(p: { target: string; amount: string | number; mint?: string }, usdt: PublicKey): PaymentIntent {
-  const target = parseTarget(p.target);
+export function buildIntent(p: { target: string; amount: string | number; mint?: string }, usdt: PublicKey, payOrigins: readonly string[] = []): PaymentIntent {
+  const target = parseTarget(p.target, payOrigins);
   const amount = normalizeAmount(p.amount);
   const explicit = p.mint !== undefined && p.mint.trim() !== "" ? parseAsset(p.mint, usdt) : null;
   let asset: Asset;

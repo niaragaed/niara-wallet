@@ -1,18 +1,43 @@
-// Browser side of the charge registry (lib/charges.ts, /api/charges/*). Every write is signed over
-// a server-issued nonce. Opening the owner's 12-hour session takes ONE passkey assertion, which
-// also delegates charge creation to a non-extractable session key on this device
-// (charge-session-key.ts): creating a charge inside the session needs no passkey prompt. Without a
-// valid session, creating a charge asks for that one passkey tap first. Revoking and removing
-// always ask for a fresh passkey assertion.
+// Browser side of charges (lib/charges.ts, lib/charge-chain.ts, /api/charges/*).
+//
+// Charges live on-chain. The owner's 12-hour charges session is opened with ONE passkey tap: the
+// execute WalletAction::OpenChargeSession registers a non-extractable P-256 key of this device
+// (charge-session-key.ts) on-chain as a charge-only key, and the same assertion is kept as the
+// delegation that signs contacts and agent names. Inside the session, creating and revoking a
+// charge needs no passkey prompt: the session key signs, the program checks the signature through
+// the secp256r1 precompile, and the relayer pays the fee and advances the rent (refunded when the
+// charge closes). Without a valid session, the first create opens one (the one tap).
+//
+// After the charge is created on-chain, its label and message go to the owner's list in the store,
+// which accepts them only when they match the label hash on the charge account.
 import { PublicKey } from "@solana/web3.js";
-import { hex, toBase64Url } from "./bytes.ts";
-import { CHARGE_SESSION_TTL_SEC, chargeChallenge, chargeMessage, chargeStatus, delegationMessage, type ChargeAction, type ChargeFields, type ChargeRecord, type PublicCharge, type SessionDelegation } from "./charges.ts";
-import { forgetSessionKey, generateSessionKey, loadSessionKey, saveSessionKey, signWithSessionKey, type ChargeSessionKey } from "./charge-session-key.ts";
+import { equalBytes, fromHex, hex, toBase64Url } from "./bytes.ts";
+import { CHARGE_SESSION_TTL_SEC, listProofMessage, type ChargeIndex, type PublicCharge, type SessionDelegation, type StoredCharge } from "./charges.ts";
+import { forgetSessionKey, generateSessionKey, loadSessionKey, saveSessionKey, signForPrecompile, signWithSessionKey, type ChargeSessionKey } from "./charge-session-key.ts";
 import { getAssertion } from "./passkey.ts";
+import { chargeChallenge } from "./charges.ts";
 import { agentNameMessage, verifiedAgentNames, validateAgentName, type AgentName } from "./agent-names.ts";
-import { cachedReader, checkRecord, verifiedStatus, type AccountReader } from "./charge-verify.ts";
+import { cachedReader, type AccountReader } from "./charge-verify.ts";
+import type { ChargeStateJson } from "./charge-chain.ts";
+import { labelHash } from "./charge-chain.ts";
 import type { Session } from "./session.ts";
 import { contactMessage, verifiedContacts, type Contact, type ContactFields, type ContactOp } from "./contacts.ts";
+import { configInfo, connection, relay, relayerPubkey } from "./chain.ts";
+import { DISC } from "./accounts.ts";
+import { USDT_MINT } from "./config.ts";
+import {
+  PROGRAM_ID,
+  chargeSessionPda,
+  compressP256,
+  createChargeIx,
+  decodeChargeSessionAccount,
+  revokeChargeIx,
+  secp256r1Instruction,
+  sessionPayloadHash,
+  type SessionOp,
+} from "./niara.ts";
+import { runOwnerAction } from "./owner.ts";
+import type { CosignRequest } from "./cosign.ts";
 
 export class ChargesApiError extends Error {
   readonly status: number;
@@ -51,29 +76,44 @@ async function passkeyOver(session: Session, message: Uint8Array) {
   };
 }
 
-/** Nonce + a fresh passkey assertion for one write (revoke, remove). */
-async function ownerProof(session: Session, action: ChargeAction, extra: { fields?: ChargeFields; reference?: string }) {
+/** The list cookie: the session key signs a fresh server nonce; the server checks the on-chain session. */
+async function openListCookie(session: Session, key: ChargeSessionKey): Promise<void> {
   const { nonce, chainTag } = await freshNonce(session);
-  const at = nowSec();
-  const message = chargeMessage({ chainTag, wallet: session.wallet, action, nonce, at, ...extra });
-  return { wallet: session.wallet.toBase58(), nonce, at, proof: await passkeyOver(session, message) };
+  const signature = await signWithSessionKey(key.privateKey, listProofMessage({ chainTag, wallet: session.wallet, nonce }));
+  await call("/api/charges/session", { method: "POST", body: { wallet: session.wallet.toBase58(), sessionKey: key.compressed, nonce, signature: toBase64Url(signature) } });
 }
 
 /**
- * Opens the owner's 12-hour session with ONE passkey assertion: a new non-extractable key pair on
- * this device, and the passkey's delegation to it (wallet, public key, expiry, domain). The server
- * checks the delegation and sets the list cookie until the same expiry.
+ * Opens the owner's 12-hour session with ONE passkey tap: a new non-extractable key pair on this
+ * device, registered on-chain (execute OpenChargeSession) as a charge-only key, and the list cookie.
  */
 export async function openChargesSession(session: Session): Promise<ChargeSessionKey> {
   const wallet = session.wallet.toBase58();
   const { privateKey, publicKey } = await generateSessionKey();
-  const { nonce, chainTag } = await freshNonce(session);
+  const compressed = compressP256(publicKey);
   const expiresAt = nowSec() + CHARGE_SESSION_TTL_SEC;
-  const message = delegationMessage({ chainTag, wallet: session.wallet, sessionKey: publicKey, expiresAt, nonce });
-  const delegation: SessionDelegation = { sessionKey: hex(publicKey), expiresAt, nonce, message: toBase64Url(message), proof: await passkeyOver(session, message) };
-  await call("/api/charges/session", { method: "POST", body: { wallet, delegation } });
-  const key: ChargeSessionKey = { wallet, privateKey, publicKey: delegation.sessionKey, delegation };
+  let signed: CosignRequest | null = null;
+  await runOwnerAction(session, { kind: "openChargeSession", sessionKey: compressed, expiresAt: BigInt(expiresAt) }, { onSigned: (r) => (signed = r) });
+  const req = signed as CosignRequest | null;
+  const a = req?.approvals[0];
+  if (!req || !a) throw new Error("the session was not signed");
+  const delegation: Extract<SessionDelegation, { v: 2 }> = {
+    v: 2,
+    sessionKey: hex(publicKey),
+    expiresAt,
+    walletNonce: req.nonce.toString(),
+    txExpiresAt: Number(req.expiresAt),
+    proof: {
+      kind: "passkey",
+      passkey: hex(a.pubkey),
+      authenticatorData: toBase64Url(a.assertion.authenticatorData),
+      clientDataJSON: toBase64Url(a.assertion.clientDataJSON),
+      signature: toBase64Url(a.assertion.signature),
+    },
+  };
+  const key: ChargeSessionKey = { wallet, privateKey, publicKey: hex(publicKey), compressed: hex(compressed), delegation };
   await saveSessionKey(key);
+  await openListCookie(session, key);
   return key;
 }
 
@@ -82,95 +122,106 @@ export async function hasChargeSession(session: Session): Promise<boolean> {
   return (await loadSessionKey(session.wallet.toBase58(), nowSec())) !== null;
 }
 
-/** Registers a charge signed by the session key; opens the session first (one passkey tap) if there is none. */
-export async function registerCharge(session: Session, fields: ChargeFields): Promise<ChargeRecord> {
-  const wallet = session.wallet.toBase58();
-  const key = (await loadSessionKey(wallet, nowSec())) ?? (await openChargesSession(session));
-  const { nonce, chainTag } = await freshNonce(session);
-  const at = nowSec();
-  const message = chargeMessage({ chainTag, wallet: session.wallet, action: "create", fields, nonce, at });
-  const proof = { kind: "session" as const, delegation: key.delegation, signature: toBase64Url(await signWithSessionKey(key.privateKey, message)) };
+/** This device's session key, opening a new session (one passkey tap) when there is none. */
+async function sessionKeyFor(session: Session): Promise<ChargeSessionKey> {
+  return (await loadSessionKey(session.wallet.toBase58(), nowSec())) ?? (await openChargesSession(session));
+}
+
+/** Errors that mean this device's on-chain session can no longer be used: drop it, the next action opens a new one. */
+const SESSION_GONE = /SessionExpired|SessionDeviceRemoved|InvalidChargeAuthority|charges session has expired|no longer on the wallet|not an agent policy or charge session/i;
+const sessionGone = (e: unknown) => {
+  const logs = (e as { logs?: unknown }).logs;
+  return SESSION_GONE.test(e instanceof Error ? e.message : "") || (Array.isArray(logs) && logs.some((l) => typeof l === "string" && SESSION_GONE.test(l)));
+};
+
+/** [precompile, instruction] signed by the session key at its current on-chain nonce, sent through the relayer. */
+async function sendWithSession(session: Session, key: ChargeSessionKey, op: SessionOp, build: (payer: PublicKey, authority: PublicKey) => Promise<import("@solana/web3.js").TransactionInstruction>): Promise<string> {
+  const compressed = fromHex(key.compressed);
+  const authority = await chargeSessionPda(session.wallet, compressed);
+  const info = await connection().getAccountInfo(authority, "confirmed");
+  if (!info || !info.owner.equals(PROGRAM_ID) || !equalBytes(info.data.subarray(0, 8), DISC.chargeSession)) {
+    await forgetSessionKey(session.wallet.toBase58());
+    throw new Error("This device's charges session is not on-chain any more; try again to open a new one.");
+  }
+  const onChain = decodeChargeSessionAccount(info.data);
+  const [{ chainTag }, payer] = await Promise.all([configInfo(), relayerPubkey()]);
+  const payload = await sessionPayloadHash(chainTag, session.wallet, compressed, onChain.nonce, op);
+  const signature = await signForPrecompile(key.privateKey, payload);
+  const pre = secp256r1Instruction([{ pubkey: compressed, signature, message: payload }]);
   try {
-    return (await call<{ charge: ChargeRecord }>("/api/charges", { method: "POST", body: { wallet, nonce, at, fields, proof } })).charge;
+    return await relay([pre, await build(payer, authority)]);
   } catch (e) {
-    // A session the server no longer accepts (ended, or this device was removed from the wallet): drop it.
-    if (e instanceof ChargesApiError && e.status === 400 && /session|delegation|not a device/.test(e.message)) await forgetSessionKey(wallet);
+    if (sessionGone(e)) await forgetSessionKey(session.wallet.toBase58());
     throw e;
   }
 }
 
-/** The open charges `device` (hex) created on this wallet whose record still verifies: what a removal would strand. */
-export async function openChargesOf(session: Session, chain: AccountReader, device: string): Promise<ChargeRecord[]> {
-  const wallet = session.wallet.toBase58();
-  const reader = cachedReader(chain);
-  const mine = (await fetchCharges()).filter((c) => c.wallet === wallet && c.deletedAt === null && c.createdBy.kind === "owner" && c.createdBy.passkey === device);
-  const out: ChargeRecord[] = [];
-  for (const c of mine) {
-    const check = await checkRecord(reader, c);
-    if (check.create === "verified" && verifiedStatus(chargeStatus(c), check) === "open") out.push(c);
-  }
-  return out;
+export interface NewCharge {
+  reference: PublicKey;
+  amount: bigint;
+  label: string;
+  message: string;
+  signature: string;
 }
 
 /**
- * Before `device` (hex) is removed from the wallet: signs every open charge it created again with
- * THIS device, so payers can still verify them. One passkey assertion at most (it opens the 12-hour
- * session when there is none); every charge is then signed by the session key. Each message is
- * built from the record this browser checked, so the server cannot make it sign other fields.
- * Throws on the first failure: the caller must not remove the device then.
+ * Creates a test-USDT charge on-chain with the session key (one passkey tap first if there is no
+ * session), then lists it with its label and message. The reference is fresh for every charge.
  */
-export async function reissueChargesOf(session: Session, chain: AccountReader, device: string): Promise<number> {
-  if (device === hex(session.passkeyPubkey)) throw new Error("the charges of this device can only be signed again from another device");
-  const wallet = session.wallet.toBase58();
-  // A session key delegated by the device being removed would be refused once it is gone: open a new one.
-  let key = await loadSessionKey(wallet, nowSec());
-  if (!key || key.delegation.proof.passkey === device) key = await openChargesSession(session);
-  let todo: ChargeRecord[];
+export async function createCharge(session: Session, p: { reference: PublicKey; amount: bigint; label: string; message: string }): Promise<NewCharge> {
+  const key = await sessionKeyFor(session);
+  const hash = await labelHash(p.label, p.message);
+  const signature = await sendWithSession(session, key, { op: "create", reference: p.reference, mint: USDT_MINT, amount: p.amount, labelHash: hash }, (payer, authority) =>
+    createChargeIx({ payer, signer: payer, wallet: session.wallet, authority, reference: p.reference, mint: USDT_MINT, amount: p.amount, labelHash: hash }),
+  );
+  await call<{ charge: ChargeIndex }>("/api/charges", { method: "POST", body: { wallet: session.wallet.toBase58(), reference: p.reference.toBase58(), label: p.label, message: p.message } });
+  return { ...p, signature };
+}
+
+/**
+ * Revokes an open charge on-chain: with the session key when this device has one (no prompt),
+ * otherwise with one passkey tap (execute RevokeCharge). The rent goes back to whoever paid it.
+ */
+export async function revokeCharge(session: Session, reference: PublicKey, rentPayer: PublicKey): Promise<string> {
+  const key = await loadSessionKey(session.wallet.toBase58(), nowSec());
+  if (key) {
+    return sendWithSession(session, key, { op: "revoke", reference }, async (payer, authority) =>
+      revokeChargeIx({ signer: payer, wallet: session.wallet, authority, reference, rentPayer }),
+    );
+  }
+  return runOwnerAction(session, { kind: "revokeCharge", reference }, { accounts: { rentPayer } });
+}
+
+/** Hides a paid, revoked or old charge from the list (the list session must be open). */
+export async function removeCharge(reference: string): Promise<void> {
+  await call(`/api/charges/${reference}`, { method: "POST", body: { action: "remove" } });
+}
+
+/** The owner's list (store entries; status comes from the chain). Throws ChargesApiError 401 when no session is open. */
+export async function fetchCharges(): Promise<StoredCharge[]> {
+  return (await call<{ charges: StoredCharge[] }>("/api/charges")).charges;
+}
+
+/** Opens the list cookie again with this device's session key, when it has one. false: a passkey tap is needed. */
+export async function resumeListSession(session: Session): Promise<boolean> {
+  const key = await loadSessionKey(session.wallet.toBase58(), nowSec());
+  if (!key) return false;
   try {
-    todo = await openChargesOf(session, chain, device);
+    await openListCookie(session, key);
+    return true;
   } catch (e) {
-    if (e instanceof ChargesApiError && e.status === 503 && e.code === "not-configured") return 0; // no charges service: nothing to keep
-    if (!(e instanceof ChargesApiError && e.status === 401)) throw e;
-    key = await openChargesSession(session); // the list cookie was gone: the same single passkey tap opens both
-    todo = await openChargesOf(session, chain, device);
+    if (e instanceof ChargesApiError && e.status === 400) {
+      await forgetSessionKey(session.wallet.toBase58());
+      return false;
+    }
+    throw e;
   }
-  for (const c of todo) {
-    const { nonce, chainTag } = await freshNonce(session);
-    const at = nowSec();
-    const message = chargeMessage({ chainTag, wallet: session.wallet, action: "reissue", fields: c, createdAt: c.createdAt, nonce, at });
-    const proof = { kind: "session" as const, delegation: key.delegation, signature: toBase64Url(await signWithSessionKey(key.privateKey, message)) };
-    await call(`/api/charges/${c.reference}`, { method: "POST", body: { action: "reissue", wallet, nonce, at, proof } });
-  }
-  return todo.length;
 }
 
-export async function changeCharge(session: Session, reference: string, action: "revoke" | "delete"): Promise<ChargeRecord> {
-  const proved = await ownerProof(session, action, { reference });
-  return (await call<{ charge: ChargeRecord }>(`/api/charges/${reference}`, { method: "POST", body: { ...proved, action } })).charge;
-}
-
-/** Throws ChargesApiError 401 when no session is open. */
-export async function fetchCharges(): Promise<ChargeRecord[]> {
-  return (await call<{ charges: ChargeRecord[] }>("/api/charges")).charges;
-}
-
-export interface CheckResult {
-  reference: string;
-  charge: ChargeRecord;
-  verdict: "unpaid" | "paid" | "invalid";
-  invalid: string[];
-  payments: number;
-}
-
-/** Asks the server to verify (and cache) these charges; it checks the chain itself. */
-export async function checkChargesOnServer(references: string[]): Promise<CheckResult[]> {
-  return (await call<{ results: CheckResult[] }>("/api/charges/check", { method: "POST", body: { references } })).results;
-}
-
-/** The registry's public view of a charge, or null when the reference is not registered. */
-export async function fetchPublicCharge(reference: PublicKey | string): Promise<PublicCharge | null> {
+/** What anyone holding the link may read (label, message, the server's view of the chain), or null when the reference is not listed. */
+export async function fetchPublicCharge(reference: PublicKey | string): Promise<{ charge: PublicCharge; state: ChargeStateJson | null } | null> {
   try {
-    return (await call<{ charge: PublicCharge }>(`/api/charges/${typeof reference === "string" ? reference : reference.toBase58()}`)).charge;
+    return await call<{ charge: PublicCharge; state: ChargeStateJson | null }>(`/api/charges/${typeof reference === "string" ? reference : reference.toBase58()}`);
   } catch (e) {
     if (e instanceof ChargesApiError && e.status === 404) return null;
     throw e;

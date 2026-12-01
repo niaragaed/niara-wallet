@@ -4,7 +4,7 @@ import { Keypair, PublicKey, SystemProgram, TransactionInstruction } from "@sola
 import { planRelay, RelayRejected, type PolicyContext } from "../src/lib/server/relay-policy.ts";
 import { createAtaIdempotentIx } from "../src/lib/spl.ts";
 import { COMPUTE_BUDGET_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, USDT_MINT } from "../src/lib/config.ts";
-import { createWalletIx, executeIx, secp256r1Instruction, walletPda, type WalletAction } from "../src/lib/niara.ts";
+import { createChargeIx, createWalletIx, executeIx, revokeChargeIx, secp256r1Instruction, walletPda, type WalletAction } from "../src/lib/niara.ts";
 
 const relayer = Keypair.generate().publicKey;
 const passkey = Uint8Array.from([2, ...new Uint8Array(32).fill(7)]);
@@ -151,6 +151,42 @@ test("token accounts only for niara wallets, at the associated address", async (
   await rejects([wrongAddress, precompile(), exec], "bad-ata");
   const createNonIdempotent = new TransactionInstruction({ programId: forWallet.programId, keys: forWallet.keys, data: Buffer.from([0]) });
   await rejects([createNonIdempotent, precompile(), exec], "bad-ata");
+});
+
+test("a charges session's create_charge and revoke_charge are relayed; an agent's are not", async () => {
+  // The session key's one signature over a 32-byte payload hash.
+  const sig = new Uint8Array(64);
+  sig[31] = 1;
+  sig[63] = 1;
+  const sessionSig = () => secp256r1Instruction([{ pubkey: passkey, signature: sig, message: new Uint8Array(32).fill(9) }]);
+  const authority = Keypair.generate().publicKey;
+  const reference = Keypair.generate().publicKey;
+  const create = (payer = relayer, signer = relayer, wallet = existingWallet) =>
+    createChargeIx({ payer, signer, wallet, authority, reference, mint: USDT_MINT, amount: 5n, labelHash: new Uint8Array(32) });
+  const plan = await planRelay([sessionSig(), await create()], ctx);
+  assert.equal(plan.kind, "create_charge");
+  assert.ok(plan.wallet.equals(existingWallet));
+  assert.equal(plan.chargeRent, true, "the relayer advances the charge rent: capped per day");
+  assert.equal(plan.rentPaying, false, "not counted against aliases and agents");
+
+  const revoke = (signer = relayer) => revokeChargeIx({ signer, wallet: existingWallet, authority, reference, rentPayer: relayer });
+  const r = await planRelay([sessionSig(), await revoke()], ctx);
+  assert.equal(r.kind, "revoke_charge");
+  assert.equal(r.chargeRent, false);
+
+  // An agent signs and pays for itself: never through the relayer.
+  const agent = Keypair.generate().publicKey;
+  await rejects([sessionSig(), await create(relayer, agent)], "bad-charge");
+  await rejects([sessionSig(), await revoke(agent)], "bad-charge");
+  // Exactly one precompile with exactly one signature.
+  await rejects([await create()], "bad-precompile");
+  await rejects([precompile(2), await create()], "bad-precompile");
+  // Only for niara wallets.
+  await rejects([sessionSig(), await create(relayer, relayer, Keypair.generate().publicKey)], "not-a-wallet");
+  // Owner actions that open a charge or a session are charge rent too.
+  const s = await planRelay([precompile(), await execute({ kind: "openChargeSession", sessionKey: passkey, expiresAt: 1n })], ctx);
+  assert.equal(s.chargeRent, true);
+  assert.equal(s.action, "openChargeSession");
 });
 
 test("PublicKey sanity for the shared client copy", () => {

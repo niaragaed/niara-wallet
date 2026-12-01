@@ -1,15 +1,18 @@
 // /api/pay's transaction builder against a local validator that runs the real
 // niara_wallet program and a copy of the Token-2022 test USDT mint (with a
 // local mint authority). Run through `npm run test:integration`.
+// Charges are created on-chain by the owner (a software passkey through execute CreateCharge).
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Connection, Keypair, PublicKey, Transaction, sendAndConfirmTransaction, type TransactionInstruction } from "@solana/web3.js";
 import { TOKEN_2022_PROGRAM_ID, USDT_MINT } from "../../src/lib/config.ts";
-import { createWalletIx, walletPda } from "../../src/lib/niara.ts";
+import { PROGRAM_ID, chargePda, payChargeIx } from "../../src/lib/niara.ts";
 import { PayRequestError, encodeTransactionRequest, parsePayParams, transactionRequestLink, type PayParams } from "../../src/lib/pay-request.ts";
 import { buildPayTransaction } from "../../src/lib/server/pay-transaction.ts";
+import { chargeState, labelHash } from "../../src/lib/charge-chain.ts";
 import { associatedTokenAddress, createAtaIdempotentIx, decodeTokenAccount, mintToIx } from "../../src/lib/spl.ts";
+import { createWallet, ownerExecute, type TestWallet } from "../../../mcp/test/integration/helpers.ts";
 
 const RPC = process.env.NIARA_TEST_RPC ?? "http://127.0.0.1:8899";
 const authorityPath = process.env.NIARA_TEST_MINT_AUTHORITY;
@@ -19,13 +22,14 @@ const authority = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(
 const c = new Connection(RPC, "confirmed");
 const funder = Keypair.generate();
 const buyer = Keypair.generate();
+let owner: TestWallet;
 let wallet: PublicKey;
 
 const refused = (code: string) => (e: unknown) => e instanceof PayRequestError && e.code === code;
 const USDT = (n: number) => BigInt(Math.round(n * 1_000_000));
-const ata = (owner: PublicKey) => associatedTokenAddress(owner, USDT_MINT, TOKEN_2022_PROGRAM_ID);
-async function balance(owner: PublicKey): Promise<bigint> {
-  const info = await c.getAccountInfo(ata(owner));
+const ata = (o: PublicKey) => associatedTokenAddress(o, USDT_MINT, TOKEN_2022_PROGRAM_ID);
+async function balance(o: PublicKey): Promise<bigint> {
+  const info = await c.getAccountInfo(ata(o));
   return info ? decodeTokenAccount(info.data).amount : 0n;
 }
 async function send(ixs: TransactionInstruction[], signers: Keypair[]) {
@@ -41,14 +45,20 @@ function params(recipient: PublicKey, amount: string, reference = Keypair.genera
   return parsePayParams(transactionRequestLink(url)!.searchParams);
 }
 
+/** The owner opens a charge on-chain (the funder pays its rent). Returns the reference. */
+async function openCharge(amount: string): Promise<PublicKey> {
+  const reference = Keypair.generate().publicKey;
+  await ownerExecute(c, funder, owner, { kind: "createCharge", reference, mint: USDT_MINT, amount: USDT(Number(amount)), labelHash: await labelHash("it", "") });
+  return reference;
+}
+
 before(async () => {
   await airdrop(funder.publicKey, 5);
   await airdrop(buyer.publicKey, 1);
   await airdrop(authority.publicKey, 1);
-  // A Niara wallet (create_wallet only checks the key prefix), without a token account yet.
-  const passkey = Uint8Array.from([2, ...Keypair.generate().publicKey.toBytes()]);
-  wallet = await walletPda(passkey);
-  await send([await createWalletIx({ payer: funder.publicKey, passkey: { pubkey: passkey, credentialIdHash: new Uint8Array(32) } })], [funder]);
+  // A Niara wallet without a token account yet.
+  owner = await createWallet(c, funder);
+  wallet = owner.address;
   // 50 test USDT for the buyer.
   await send(
     [
@@ -59,38 +69,58 @@ before(async () => {
   );
 });
 
-test("the built Token-2022 transaction simulates, then pays the wallet exactly, with the reference on it", async () => {
-  const reference = Keypair.generate().publicKey;
+async function sendBuilt(built: { transaction: string }, signer: Keypair): Promise<string> {
+  const tx = Transaction.from(Buffer.from(built.transaction, "base64"));
+  tx.partialSign(signer);
+  const sig = await c.sendRawTransaction(tx.serialize());
+  const latest = await c.getLatestBlockhash("confirmed");
+  await c.confirmTransaction({ signature: sig, blockhash: tx.recentBlockhash!, lastValidBlockHeight: latest.lastValidBlockHeight }, "confirmed");
+  return sig;
+}
+
+test("the built transaction is pay_charge: it pays the wallet exactly, closes the charge, and the reference finds it", async () => {
+  const reference = await openCharge("12.5");
   const built = await buildPayTransaction(c, params(wallet, "12.5", reference), buyer.publicKey);
   const tx = Transaction.from(Buffer.from(built.transaction, "base64"));
   assert.ok(tx.feePayer!.equals(buyer.publicKey), "the payer pays the fee");
   assert.equal(tx.signatures.length, 1, "only the payer signs");
   assert.equal(tx.instructions.length, 2);
-  const transfer = tx.instructions[1]!;
-  assert.ok(transfer.programId.equals(TOKEN_2022_PROGRAM_ID));
-  const ref = transfer.keys.find((k) => k.pubkey.equals(reference))!;
+  const pay = tx.instructions[1]!;
+  assert.ok(pay.programId.equals(PROGRAM_ID), "pay_charge, not a plain transfer");
+  const ref = pay.keys.find((k) => k.pubkey.equals(reference))!;
   assert.ok(ref && !ref.isSigner && !ref.isWritable, "reference is read-only, non-signer");
 
   tx.partialSign(buyer);
   const sim = await c.simulateTransaction(tx);
   assert.equal(sim.value.err, null, JSON.stringify(sim.value.logs));
-
-  const sig = await c.sendRawTransaction(tx.serialize());
-  // A deserialized transaction has no lastValidBlockHeight: confirm by signature.
-  const latest = await c.getLatestBlockhash("confirmed");
-  await c.confirmTransaction({ signature: sig, blockhash: tx.recentBlockhash!, lastValidBlockHeight: latest.lastValidBlockHeight }, "confirmed");
+  const sig = await sendBuilt(built, buyer);
   assert.equal(await balance(wallet), USDT(12.5)); // its token account was created in the same transaction
   assert.equal(await balance(buyer.publicKey), USDT(37.5));
+  assert.equal(await c.getAccountInfo(chargePda(wallet, reference)), null, "the charge account is closed");
   const found = await c.getSignaturesForAddress(reference, {}, "confirmed");
-  assert.deepEqual(found.map((s) => s.signature), [sig]);
+  assert.equal(found[0]!.signature, sig);
+  const s = await chargeState(c, wallet, reference);
+  assert.ok(s.state === "paid" && s.signature === sig && s.payer.equals(buyer.publicKey));
 
-  // The same charge asked again after it was paid: refused, nothing built (what /api/pay answers with 409).
+  // Asked again after it was paid: refused, nothing built (/api/pay answers 409).
   await assert.rejects(buildPayTransaction(c, params(wallet, "12.5", reference), buyer.publicKey), refused("already-paid"));
+  // A hand-built second pay_charge is refused by the program: the charge account is gone.
+  const replay = await payChargeIx({ payer: buyer.publicKey, wallet, reference, rentPayer: funder.publicKey, mint: USDT_MINT, source: ata(buyer.publicKey), destination: ata(wallet), tokenProgram: TOKEN_2022_PROGRAM_ID, amount: USDT(12.5) });
+  await assert.rejects(send([replay], [buyer]), /custom program error/);
+  assert.equal(await balance(wallet), USDT(12.5), "paid once");
+});
 
-  // Second payment: the token account exists, CreateIdempotent is a no-op.
-  const again = Transaction.from(Buffer.from((await buildPayTransaction(c, params(wallet, "2"), buyer.publicKey)).transaction, "base64"));
-  again.partialSign(buyer);
-  assert.equal((await c.simulateTransaction(again)).value.err, null);
+test("a revoked charge, an unknown reference and a link that does not match the charge get no transaction", async () => {
+  const reference = await openCharge("2");
+  await ownerExecute(c, funder, owner, { kind: "revokeCharge", reference }, { rentPayer: funder.publicKey });
+  await assert.rejects(buildPayTransaction(c, params(wallet, "2", reference), buyer.publicKey), refused("charge-cancelled"));
+  const replay = await payChargeIx({ payer: buyer.publicKey, wallet, reference, rentPayer: funder.publicKey, mint: USDT_MINT, source: ata(buyer.publicKey), destination: ata(wallet), tokenProgram: TOKEN_2022_PROGRAM_ID, amount: USDT(2) });
+  await assert.rejects(send([replay], [buyer]), /custom program error/, "the program refuses to pay a revoked charge");
+  assert.equal((await chargeState(c, wallet, reference)).state, "revoked");
+
+  await assert.rejects(buildPayTransaction(c, params(wallet, "2"), buyer.publicKey), refused("not-a-charge"));
+  const open = await openCharge("3");
+  await assert.rejects(buildPayTransaction(c, params(wallet, "4", open), buyer.publicKey), refused("charge-mismatch"));
 });
 
 test("a recipient that is not a niara_wallet PDA is refused", async () => {
@@ -112,6 +142,6 @@ test("a wrong mint and an absurd amount are refused before anything is built", (
 });
 
 test("a payer without enough test USDT gets a clear refusal", async () => {
-  await assert.rejects(buildPayTransaction(c, params(wallet, "100"), buyer.publicKey), refused("insufficient-usdt"));
-  await assert.rejects(buildPayTransaction(c, params(wallet, "1"), Keypair.generate().publicKey), refused("no-usdt"));
+  await assert.rejects(buildPayTransaction(c, params(wallet, "100", await openCharge("100")), buyer.publicKey), refused("insufficient-usdt"));
+  await assert.rejects(buildPayTransaction(c, params(wallet, "1", await openCharge("1")), Keypair.generate().publicKey), refused("no-usdt"));
 });

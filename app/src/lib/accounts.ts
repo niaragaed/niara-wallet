@@ -15,14 +15,22 @@ export const DISC = {
   walletCreated: fromHex("9fbdb11ec09de5b3"),
   ownerActionExecuted: fromHex("699a2bc9043f3e31"),
   policyUpdated: fromHex("e17070435fecf5a1"),
+  charge: fromHex("7cde68badaa1a57f"),
+  chargeSession: fromHex("e5689fbd70245c14"),
+  chargeCreated: fromHex("532ed3e8487155dd"),
+  chargePaid: fromHex("6fd5abef6849589e"),
+  chargeRevoked: fromHex("db2dda96788181d7"),
   ixCreateWallet: fromHex("52ac8012a1cf583f"),
   ixExecute: fromHex("82ddf29a0dc1bd1d"),
+  ixCreateCharge: fromHex("5e02235210589950"),
+  ixRevokeCharge: fromHex("a11757118feee809"),
+  ixPayCharge: fromHex("0b82c0d2f57fad34"),
   /** Anchor's EVENT_IX_TAG_LE: prefix of event-CPI instruction data. */
   eventIxTag: fromHex("e445a52e51cb9a1d"),
 } as const;
 
 /** Account sizes (8 + InitSpace): fixed, so they work as getProgramAccounts filters. */
-export const SIZE = { wallet: 534, agentPolicy: 578, alias: 109 } as const;
+export const SIZE = { wallet: 534, agentPolicy: 578, alias: 109, charge: 219, chargeSession: 155 } as const;
 /** Wallets created before the approval policy; grown to SIZE.wallet by their first owner action. */
 export const LEGACY_WALLET_SIZE = 313;
 
@@ -157,6 +165,49 @@ export type ProgramEvent =
       approvalThreshold: number;
       solDailyAllowance: bigint;
       allowances: { mint: PublicKey; amount: bigint }[];
+    }
+  | {
+      name: "ChargeCreated";
+      charge: PublicKey;
+      wallet: PublicKey;
+      reference: PublicKey;
+      mint: PublicKey;
+      amount: bigint;
+      labelHash: Uint8Array;
+      /** 0 owner, 1 agent, 2 session. */
+      creatorKind: number;
+      creator: PublicKey;
+      createdAt: number;
+    }
+  | {
+      name: "ChargePaid";
+      charge: PublicKey;
+      wallet: PublicKey;
+      reference: PublicKey;
+      mint: PublicKey;
+      amount: bigint;
+      labelHash: Uint8Array;
+      /** The signing payer (direct) or the paying Niara wallet (owner or agent path). */
+      payer: PublicKey;
+      source: PublicKey;
+      destination: PublicKey;
+      /** 0 direct (pay_charge), 1 owner (execute), 2 agent. */
+      path: number;
+      createdAt: number;
+      paidAt: number;
+    }
+  | {
+      name: "ChargeRevoked";
+      charge: PublicKey;
+      wallet: PublicKey;
+      reference: PublicKey;
+      mint: PublicKey;
+      amount: bigint;
+      labelHash: Uint8Array;
+      /** 0 owner, 1 agent, 2 session. */
+      byKind: number;
+      by: PublicKey;
+      revokedAt: number;
     };
 
 const optPk = (r: Reader) => (r.u8() === 1 ? pk(r) : null);
@@ -193,6 +244,14 @@ export function decodeEvent(data: Uint8Array): ProgramEvent | null {
       const approvals = data.length > 8 + 32 + 8 + 1 ? r.u8() : 1;
       return { name: "OwnerActionExecuted", wallet, nonce, kind, approvals };
     }
+    if (equalBytes(d, DISC.chargeCreated) || equalBytes(d, DISC.chargePaid) || equalBytes(d, DISC.chargeRevoked)) {
+      const head = { charge: pk(r), wallet: pk(r), reference: pk(r), mint: pk(r), amount: r.u64(), labelHash: Uint8Array.from(r.bytes(32)) };
+      if (equalBytes(d, DISC.chargeCreated)) return { name: "ChargeCreated", ...head, creatorKind: r.u8(), creator: pk(r), createdAt: Number(r.i64()) };
+      if (equalBytes(d, DISC.chargePaid)) {
+        return { name: "ChargePaid", ...head, payer: pk(r), source: pk(r), destination: pk(r), path: r.u8(), createdAt: Number(r.i64()), paidAt: Number(r.i64()) };
+      }
+      return { name: "ChargeRevoked", ...head, byKind: r.u8(), by: pk(r), revokedAt: Number(r.i64()) };
+    }
     if (equalBytes(d, DISC.policyUpdated)) {
       return {
         name: "PolicyUpdated",
@@ -222,8 +281,18 @@ export const ACTION_KINDS = [
   "registerAlias",
   "releaseAlias",
   "setPolicy",
+  "createCharge",
+  "revokeCharge",
+  "payCharge",
+  "openChargeSession",
 ] as const;
 export type ActionKindName = (typeof ACTION_KINDS)[number];
 
 /** Owner actions where the fee payer (the relayer) pays rent for a new account. */
 export const RENT_PAYING_KINDS: readonly number[] = [ACTION_KINDS.indexOf("addAgent"), ACTION_KINDS.indexOf("registerAlias")];
+
+/**
+ * Owner actions where the relayer pays the rent of a charge or a charges session: refunded when the
+ * charge is paid or revoked (or the session closed), and capped per day separately.
+ */
+export const CHARGE_RENT_KINDS: readonly number[] = [ACTION_KINDS.indexOf("createCharge"), ACTION_KINDS.indexOf("openChargeSession")];

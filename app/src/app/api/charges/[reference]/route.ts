@@ -1,12 +1,9 @@
-// GET  /api/charges/<reference>: what anyone holding the charge link may read to pay it, and its
-//      status (open, paid, revoked, paid after revocation).
-// POST /api/charges/<reference> { action: "revoke" | "delete", wallet, nonce, proof }: the owner
-//      revokes an open charge, or hides a paid or revoked one from the list (one passkey).
-// POST /api/charges/<reference> { action: "reissue", wallet, nonce, at, proof }: the owner signs an
-//      open charge again with the current device (passkey or session key), before removing the
-//      device that created it.
-import { handle } from "@/lib/server/charges-http";
-import { changeCharge, publicCharge } from "@/lib/server/charges-api";
+// GET  /api/charges/<reference>: what anyone holding the charge link may read (label, message) and
+//      its state read from the chain (open, paid, revoked; null for an old charge).
+// POST /api/charges/<reference> { action: "remove" }: the owner (list session cookie) hides a paid,
+//      revoked or old charge from the list. Revoking happens on-chain.
+import { handle, respond, sessionWallet } from "@/lib/server/charges-http";
+import { publicCharge, removeCharge } from "@/lib/server/charges-api";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,10 +12,14 @@ type Ctx = { params: Promise<{ reference: string }> };
 
 export async function GET(request: Request, { params }: Ctx) {
   const { reference } = await params;
-  return handle(request, "read", () => publicCharge(reference));
+  return handle(request, "read", (deps) => publicCharge(deps, reference));
 }
 
 export async function POST(request: Request, { params }: Ctx) {
   const { reference } = await params;
-  return handle(request, "write", (deps, body) => changeCharge(deps, reference, body));
+  const wallet = sessionWallet(request);
+  if (typeof wallet !== "string") return respond(wallet, request);
+  return handle(request, "write", async (deps, body) =>
+    body.action === "remove" ? removeCharge(deps, wallet, reference) : { status: 400, body: { ok: false, code: "bad-request", error: "action must be remove" } },
+  );
 }

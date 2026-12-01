@@ -3,8 +3,15 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { PublicKey } from "@solana/web3.js";
 import {
+  agentPayChargeIx,
   agentTransferIx,
   aliasPda,
+  anchorDiscriminator,
+  chargePda,
+  closeChargeSessionIx,
+  createChargeIx,
+  payChargeIx,
+  revokeChargeIx,
   createWalletIx,
   encodeAction,
   executeIx,
@@ -262,6 +269,14 @@ test("instruction data matches Anchor's IDL coder", { skip: !existsSync(IDL_PATH
             allowances: a.allowances.map((h) => ({ mint: h.mint, amount: new BN(h.amount.toString()) })),
           },
         };
+      case "createCharge":
+        return { CreateCharge: { reference: a.reference, mint: a.mint, amount: new BN(a.amount.toString()), label_hash: Array.from(a.labelHash) } };
+      case "revokeCharge":
+        return { RevokeCharge: { reference: a.reference } };
+      case "payCharge":
+        return { PayCharge: { recipient: a.recipient, reference: a.reference, mint: a.mint, amount: new BN(a.amount.toString()) } };
+      case "openChargeSession":
+        return { OpenChargeSession: { session_key: Array.from(a.sessionKey), expires_at: new BN(a.expiresAt.toString()) } };
       default:
         throw new Error("not mapped");
     }
@@ -274,6 +289,10 @@ test("instruction data matches Anchor's IDL coder", { skip: !existsSync(IDL_PATH
     { kind: "removePasskey", pubkey: new Uint8Array(33).fill(3) },
     VECTOR_POLICY,
     { kind: "setPolicy", threshold: 1, solDailyAllowance: 0n, allowances: [] },
+    { kind: "createCharge", reference: key(20), mint: key(21), amount: 2_500_000n, labelHash: new Uint8Array(32).fill(7) },
+    { kind: "revokeCharge", reference: key(20) },
+    { kind: "payCharge", recipient: key(22), reference: key(20), mint: key(21), amount: 2_500_000n },
+    { kind: "openChargeSession", sessionKey: new Uint8Array(33).fill(2), expiresAt: 1_800_000_000n },
   ];
   for (const a of actions) {
     const ours = await executeIx({
@@ -283,7 +302,7 @@ test("instruction data matches Anchor's IDL coder", { skip: !existsSync(IDL_PATH
       nonce: 5n,
       expiresAt: VECTOR_EXPIRES,
       clientData: [{ raw: new TextEncoder().encode("{}") }, { compact: { origin: 1, rest: new TextEncoder().encode("}") } }, { same: 0 }],
-      accounts: { source: key(10), destination: key(11), tokenProgram: key(12) },
+      accounts: { source: key(10), destination: key(11), tokenProgram: key(12), rentPayer: key(13) },
     });
     const theirs = coder.instruction.encode("execute", {
       action: toAnchor(a),
@@ -318,9 +337,26 @@ test("instruction data matches Anchor's IDL coder", { skip: !existsSync(IDL_PATH
     nonce: 0n, expiresAt: 0n, clientData: [{ raw: new Uint8Array() }],
   });
 
+  const cc = await createChargeIx({ payer: key(1), signer: key(2), wallet: key(3), authority: key(4), reference: key(5), mint: key(6), amount: 7n, labelHash: new Uint8Array(32).fill(8) });
+  assert.equal(hex(cc.data), hex(coder.instruction.encode("create_charge", { amount: new BN(7), label_hash: Array(32).fill(8) })));
+  assert.ok(cc.keys[5]!.pubkey.equals(chargePda(key(3), key(5))));
+  const rc = await revokeChargeIx({ signer: key(1), wallet: key(3), authority: key(4), reference: key(5), rentPayer: key(9) });
+  assert.equal(hex(rc.data), hex(coder.instruction.encode("revoke_charge", {})));
+  const pc = await payChargeIx({ payer: key(1), wallet: key(3), reference: key(5), rentPayer: key(9), mint: key(6), source: key(10), destination: key(11), tokenProgram: key(12), amount: 7n });
+  assert.equal(hex(pc.data), hex(coder.instruction.encode("pay_charge", { amount: new BN(7) })));
+  const apc = await agentPayChargeIx({ agent: key(1), payerWallet: key(2), wallet: key(3), reference: key(5), rentPayer: key(9), mint: key(6), source: key(10), destination: key(11), tokenProgram: key(12), amount: 7n });
+  assert.equal(hex(apc.data), hex(coder.instruction.encode("agent_pay_charge", { amount: new BN(7) })));
+  const cs = await closeChargeSessionIx({ session: key(1), wallet: key(2), rentPayer: key(3) });
+  assert.equal(hex(cs.data), hex(coder.instruction.encode("close_charge_session", {})));
+  // Event discriminators match the IDL (Charge and ChargeSession are read unchecked, so not in its accounts).
+  for (const name of ["ChargePaid", "ChargeRevoked", "ChargeCreated", "ChargeSessionOpened"]) {
+    const want = (idl.events as { name: string; discriminator: number[] }[]).find((x) => x.name === name)!.discriminator;
+    assert.deepEqual(Array.from(await anchorDiscriminator("event", name)), want, name);
+  }
+
   // Account order, signer and writable flags match the IDL for every instruction.
   type IdlAcc = { name: string; writable?: boolean; signer?: boolean; address?: string };
-  for (const [name, built] of [["agent_transfer", at], ["create_wallet", cw], ["init_config", ic], ["update_config", uc], ["execute", ex]] as const) {
+  for (const [name, built] of [["agent_transfer", at], ["create_wallet", cw], ["init_config", ic], ["update_config", uc], ["execute", ex], ["create_charge", cc], ["revoke_charge", rc], ["pay_charge", pc], ["agent_pay_charge", apc], ["close_charge_session", cs]] as const) {
     const accs: IdlAcc[] = idl.instructions.find((i: { name: string }) => i.name === name).accounts;
     assert.equal(built.keys.length, accs.length, name); // addPasskey has no remaining accounts
     accs.forEach((acc, i) => {

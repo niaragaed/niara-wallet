@@ -32,9 +32,6 @@ export function SettingsScreen({ session }: { session: Session }) {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<{ text: string; sig: string } | null>(null);
   const [pending, setPending] = useState<NeedsApproval | null>(null);
-  /** Open charges of the removed device signed again by this one (null: not done in this view). */
-  const [resigned, setResigned] = useState<number | null>(null);
-  const [resigning, setResigning] = useState(false);
 
   const apply = useCallback((w: WalletAccount | null) => {
     setWallet(w);
@@ -69,26 +66,18 @@ export function SettingsScreen({ session }: { session: Session }) {
     }
   }
 
-  /** Signs the device's open charges again with this device (prepareRemoval), then removes it. Never this device. */
+  /** Removes another device of the wallet (prepareRemoval refuses this device). */
   async function removeDevice(pubkey: Uint8Array) {
     if (!window.confirm(t.settings.removeConfirm)) return;
     const key = hex(pubkey);
-    setBusy(key);
     setError(null);
     setDone(null);
-    setResigned(null);
     let removal: { device: string };
     try {
-      setResigning(true);
-      const prepared = await prepareRemoval(session, pubkey);
-      setResigned(prepared.resigned);
-      removal = { device: prepared.device };
+      removal = await prepareRemoval(session, pubkey);
     } catch (e) {
-      setError(`${t.settings.resignFailed} ${errorText(e, t)}`);
-      setBusy(null);
+      setError(errorText(e, t));
       return;
-    } finally {
-      setResigning(false);
     }
     await run(key, { kind: "removePasskey", pubkey }, t.settings.removed, removal);
   }
@@ -112,12 +101,6 @@ export function SettingsScreen({ session }: { session: Session }) {
         </Notice>
       ) : null}
       {pending ? <CosignPanel pending={pending} /> : null}
-      {resigning ? <Notice kind="info">{t.settings.resigning}</Notice> : null}
-      {resigned !== null && resigned > 0 ? (
-        <Notice kind="info">
-          <span data-testid="settings-resigned" data-count={resigned}>{t.settings.resigned(resigned)}</span>
-        </Notice>
-      ) : null}
       {wallet.legacy ? <Notice kind="info">{t.settings.legacy}</Notice> : null}
 
       <Card title={t.settings.devices}>

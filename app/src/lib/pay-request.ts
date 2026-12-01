@@ -20,7 +20,7 @@ export const MAX_LABEL_LEN = 80;
 export const MAX_MESSAGE_LEN = 140;
 
 export class PayRequestError extends Error {
-  readonly code: "bad-recipient" | "bad-mint" | "bad-amount" | "bad-reference" | "bad-text" | "bad-account" | "not-a-wallet" | "no-usdt" | "insufficient-usdt" | "bad-mint-account" | "already-paid" | "rpc-unavailable";
+  readonly code: "bad-recipient" | "bad-mint" | "bad-amount" | "bad-reference" | "bad-text" | "bad-account" | "not-a-wallet" | "no-usdt" | "insufficient-usdt" | "bad-mint-account" | "already-paid" | "rpc-unavailable" | "charge-cancelled" | "charge-mismatch" | "not-a-charge";
   constructor(code: PayRequestError["code"], message: string) {
     super(message);
     this.code = code;

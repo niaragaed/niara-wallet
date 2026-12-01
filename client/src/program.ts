@@ -61,6 +61,17 @@ export async function aliasPda(handle: string, programId = PROGRAM_ID): Promise<
   return PublicKey.findProgramAddressSync([enc.encode("alias"), seed], programId)[0];
 }
 
+/** Charge PDA: ["charge", wallet, reference] (spec §15.6). Exists while the charge is open. */
+export function chargePda(wallet: PublicKey, reference: PublicKey, programId = PROGRAM_ID): PublicKey {
+  return PublicKey.findProgramAddressSync([enc.encode("charge"), wallet.toBytes(), reference.toBytes()], programId)[0];
+}
+
+/** Charges session PDA: ["charge_session", wallet, sha256(compressed P-256 session key)]. */
+export async function chargeSessionPda(wallet: PublicKey, sessionKey: Uint8Array, programId = PROGRAM_ID): Promise<PublicKey> {
+  if (sessionKey.length !== 33) throw new Error("session key: 33-byte compressed P-256 key");
+  return PublicKey.findProgramAddressSync([enc.encode("charge_session"), wallet.toBytes(), await sha256(sessionKey)], programId)[0];
+}
+
 export function eventAuthority(programId = PROGRAM_ID): PublicKey {
   return PublicKey.findProgramAddressSync([enc.encode("__event_authority")], programId)[0];
 }
@@ -132,7 +143,13 @@ export type WalletAction =
   | { kind: "revokeAgent"; agent: PublicKey }
   | { kind: "registerAlias"; handle: string }
   | { kind: "releaseAlias"; handle: string }
-  | { kind: "setPolicy"; threshold: number; solDailyAllowance: bigint; allowances: DailyAllowance[] };
+  | { kind: "setPolicy"; threshold: number; solDailyAllowance: bigint; allowances: DailyAllowance[] }
+  | { kind: "createCharge"; reference: PublicKey; mint: PublicKey; amount: bigint; labelHash: Uint8Array }
+  | { kind: "revokeCharge"; reference: PublicKey }
+  /** Pays `recipient`'s open charge: a token transfer for the approval rules and the daily allowance. */
+  | { kind: "payCharge"; recipient: PublicKey; reference: PublicKey; mint: PublicKey; amount: bigint }
+  /** `sessionKey`: 33-byte compressed P-256 key; `expiresAt` at most 12 hours away. */
+  | { kind: "openChargeSession"; sessionKey: Uint8Array; expiresAt: bigint };
 
 const VARIANT: Record<WalletAction["kind"], number> = {
   transferSol: 0,
@@ -147,6 +164,10 @@ const VARIANT: Record<WalletAction["kind"], number> = {
   registerAlias: 9,
   releaseAlias: 10,
   setPolicy: 11,
+  createCharge: 12,
+  revokeCharge: 13,
+  payCharge: 14,
+  openChargeSession: 15,
 };
 
 function writeLimits(w: Writer, l: AgentLimits): void {
@@ -192,6 +213,18 @@ export function encodeAction(a: WalletAction): Uint8Array {
     case "setPolicy":
       w.u8(a.threshold).u64(a.solDailyAllowance);
       w.vec(a.allowances, (w, h) => w.pubkey(h.mint).u64(h.amount));
+      break;
+    case "createCharge":
+      w.pubkey(a.reference).pubkey(a.mint).u64(a.amount).fixed(a.labelHash, 32);
+      break;
+    case "revokeCharge":
+      w.pubkey(a.reference);
+      break;
+    case "payCharge":
+      w.pubkey(a.recipient).pubkey(a.reference).pubkey(a.mint).u64(a.amount);
+      break;
+    case "openChargeSession":
+      w.fixed(a.sessionKey, 33).i64(a.expiresAt);
       break;
   }
   return w.finish();
@@ -241,7 +274,7 @@ export function requiredApprovals(p: ApprovalPolicy, a: WalletAction, nowSec = M
   if (threshold === 1) return 1;
   if (PROTECTED_KINDS.includes(a.kind)) return threshold;
   if (a.kind === "transferSol") return a.lamports <= allowanceLeft(p, null, nowSec).left ? 1 : threshold;
-  if (a.kind === "transferToken") return a.amount <= allowanceLeft(p, a.mint, nowSec).left ? 1 : threshold;
+  if (a.kind === "transferToken" || a.kind === "payCharge") return a.amount <= allowanceLeft(p, a.mint, nowSec).left ? 1 : threshold;
   return 1;
 }
 
@@ -276,17 +309,54 @@ export async function executePayloadHash(
   expiresAt: bigint,
   programId = PROGRAM_ID,
 ): Promise<Uint8Array> {
-  const actionBytes = encodeAction(action);
-  const data = new Writer()
+  return sha256(executePayloadPreimage(chainTag, wallet, action, nonce, expiresAt, programId));
+}
+
+/** The bytes whose sha256 is the execute payload hash (what a passkey assertion commits to). */
+export function executePayloadPreimage(
+  chainTag: string,
+  wallet: PublicKey,
+  action: WalletAction,
+  nonce: bigint,
+  expiresAt: bigint,
+  programId = PROGRAM_ID,
+): Uint8Array {
+  return new Writer()
     .bytes(EXECUTE_DOMAIN)
     .string(validateChainTag(chainTag))
     .pubkey(programId)
     .pubkey(wallet)
-    .vecBytes(actionBytes)
+    .vecBytes(encodeAction(action))
     .u64(nonce)
     .i64(expiresAt)
     .finish();
-  return sha256(data);
+}
+
+// ------------------------------------------------------------------ charges session
+
+export const CHARGE_SESSION_DOMAIN = enc.encode("niara-wallet:charge-session:v1");
+export const MAX_CHARGE_SESSION_SEC = 12 * 60 * 60;
+
+export type SessionOp =
+  | { op: "create"; reference: PublicKey; mint: PublicKey; amount: bigint; labelHash: Uint8Array }
+  | { op: "revoke"; reference: PublicKey };
+
+/**
+ * The 32 bytes a charges session key signs for one create or revoke (webauthn.rs,
+ * session_payload_hash): sha256(domain | u32 LE len(chainTag) | chainTag | program id | wallet |
+ * session key (33) | u64 LE nonce | u8 op | body).
+ */
+export async function sessionPayloadHash(chainTag: string, wallet: PublicKey, sessionKey: Uint8Array, nonce: bigint, op: SessionOp, programId = PROGRAM_ID): Promise<Uint8Array> {
+  const w = new Writer()
+    .bytes(CHARGE_SESSION_DOMAIN)
+    .string(validateChainTag(chainTag))
+    .pubkey(programId)
+    .pubkey(wallet)
+    .fixed(sessionKey, 33)
+    .u64(nonce);
+  if (op.op === "create") w.u8(1).pubkey(op.reference).pubkey(op.mint).u64(op.amount).fixed(op.labelHash, 32);
+  else w.u8(2).pubkey(op.reference);
+  return sha256(w.finish());
 }
 
 // ------------------------------------------------------------------ remaining accounts
@@ -304,7 +374,7 @@ export interface ActionAccounts {
   tokenProgram?: PublicKey;
   /** approve: mint of the token account. */
   mint?: PublicKey;
-  /** releaseAlias: who paid the alias rent (gets it back). */
+  /** releaseAlias, revokeCharge, payCharge: who paid the rent (gets it back). */
   rentPayer?: PublicKey;
 }
 
@@ -345,6 +415,22 @@ export async function actionRemainingAccounts(
       return [w(await aliasPda(a.handle, programId))];
     case "releaseAlias":
       return [w(await aliasPda(a.handle, programId)), w(need(acc.rentPayer, "rentPayer"))];
+    case "createCharge":
+      return [w(chargePda(wallet, a.reference, programId)), r(a.mint), r(a.reference)];
+    case "revokeCharge":
+      return [w(chargePda(wallet, a.reference, programId)), w(need(acc.rentPayer, "rentPayer")), r(a.reference)];
+    case "payCharge":
+      return [
+        w(chargePda(a.recipient, a.reference, programId)),
+        w(need(acc.rentPayer, "rentPayer")),
+        w(need(acc.source, "source")),
+        r(a.mint),
+        w(need(acc.destination, "destination")),
+        r(need(acc.tokenProgram, "tokenProgram")),
+        r(a.reference),
+      ];
+    case "openChargeSession":
+      return [w(await chargeSessionPda(wallet, a.sessionKey, programId))];
   }
 }
 
@@ -539,4 +625,283 @@ export async function agentTransferIx(p: {
     ],
     data: Buffer.from(data),
   });
+}
+
+// ------------------------------------------------------------------ charges (spec §15.6)
+
+/**
+ * create_charge by an agent (`signer` = the agent, `authority` = its policy) or by a charges session
+ * key (`signer` = `payer`, `authority` = the session account, with the session key's precompile
+ * signature in the same transaction).
+ */
+export async function createChargeIx(p: {
+  payer: PublicKey;
+  signer: PublicKey;
+  wallet: PublicKey;
+  authority: PublicKey;
+  reference: PublicKey;
+  mint: PublicKey;
+  amount: bigint;
+  labelHash: Uint8Array;
+  programId?: PublicKey;
+}): Promise<TransactionInstruction> {
+  const programId = p.programId ?? PROGRAM_ID;
+  const data = new Writer().bytes(await discriminator("create_charge")).u64(p.amount).fixed(p.labelHash, 32).finish();
+  return new TransactionInstruction({
+    programId,
+    keys: [
+      { pubkey: p.payer, isSigner: true, isWritable: true },
+      { pubkey: p.signer, isSigner: true, isWritable: false },
+      r(configPda(programId)),
+      r(p.wallet),
+      w(p.authority),
+      w(chargePda(p.wallet, p.reference, programId)),
+      r(p.mint),
+      r(p.reference),
+      r(SYSVAR_INSTRUCTIONS_PUBKEY),
+      r(SystemProgram.programId),
+      r(eventAuthority(programId)),
+      r(programId),
+    ],
+    data: Buffer.from(data),
+  });
+}
+
+/** revoke_charge by the agent that created it, or by a charges session key (any signer, normally the fee payer). */
+export async function revokeChargeIx(p: {
+  signer: PublicKey;
+  wallet: PublicKey;
+  authority: PublicKey;
+  reference: PublicKey;
+  rentPayer: PublicKey;
+  programId?: PublicKey;
+}): Promise<TransactionInstruction> {
+  const programId = p.programId ?? PROGRAM_ID;
+  return new TransactionInstruction({
+    programId,
+    keys: [
+      { pubkey: p.signer, isSigner: true, isWritable: false },
+      r(configPda(programId)),
+      r(p.wallet),
+      w(p.authority),
+      w(chargePda(p.wallet, p.reference, programId)),
+      w(p.rentPayer),
+      r(p.reference),
+      r(SYSVAR_INSTRUCTIONS_PUBKEY),
+      r(eventAuthority(programId)),
+      r(programId),
+    ],
+    data: Buffer.from(await discriminator("revoke_charge")),
+  });
+}
+
+/** pay_charge: `payer` signs and owns `source`; `destination` is a token account of the charging wallet. */
+export async function payChargeIx(p: {
+  payer: PublicKey;
+  wallet: PublicKey;
+  reference: PublicKey;
+  rentPayer: PublicKey;
+  mint: PublicKey;
+  source: PublicKey;
+  destination: PublicKey;
+  tokenProgram: PublicKey;
+  amount: bigint;
+  programId?: PublicKey;
+}): Promise<TransactionInstruction> {
+  const programId = p.programId ?? PROGRAM_ID;
+  return new TransactionInstruction({
+    programId,
+    keys: [
+      { pubkey: p.payer, isSigner: true, isWritable: false },
+      w(chargePda(p.wallet, p.reference, programId)),
+      w(p.rentPayer),
+      r(p.mint),
+      w(p.source),
+      w(p.destination),
+      r(p.reference),
+      r(p.tokenProgram),
+      r(eventAuthority(programId)),
+      r(programId),
+    ],
+    data: Buffer.from(new Writer().bytes(await discriminator("pay_charge")).u64(p.amount).finish()),
+  });
+}
+
+/** agent_pay_charge: the agent of `payerWallet` pays `wallet`'s open charge within its limits. */
+export async function agentPayChargeIx(p: {
+  agent: PublicKey;
+  payerWallet: PublicKey;
+  wallet: PublicKey;
+  reference: PublicKey;
+  rentPayer: PublicKey;
+  mint: PublicKey;
+  source: PublicKey;
+  destination: PublicKey;
+  tokenProgram: PublicKey;
+  amount: bigint;
+  programId?: PublicKey;
+}): Promise<TransactionInstruction> {
+  const programId = p.programId ?? PROGRAM_ID;
+  return new TransactionInstruction({
+    programId,
+    keys: [
+      { pubkey: p.agent, isSigner: true, isWritable: false },
+      r(p.payerWallet),
+      w(agentPda(p.payerWallet, p.agent, programId)),
+      w(chargePda(p.wallet, p.reference, programId)),
+      w(p.rentPayer),
+      r(p.mint),
+      w(p.source),
+      w(p.destination),
+      r(p.reference),
+      r(p.tokenProgram),
+      r(eventAuthority(programId)),
+      r(programId),
+    ],
+    data: Buffer.from(new Writer().bytes(await discriminator("agent_pay_charge")).u64(p.amount).finish()),
+  });
+}
+
+/** close_charge_session: anyone, once the session expired or its device was removed. */
+export async function closeChargeSessionIx(p: { session: PublicKey; wallet: PublicKey; rentPayer: PublicKey; programId?: PublicKey }): Promise<TransactionInstruction> {
+  const programId = p.programId ?? PROGRAM_ID;
+  return new TransactionInstruction({
+    programId,
+    keys: [w(p.session), r(p.wallet), w(p.rentPayer)],
+    data: Buffer.from(await discriminator("close_charge_session")),
+  });
+}
+
+/** Anchor discriminator of an instruction (`global:<name>`), an account (`account:<Name>`) or an event (`event:<Name>`). */
+export async function anchorDiscriminator(kind: "global" | "account" | "event", name: string): Promise<Uint8Array> {
+  return (await sha256(enc.encode(`${kind}:${name}`))).subarray(0, 8);
+}
+
+/** The `Charge` account (state.rs). */
+export interface ChargeAccount {
+  version: number;
+  wallet: PublicKey;
+  mint: PublicKey;
+  amount: bigint;
+  reference: PublicKey;
+  labelHash: Uint8Array;
+  createdAt: number;
+  /** 0 owner, 1 agent, 2 session. */
+  creatorKind: number;
+  creator: PublicKey;
+  rentPayer: PublicKey;
+  bump: number;
+}
+
+/** The `ChargeSession` account (state.rs). */
+export interface ChargeSessionAccount {
+  wallet: PublicKey;
+  sessionKey: Uint8Array;
+  passkey: Uint8Array;
+  expiresAt: number;
+  nonce: bigint;
+  rentPayer: PublicKey;
+  bump: number;
+}
+
+class Reader {
+  private o = 0;
+  private readonly d: Uint8Array;
+  constructor(d: Uint8Array) {
+    this.d = d;
+  }
+  take(n: number): Uint8Array {
+    if (this.o + n > this.d.length) throw new Error("account data too short");
+    const out = this.d.subarray(this.o, this.o + n);
+    this.o += n;
+    return out;
+  }
+  u8(): number {
+    return this.take(1)[0]!;
+  }
+  u64(): bigint {
+    const b = this.take(8);
+    return new DataView(b.buffer, b.byteOffset, 8).getBigUint64(0, true);
+  }
+  i64(): bigint {
+    const b = this.take(8);
+    return new DataView(b.buffer, b.byteOffset, 8).getBigInt64(0, true);
+  }
+  pubkey(): PublicKey {
+    return new PublicKey(this.take(32));
+  }
+}
+
+/** Decodes a `Charge` account's data (discriminator checked by the caller). */
+export function decodeChargeAccount(data: Uint8Array): ChargeAccount {
+  const r = new Reader(data.subarray(8));
+  return {
+    version: r.u8(),
+    wallet: r.pubkey(),
+    mint: r.pubkey(),
+    amount: r.u64(),
+    reference: r.pubkey(),
+    labelHash: Uint8Array.from(r.take(32)),
+    createdAt: Number(r.i64()),
+    creatorKind: r.u8(),
+    creator: r.pubkey(),
+    rentPayer: r.pubkey(),
+    bump: r.u8(),
+  };
+}
+
+/** Decodes a `ChargeSession` account's data (discriminator checked by the caller). */
+export function decodeChargeSessionAccount(data: Uint8Array): ChargeSessionAccount {
+  const r = new Reader(data.subarray(8));
+  return {
+    wallet: r.pubkey(),
+    sessionKey: Uint8Array.from(r.take(33)),
+    passkey: Uint8Array.from(r.take(33)),
+    expiresAt: Number(r.i64()),
+    nonce: r.u64(),
+    rentPayer: r.pubkey(),
+    bump: r.u8(),
+  };
+}
+
+/** ChargePaid / ChargeRevoked as emitted (events.rs). */
+export type ChargeClosedEvent =
+  | {
+      kind: "paid";
+      charge: PublicKey;
+      wallet: PublicKey;
+      reference: PublicKey;
+      mint: PublicKey;
+      amount: bigint;
+      labelHash: Uint8Array;
+      payer: PublicKey;
+      source: PublicKey;
+      destination: PublicKey;
+      /** 0 direct (pay_charge), 1 owner (execute), 2 agent. */
+      path: number;
+      createdAt: number;
+      paidAt: number;
+    }
+  | {
+      kind: "revoked";
+      charge: PublicKey;
+      wallet: PublicKey;
+      reference: PublicKey;
+      mint: PublicKey;
+      amount: bigint;
+      labelHash: Uint8Array;
+      /** 0 owner, 1 agent, 2 session. */
+      byKind: number;
+      by: PublicKey;
+      revokedAt: number;
+    };
+
+/** Decodes an event body (after its 8-byte discriminator) of ChargePaid or ChargeRevoked. */
+export function decodeChargeClosedEvent(kind: "paid" | "revoked", body: Uint8Array): ChargeClosedEvent {
+  const r = new Reader(body);
+  const head = { charge: r.pubkey(), wallet: r.pubkey(), reference: r.pubkey(), mint: r.pubkey(), amount: r.u64(), labelHash: Uint8Array.from(r.take(32)) };
+  if (kind === "paid") {
+    return { kind, ...head, payer: r.pubkey(), source: r.pubkey(), destination: r.pubkey(), path: r.u8(), createdAt: Number(r.i64()), paidAt: Number(r.i64()) };
+  }
+  return { kind, ...head, byKind: r.u8(), by: r.pubkey(), revokedAt: Number(r.i64()) };
 }

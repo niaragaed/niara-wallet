@@ -17,6 +17,8 @@ export const dynamic = "force-dynamic";
 
 /** Rent-paying owner actions (alias, agent policy) per wallet per UTC day. */
 const RENT_CAP_PER_DAY = 3;
+/** New charges and charges sessions per wallet per day whose rent the relayer advances (refunded when they close). */
+const CHARGE_RENT_CAP_PER_DAY = 20;
 /** Fee + the largest rent the relayer pays in one transaction (wallet + token account ~0.0036 SOL). */
 const MAX_SPEND_LAMPORTS = 10_000_000;
 const MAX_BODY_BYTES = 16_384;
@@ -38,6 +40,7 @@ export async function GET() {
     {
       relayer: relayer?.publicKey.toBase58() ?? null,
       rentActionsPerDay: RENT_CAP_PER_DAY,
+      chargeRentPerDay: CHARGE_RENT_CAP_PER_DAY,
       sharedRateLimits: sharedStore(),
     },
     { headers: { "Cache-Control": "no-store" } },
@@ -89,6 +92,17 @@ export async function POST(request: Request) {
     }
 
     const instructions = [...plan.instructions];
+    if (plan.chargeRent) {
+      // Charges and charges sessions: the rent comes back when they close; still capped per day.
+      const token = await acquireLock("relay", wallet, LOCK_TTL_SEC);
+      if (!token) return fail("busy", "Another request for this wallet is in progress", 409);
+      lock = { wallet, token };
+      const marker = await freeMarker(serverConnection(), "charge-rent", plan.wallet, CHARGE_RENT_CAP_PER_DAY);
+      if (!marker) {
+        return fail("daily-cap", `Daily limit reached: ${CHARGE_RENT_CAP_PER_DAY} new charges or charges sessions per wallet per day`, 429);
+      }
+      instructions.push(markerInstruction(relayer.publicKey, marker));
+    }
     if (plan.rentPaying) {
       // One rent-paying request per wallet at a time, across every server instance (Upstash).
       const token = await acquireLock("relay", wallet, LOCK_TTL_SEC);

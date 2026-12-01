@@ -88,9 +88,16 @@ export function describeTransaction(
         items.push({ ...base, type: "received", mint: ev.mint, amount: ev.amount, counterparty: ev.wallet, reference: ev.reference, agent: ev.agent });
       }
     }
+    if (ev.name === "ChargePaid") {
+      if (ev.payer.equals(wallet)) {
+        items.push({ ...base, type: "sent", mint: ev.mint, amount: ev.amount, counterparty: ev.wallet, reference: ev.reference });
+      } else if (ev.wallet.equals(wallet)) {
+        items.push({ ...base, type: "received", mint: ev.mint, amount: ev.amount, counterparty: ev.payer, reference: ev.reference });
+      }
+    }
     if (ev.name === "OwnerActionExecuted" && ev.wallet.equals(wallet)) {
       const kind = ACTION_KINDS[ev.kind];
-      if (kind && kind !== "transferSol" && kind !== "transferToken") items.push({ ...base, type: "action", kind });
+      if (kind && kind !== "transferSol" && kind !== "transferToken" && kind !== "payCharge") items.push({ ...base, type: "action", kind });
     }
   }
   if (items.some((i) => i.type === "sent" || i.type === "received" || i.type === "agent")) return items;

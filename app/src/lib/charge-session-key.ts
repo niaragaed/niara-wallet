@@ -3,15 +3,23 @@
 // device but cannot be read or exported, not even by this app's own code. It is kept in IndexedDB
 // (a CryptoKey survives there as an opaque handle), keyed by wallet, with the passkey's delegation.
 // Without IndexedDB (a private window, blocked storage) the key lives in memory for this page only.
+//
+// The key is registered on-chain as a charge-only key (execute OpenChargeSession, one passkey tap):
+// the program then accepts its signature, through the secp256r1 precompile, for create_charge and
+// revoke_charge of this wallet until the session ends. It can never move funds.
 import { hex } from "./bytes.ts";
 import type { SessionDelegation } from "./charges.ts";
+import { normalizeLowS } from "./niara.ts";
 
 export interface ChargeSessionKey {
   wallet: string;
   privateKey: CryptoKey;
   /** Uncompressed public key (65 bytes), hex. */
   publicKey: string;
-  delegation: SessionDelegation;
+  /** Compressed public key (33 bytes), hex: what the program stores and the precompile verifies. */
+  compressed: string;
+  /** v2: the on-chain registration (an older key, delegated off-chain, is not used any more). */
+  delegation: Extract<SessionDelegation, { v: 2 }>;
 }
 
 /** A session key with less than this left is replaced rather than used. */
@@ -61,6 +69,11 @@ export async function signWithSessionKey(privateKey: CryptoKey, message: Uint8Ar
   return new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, privateKey, message as BufferSource));
 }
 
+/** The same, with S normalized to the low half: the form the secp256r1 precompile accepts. */
+export async function signForPrecompile(privateKey: CryptoKey, message: Uint8Array): Promise<Uint8Array> {
+  return normalizeLowS(await signWithSessionKey(privateKey, message));
+}
+
 export async function saveSessionKey(k: ChargeSessionKey): Promise<void> {
   memory.set(k.wallet, k);
   await tx("readwrite", (s) => s.put(k, k.wallet));
@@ -69,7 +82,7 @@ export async function saveSessionKey(k: ChargeSessionKey): Promise<void> {
 /** This wallet's session key, if one is stored and still valid for at least a minute. */
 export async function loadSessionKey(wallet: string, nowSec: number): Promise<ChargeSessionKey | null> {
   const k = memory.get(wallet) ?? (await tx<ChargeSessionKey | undefined>("readonly", (s) => s.get(wallet))) ?? null;
-  if (!k || !(k.privateKey instanceof CryptoKey) || k.delegation.expiresAt - SESSION_KEY_MARGIN_SEC <= nowSec) return null;
+  if (!k || !(k.privateKey instanceof CryptoKey) || k.delegation?.v !== 2 || k.delegation.expiresAt - SESSION_KEY_MARGIN_SEC <= nowSec) return null;
   return k;
 }
 

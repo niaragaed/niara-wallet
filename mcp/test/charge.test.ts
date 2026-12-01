@@ -25,7 +25,7 @@ test("create_charge refuses a charge with no amount or an amount of zero or less
   }
 });
 
-// ---- point 3: create_charge fails closed
+// ---- on-chain charges: create_charge creates the charge with the agent's key; check_payment reads the chain
 
 import { PublicKey } from "@solana/web3.js";
 import { DISC } from "../../app/src/lib/accounts.ts";
@@ -36,18 +36,20 @@ import { PROGRAM_ID } from "../../client/src/index.ts";
 const u32 = (n: number) => Uint8Array.from([n & 255, (n >> 8) & 255, (n >> 16) & 255, n >>> 24]);
 const walletKey = Keypair.generate().publicKey;
 const walletData = concat(DISC.wallet, new Uint8Array(32), u32(1), Uint8Array.of(2), new Uint8Array(32), new Uint8Array(32), new Uint8Array(8), Uint8Array.of(255), Uint8Array.of(1), new Uint8Array(24), u32(0));
-/** Devnet, one Niara wallet; any other account is missing. */
+/** Devnet, one Niara wallet and nothing else; no transaction history. */
 const devnet = {
   getGenesisHash: async () => DEVNET_GENESIS_HASH,
   getAccountInfo: async (k: PublicKey) => (k.equals(walletKey) ? { owner: PROGRAM_ID, data: Buffer.from(walletData), lamports: 1, executable: false } : null),
+  getSignaturesForAddress: async () => [],
+  getBalance: async () => 1_000_000_000,
 } as unknown as Connection;
 
-function withApp(app: (path: string, body: unknown) => Response | Promise<Response>) {
+function withApp(app: (path: string, body: unknown) => Response | Promise<Response>, connection: Connection = devnet) {
   const requests: string[] = [];
   const a = new NiaraAgent({
     settings: loadSettings({ NIARA_APP_URL: "http://localhost:3000", NIARA_WALLET: walletKey.toBase58() } as unknown as NodeJS.ProcessEnv),
     keypair: Keypair.generate(),
-    connection: devnet,
+    connection,
     fetch: (async (url: string, init?: RequestInit) => {
       const path = new URL(url).pathname;
       requests.push(path);
@@ -57,56 +59,44 @@ function withApp(app: (path: string, body: unknown) => Response | Promise<Respon
   return { agent: a, requests };
 }
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-const nonceOk = () => json(200, { ok: true, nonce: "A".repeat(43), chainTag: "solana:devnet" });
 
-test("create_charge fails closed: no link and no QR when the charge cannot be registered", async () => {
-  const cases: [string, (path: string) => Response | Promise<Response>, RegExp][] = [
-    ["app unreachable", () => Promise.reject(new TypeError("fetch failed")), /could not be reached/],
-    ["nonce refused", () => json(503, { ok: false, error: "The charges service could not answer; try again" }), /did not answer/],
-    ["agent not active", (p) => (p.endsWith("/nonce") ? nonceOk() : json(400, { ok: false, code: "refused", error: "this agent is revoked" })), /refused it \(this agent is revoked\)/],
-    ["signature refused", (p) => (p.endsWith("/nonce") ? nonceOk() : json(400, { ok: false, code: "refused", error: "the agent's signature is not valid" })), /signature is not valid/],
-  ];
-  for (const [what, app, why] of cases) {
-    const { agent: a, requests } = withApp(app);
-    await assert.rejects(
-      () => a.createCharge({ amount: "5", note: "test" }),
-      (e: unknown) => e instanceof ConnectorError && /The charge was not created/.test(e.message) && why.test(e.message) && /No payment link or QR code/.test(e.message) && !/solana:/.test(e.message),
-      what,
-    );
-    assert.ok(requests.includes("/api/charges/nonce"), what);
+test("create_charge refuses SOL and other tokens: a charge is test USDT; any amount is a deposit to the address", async () => {
+  const { agent: a, requests } = withApp(() => json(500, {}));
+  for (const mint of ["SOL", Keypair.generate().publicKey.toBase58()]) {
+    await assert.rejects(() => a.createCharge({ amount: "1", mint }), (e: unknown) => e instanceof ConnectorError && /USDT/.test(e.message) && /deposit/.test(e.message), mint);
   }
+  assert.deepEqual(requests, []);
 });
 
-test("create_charge signs the registration with the agent key and the signer's time before returning the link", async () => {
-  let sent: Record<string, unknown> | null = null;
-  const { agent: a } = withApp((p, body) => {
-    if (p.endsWith("/nonce")) return nonceOk();
-    sent = body as Record<string, unknown>;
-    return json(200, { ok: true, charge: {} });
-  });
-  // The USDT account lookup after registration has no account here: the result carries a warning, not an error.
-  const out = await a.createCharge({ amount: "0.5", mint: "SOL" });
-  assert.ok(sent);
-  const s = sent as Record<string, any>;
-  assert.equal(s.wallet, walletKey.toBase58());
-  assert.equal(s.fields.amount, "500000000");
-  assert.equal(s.fields.mint, null);
-  assert.equal(s.proof.kind, "agent");
-  assert.ok(Math.abs(s.at - Date.now() / 1000) < 60);
-  assert.equal(out.data.registered, true);
-  assert.equal(out.data.reference, s.fields.reference);
-  assert.match(String(out.data.chargeLink), /\/c\//);
+test("create_charge fails closed: when the program refuses it, no link and no QR", async () => {
+  const refusing = {
+    ...devnet,
+    getAccountInfo: async (k: PublicKey) =>
+      k.equals(walletKey) ? { owner: PROGRAM_ID, data: Buffer.from(walletData), lamports: 1, executable: false } : k.toBase58() === "8iWQ7VxYrkUv471vEoZ664eLwDzWinPiCJpRvcTUA24y" ? { owner: new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"), data: Buffer.from(concat(new Uint8Array(44), Uint8Array.of(6), Uint8Array.of(1), new Uint8Array(36))), lamports: 1, executable: false } : null,
+    getLatestBlockhash: async () => ({ blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 1 }),
+    simulateTransaction: async () => ({ value: { err: { InstructionError: [0, { Custom: 6039 }] }, logs: ["Program log: AnchorError occurred. Error Code: InvalidChargeAuthority. Error Number: 6059. Error Message: Not an agent policy or charge session of this wallet."] } }),
+    sendRawTransaction: async () => {
+      throw new Error("nothing may be sent");
+    },
+  } as unknown as Connection;
+  const { agent: a, requests } = withApp(() => json(500, {}), refusing);
+  await assert.rejects(
+    () => a.createCharge({ amount: "5", note: "test" }),
+    (e: unknown) => e instanceof ConnectorError && /The charge was not created/.test(e.message) && /No payment link or QR code/.test(e.message) && !/solana:/.test(e.message),
+  );
+  assert.deepEqual(requests, [], "nothing is listed when nothing was created");
 });
 
-// ---- phase 1, item 2: a record with no proof is never payable
-
-test("check_payment says a charge with no proof must be created again, and looks up no payment", async () => {
+test("check_payment reads the chain: an old (store-only) charge must be created again; anything else unknown", async () => {
   const reference = Keypair.generate().publicKey.toBase58();
-  const unsigned = { v: 1, reference, wallet: walletKey.toBase58(), amount: "5000000", mint: "8iWQ7VxYrkUv471vEoZ664eLwDzWinPiCJpRvcTUA24y", decimals: 6, label: "", message: "", createdAt: 1_800_000_000, created: null, revokedAt: null, revocation: null, status: "open" };
-  const { agent: a, requests } = withApp((path) => (path === `/api/charges/${reference}` ? json(200, { ok: true, charge: unsigned }) : json(404, { ok: false })));
-  // `devnet` has no getSignaturesForAddress: a payment lookup would throw.
+  const old = { v: 2, reference, wallet: walletKey.toBase58(), label: "", message: "", old: { amount: "5000000", mint: "8iWQ7VxYrkUv471vEoZ664eLwDzWinPiCJpRvcTUA24y", decimals: 6, createdAt: 1_800_000_000 } };
+  const { agent: a } = withApp((path) => (path === `/api/charges/${reference}` ? json(200, { ok: true, charge: old, state: null }) : json(404, { ok: false })));
   const out = await a.checkPayment(reference);
-  assert.match(out.text, /^THIS CHARGE MUST BE CREATED AGAIN\./);
-  assert.deepEqual(out.data, { found: false, mustBeCreatedAgain: true });
-  assert.deepEqual(requests, [`/api/charges/${reference}`]);
+  assert.match(out.text, /^OLD CHARGE: CREATE IT AGAIN\./);
+  assert.deepEqual(out.data, { found: false, state: "old", mustBeCreatedAgain: true });
+
+  const { agent: b } = withApp(() => json(404, { ok: false }));
+  const unknown = await b.checkPayment(Keypair.generate().publicKey.toBase58());
+  assert.match(unknown.text, /^UNKNOWN CHARGE/);
+  assert.equal(unknown.data.found, false);
 });

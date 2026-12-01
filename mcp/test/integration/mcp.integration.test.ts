@@ -36,10 +36,12 @@ import {
   type TestWallet,
 } from "./helpers.ts";
 import { terminalQr } from "../../src/qr.ts";
-import { ChargeError, chargeMessage, publicView, validateFields, type ChargeRecord } from "../../../app/src/lib/charges.ts";
-import { checkRecord, parseProof, verifyWriteProof } from "../../../app/src/lib/charge-verify.ts";
-import { toBase64Url } from "../../../app/src/lib/bytes.ts";
-import { DEVNET_CHAIN_TAG } from "../../../client/src/index.ts";
+import { publicView, validateLabel, type ChargeIndex } from "../../../app/src/lib/charges.ts";
+import { chargeState, labelHash, labelMatches, readCharge } from "../../../app/src/lib/charge-chain.ts";
+import { buildPayTransaction } from "../../../app/src/lib/server/pay-transaction.ts";
+import { PayRequestError } from "../../../app/src/lib/pay-request.ts";
+import { encodeTransactionRequest } from "../../../app/src/lib/pay-request.ts";
+import { Transaction } from "@solana/web3.js";
 
 /** The `a` request of an /approve#a=... link. */
 const fragmentParam = (url: string) => new URLSearchParams(new URL(url).hash.slice(1)).get("a")!;
@@ -47,40 +49,29 @@ const fragmentParam = (url: string) => new URLSearchParams(new URL(url).hash.sli
 /**
  * A stand-in for the app's short-link routes (POST /api/short, GET /a/<id>), built on the same library
  * the app uses. `shortDown` makes /api/short fail, as an unreachable app would.
- * And for the charge routes (POST /api/charges/nonce, POST /api/charges, GET /api/charges/<reference>):
- * the agent's signature and its on-chain policy are checked with the app's own verifier
- * (lib/charge-verify.ts) against the local validator. `chargesDown` makes them fail.
+ * And for the charge list routes (POST /api/charges, GET /api/charges/<reference>): a charge is listed
+ * only when it is open on-chain with exactly that label (the app's own rule, lib/charge-chain.ts),
+ * read from the local validator. `chargesDown` makes them fail.
  */
 const shortLinks = new Map<string, ShortTarget>();
 let shortDown = false;
 let chargesDown = false;
-const chargeNonces = new Set<string>();
-const chargeRecords = new Map<string, ChargeRecord>();
+const chargeList = new Map<string, ChargeIndex>();
 async function chargeRoute(method: string, pathname: string, body: Record<string, any>): Promise<[number, unknown]> {
   if (chargesDown) return [503, { ok: false, error: "The charges service could not answer; try again" }];
-  if (method === "POST" && pathname === "/api/charges/nonce") {
-    const nonce = toBase64Url(Keypair.generate().publicKey.toBytes());
-    chargeNonces.add(nonce);
-    return [200, { ok: true, nonce, chainTag: DEVNET_CHAIN_TAG }];
-  }
   if (method === "POST" && pathname === "/api/charges") {
-    try {
-      const fields = validateFields(body.fields);
-      const w = new PublicKey(body.wallet);
-      if (!chargeNonces.delete(body.nonce)) throw new ChargeError("this approval was already used or has expired");
-      const message = chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet: w, action: "create", fields, nonce: body.nonce, at: body.at });
-      const now = Math.floor(Date.now() / 1000);
-      const by = await verifyWriteProof(c, w, message, parseProof(body.proof), { allowAgent: true, allowSession: false, activeAt: now });
-      const record: ChargeRecord = { v: 2, ...fields, wallet: w.toBase58(), createdAt: body.at, createdBy: by, created: { message: toBase64Url(message), nonce: body.nonce, at: body.at, proof: body.proof }, revokedAt: null, deletedAt: null, final: null };
-      chargeRecords.set(fields.reference, record);
-      return [200, { ok: true, charge: record }];
-    } catch (e) {
-      if (e instanceof ChargeError) return [400, { ok: false, code: "refused", error: e.message }];
-      throw e;
-    }
+    const w = new PublicKey(body.wallet);
+    const ref = new PublicKey(body.reference);
+    const { label, message } = validateLabel(body);
+    const open = await readCharge(c, w, ref);
+    if (!open) return [409, { ok: false, code: "not-on-chain", error: "This charge is not open on-chain" }];
+    if (!(await labelMatches(open.labelHash, label, message))) return [409, { ok: false, code: "label-mismatch", error: "label mismatch" }];
+    const entry: ChargeIndex = { v: 3, reference: ref.toBase58(), wallet: w.toBase58(), label, message, listedAt: Math.floor(Date.now() / 1000), deletedAt: null };
+    chargeList.set(entry.reference, entry);
+    return [200, { ok: true, charge: entry }];
   }
-  const r = method === "GET" && pathname.startsWith("/api/charges/") ? chargeRecords.get(pathname.slice("/api/charges/".length)) : undefined;
-  return r ? [200, { ok: true, charge: publicView(r) }] : [404, { ok: false, code: "not-found", error: "No such charge" }];
+  const r = method === "GET" && pathname.startsWith("/api/charges/") ? chargeList.get(pathname.slice("/api/charges/".length)) : undefined;
+  return r ? [200, { ok: true, charge: publicView(r), state: null }] : [404, { ok: false, code: "not-found", error: "No such charge" }];
 }
 const app: Server = createServer((req, res) => {
   const chunks: Buffer[] = [];
@@ -322,14 +313,26 @@ test("when the app cannot make a short link, the full approval link is used", as
   }
 });
 
-test("create_charge returns the /api/pay transaction request and a QR for USDT, with the transfer link as a second field; check_payment sees the payment", async () => {
+/** The payer's wallet (Phantom) asks the app for the transaction, signs and sends it. */
+async function payByRequest(url: string, from: Keypair): Promise<string> {
+  const params = parsePayParams(transactionRequestLink(url)!.searchParams);
+  const built = await buildPayTransaction(c, params, from.publicKey);
+  const tx = Transaction.from(Buffer.from(built.transaction, "base64"));
+  tx.partialSign(from);
+  const sig = await c.sendRawTransaction(tx.serialize());
+  await c.confirmTransaction(sig, "confirmed");
+  return sig;
+}
+
+test("create_charge creates the charge on-chain with the agent's key and returns only the transaction request; it is paid once", async () => {
   const res = (await client.callTool({ name: "create_charge", arguments: { amount: "12.5", note: "coffee" } })) as {
     content: { type: string; data?: string; mimeType?: string; text?: string }[];
     structuredContent: Record<string, any>;
   };
   const d = res.structuredContent;
-  // Primary: solana:<url-encoded <app>/api/pay?...>, as the app's Charge screen builds it.
+  // The only link: solana:<url-encoded <app>/api/pay?...>, as the app's Charge screen builds it.
   assert.equal(d.kind, "transaction-request");
+  assert.equal(d.transferUrl, undefined, "no transfer link for a charge");
   assert.ok(d.url.startsWith(`solana:${encodeURIComponent(`${APP}/api/pay?`)}`), d.url);
   const link = transactionRequestLink(d.url)!;
   assert.ok(isOwnPayLink(link, [APP]));
@@ -346,110 +349,100 @@ test("create_charge returns the /api/pay transaction request and a QR for USDT, 
   const qr = await terminalQr(d.url);
   assert.ok(res.content.some((p) => p.type === "text" && p.text!.includes(qr)));
   assert.ok(!JSON.stringify(d).includes(qr), "the text QR is not in the structured data");
-  // Secondary: the plain transfer request.
-  const req = parseSolanaPayUrl(d.transferUrl);
-  assert.ok(req.recipient.equals(wallet.address));
-  assert.equal(req.amount, "12.5");
-  assert.ok(req.splToken!.equals(USDT_MINT));
-  assert.equal(req.references.length, 1);
-  assert.equal(req.references[0]!.toBase58(), d.reference);
-  assert.equal(req.message, "coffee");
-  assert.match(res.content.find((p) => p.type === "text")!.text!, /transaction request[\s\S]*Transfer link/);
+  assert.doesNotMatch(res.content.find((p) => p.type === "text")!.text!, /Transfer link/);
   assert.match(d.qrPngDataUrl, /^data:image\/png;base64,/);
   const image = res.content.find((p) => p.type === "image")!;
   assert.equal(image.mimeType, "image/png");
-  assert.equal(Buffer.from(image.data!, "base64").subarray(1, 4).toString(), "PNG");
 
-  // Registered in the owner's list, signed by the agent, and verifiable by any reader against the chain.
-  assert.equal(d.registered, true);
+  // On-chain: created by the agent, which paid the rent; listed with its label.
+  const onChain = (await readCharge(c, wallet.address, new PublicKey(d.reference)))!;
+  assert.equal(onChain.amount, USDT(12.5));
+  assert.equal(onChain.creatorKind, 1);
+  assert.ok(onChain.creator.equals(agent) && onChain.rentPayer.equals(agent));
+  assert.ok(await labelMatches(onChain.labelHash, "Niara Wallet", "coffee"));
+  assert.equal(d.listed, true);
   assert.equal(d.chargeLink, `${APP}/c/${d.reference}`);
-  const record = chargeRecords.get(d.reference)!;
-  assert.deepEqual(record.createdBy, { kind: "agent", agent: agent.toBase58() });
-  assert.equal(record.amount, USDT(12.5).toString());
-  assert.equal((await checkRecord(c, publicView(record))).create, "verified");
+  assert.equal(chargeList.get(d.reference)?.message, "coffee");
 
   const unpaid = await call("check_payment", { reference: d.reference });
   assert.equal(unpaid.data.found, false);
+  assert.equal(unpaid.data.state, "open");
 
-  await payWithReference(c, outsider, wallet.address, USDT(12.5), req.references[0]!);
+  const agentBefore = await c.getBalance(agent);
+  const sig = await payByRequest(d.url, outsider);
   const paid = await call("check_payment", { reference: d.reference });
   assert.equal(paid.data.found, true, paid.text);
+  assert.equal(paid.data.state, "paid");
   assert.equal(paid.data.amount, "12.5");
   assert.equal(paid.data.asset, "USDT");
   assert.equal(paid.data.from, outsider.publicKey.toBase58());
-  assert.equal(paid.data.matchesCharge, true);
-  assert.match(paid.data.signature, /^[1-9A-HJ-NP-Za-km-z]{80,90}$/);
+  assert.equal(paid.data.signature, sig);
+  assert.ok((await c.getBalance(agent)) > agentBefore, "the rent went back to the agent");
+
+  // Paying again: the app builds nothing, and the program refuses a replayed pay_charge.
+  await assert.rejects(buildPayTransaction(c, pay, outsider.publicKey), (e: unknown) => e instanceof PayRequestError && e.code === "already-paid");
 });
 
-test("SOL charges keep the transfer link", async () => {
-  const d = (await call("create_charge", { amount: "0.25", mint: "SOL" })).data;
-  assert.equal(d.kind, "transfer-request");
-  assert.equal(d.url, d.transferUrl);
-  const req = parseSolanaPayUrl(d.url);
-  assert.ok(req.recipient.equals(wallet.address));
-  assert.equal(req.splToken, undefined);
-  assert.equal(req.amount, "0.25");
-  assert.equal(req.references[0]!.toBase58(), d.reference);
+test("create_charge is test USDT only: SOL is refused (any amount or SOL is a deposit to the address)", async () => {
+  const r = await call("create_charge", { amount: "0.25", mint: "SOL" });
+  assert.equal(r.isError, true);
+  assert.match(r.text, /deposit/);
 });
 
-test("check_payment does not count a transaction that uses the reference without paying the wallet", async () => {
+test("a plain transfer with the reference is a deposit: the charge stays open", async () => {
   const d = (await call("create_charge", { amount: "3" })).data;
-  const bystander = Keypair.generate();
-  await mintUsdt(c, payer, loadKeypair(authorityPath!), bystander.publicKey, 1n); // gives the bystander a USDT account
-  await payWithReference(c, outsider, bystander.publicKey, USDT(3), new PublicKey(d.reference));
-  assert.equal((await c.getSignaturesForAddress(new PublicKey(d.reference))).length, 1);
+  await payWithReference(c, outsider, wallet.address, USDT(3), new PublicKey(d.reference));
   const r = await call("check_payment", { reference: d.reference });
   assert.equal(r.data.found, false);
-  assert.match(r.text, /Reference used, payment not valid/);
+  assert.equal(r.data.state, "open");
+  // Only pay_charge closes it.
+  await payByRequest(d.url, outsider);
+  assert.equal((await call("check_payment", { reference: d.reference })).data.state, "paid");
 });
 
-test("a charge paid twice is reported as paid more than once, with both payments and the total", async () => {
-  const d = (await call("create_charge", { amount: "4" })).data;
-  const ref = new PublicKey(d.reference);
-  await payWithReference(c, outsider, wallet.address, USDT(4), ref);
-  const once = await call("check_payment", { reference: d.reference });
-  assert.equal(once.data.found, true);
-  assert.notEqual(once.data.paidMoreThanOnce, true);
-  await payWithReference(c, outsider, wallet.address, USDT(4), ref);
-  const r = await call("check_payment", { reference: d.reference });
-  assert.equal(r.data.found, true, r.text);
-  assert.equal(r.data.paidMoreThanOnce, true);
-  assert.equal(r.data.paymentCount, 2);
-  assert.equal(r.data.total, "8 USDT");
-  assert.equal(r.data.payments.length, 2);
-  assert.equal(new Set(r.data.payments.map((x: any) => x.signature)).size, 2);
-  for (const x of r.data.payments) {
-    assert.equal(x.amount, "4");
-    assert.equal(x.from, outsider.publicKey.toBase58());
-    assert.ok(r.text.includes(x.signature));
-  }
-  assert.match(r.text, /PAID MORE THAN ONCE[\s\S]*Total received: 8 USDT/);
+test("the wallet's agent pays another Niara wallet's charge with agent_pay_charge, once; over its limits the owner pays it in the app", async () => {
+  // Earlier tests spent 24.5 of the agent's 25 USDT daily cap.
+  const merchant = await createWallet(c, payer);
+  const charge = async (amount: number) => {
+    const reference = Keypair.generate().publicKey;
+    await ownerExecute(c, payer, merchant, { kind: "createCharge", reference, mint: USDT_MINT, amount: USDT(amount), labelHash: await labelHash("shop", "") });
+    return { reference, url: encodeTransactionRequest(APP, { recipient: merchant.address, amount: USDT(amount), reference, label: "shop" }) };
+  };
+
+  // Over the daily cap: no approval link for a plain transfer (it would only be a deposit); the charge link instead.
+  const big = await charge(2);
+  const over = await call("pay", { target: big.url, amount: "2" });
+  assert.equal(over.isError, true);
+  assert.equal(over.data.status, "approval_required");
+  assert.equal(over.data.chargeLink, `${APP}/c/${big.reference.toBase58()}`);
+  assert.equal(over.data.approvalLink, undefined);
+  assert.equal((await chargeState(c, merchant.address, big.reference)).state, "open");
+
+  const small = await charge(0.5);
+  const before = await usdtBalance(c, wallet.address);
+  const r = await call("pay", { target: small.url, amount: "0.5" });
+  assert.ok(!r.isError, r.text);
+  assert.equal(r.data.status, "sent");
+  assert.equal(await usdtBalance(c, merchant.address), USDT(0.5));
+  assert.equal(await usdtBalance(c, wallet.address), before - USDT(0.5));
+  const s = await chargeState(c, merchant.address, small.reference);
+  assert.equal(s.state, "paid");
+  assert.ok(s.state === "paid" && s.path === 2 && s.payer.equals(wallet.address));
+  // Again: refused before anything is sent.
+  const again = await call("pay", { target: small.url, amount: "0.5" });
+  assert.equal(again.isError, true);
+  assert.equal(again.data.reason, "already-paid");
+  assert.equal(await usdtBalance(c, wallet.address), before - USDT(0.5));
 });
 
-test("an underpaid charge is not paid: reference used, payment not valid, and the charge stays open", async () => {
-  const d = (await call("create_charge", { amount: "8" })).data;
-  await payWithReference(c, outsider, wallet.address, USDT(2), new PublicKey(d.reference));
-  const r = await call("check_payment", { reference: d.reference });
-  assert.equal(r.data.found, false);
-  assert.equal(r.data.transactionsWithoutCredit, 1);
-  assert.match(r.text, /Reference used, payment not valid/);
-  // The exact amount still closes it.
-  await payWithReference(c, outsider, wallet.address, USDT(8), new PublicKey(d.reference));
-  const paid = await call("check_payment", { reference: d.reference });
-  assert.equal(paid.data.found, true, paid.text);
-  assert.equal(paid.data.paidMoreThanOnce, false);
-});
-
-test("create_charge fails closed when the app cannot register the charge: an error, no link and no QR", async () => {
+test("when the app cannot list the charge, it is still on-chain and payable, with a warning", async () => {
   chargesDown = true;
   try {
-    const res = (await client.callTool({ name: "create_charge", arguments: { amount: "6" } })) as { isError?: boolean; content: { type: string; text?: string }[]; structuredContent?: Record<string, any> };
-    assert.equal(res.isError, true);
-    const text = res.content.filter((p) => p.type === "text").map((p) => p.text).join("\n");
-    assert.match(text, /The charge was not created/);
-    assert.ok(!text.includes("solana:"), text);
-    assert.ok(!res.content.some((p) => p.type === "image"), "no QR image");
-    assert.equal(res.structuredContent?.url, undefined);
+    const r = await call("create_charge", { amount: "6" });
+    assert.ok(!r.isError, r.text);
+    assert.equal(r.data.listed, false);
+    assert.match(r.text, /not in the owner's charge list yet/);
+    assert.ok(await readCharge(c, wallet.address, new PublicKey(r.data.reference)));
   } finally {
     chargesDown = false;
   }
@@ -523,9 +516,9 @@ test("revoked agent: refused, nothing moves, and no approval link", async () => 
   const status = await call("wallet_status");
   assert.equal(status.data.policy.revoked, true);
 
-  // create_charge fails closed: the app refuses a revoked agent, so no link or QR is returned.
+  // create_charge fails closed: the program refuses a revoked agent, so no link or QR is returned.
   const charge = await call("create_charge", { amount: "2" });
   assert.equal(charge.isError, true);
-  assert.match(charge.text, /The charge was not created[\s\S]*this agent is revoked/);
+  assert.match(charge.text, /The charge was not created[\s\S]*AgentRevoked/);
   assert.equal(charge.data.url, undefined);
 });

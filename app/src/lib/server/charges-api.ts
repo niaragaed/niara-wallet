@@ -1,36 +1,26 @@
 // The logic behind /api/charges/*, kept out of the route files so it is tested with a fake chain.
-// See lib/charges.ts for the rules: no expiry, writes proved by the wallet's own keys (and stored
-// with their proof, so readers can check them: lib/charge-verify.ts), reading through a 12-hour
-// session opened by one passkey.
+// Charges live on-chain (lib/charges.ts, lib/charge-chain.ts); the store keeps the owner's list
+// index and the label and message, listed only once the chain shows the charge with that label's
+// hash. Reading the list takes the 12-hour session: the session key registered on-chain by one
+// passkey tap proves it holds the key, and the server sets an httpOnly cookie until it expires.
 import "server-only";
 import { PublicKey, type Connection } from "@solana/web3.js";
-import {
-  CHARGE_CLOCK_SKEW_SEC,
-  CHARGE_SESSION_TTL_SEC,
-  ChargeError,
-  chargeMessage,
-  chargeStatus,
-  finalFor,
-  parseKey,
-  publicView,
-  validateFields,
-  type ChargeAction,
-  type ChargeRecord,
-  type SignedWrite,
-} from "../charges.ts";
-import { checkRecord, parseDelegation, parseProof, verifiedStatus, verifyDelegation, verifyWriteProof } from "../charge-verify.ts";
-import { toBase64Url } from "../bytes.ts";
-import { DEVNET_CHAIN_TAG } from "../niara.ts";
-import { verifyPayment, type PaymentVerdict } from "../payment-proof.ts";
+import { p256 } from "@noble/curves/nist";
+import { ChargeError, isOldCharge, listProofMessage, parseKey, publicView, validateLabel, type ChargeIndex } from "../charges.ts";
+import { chargeState, labelMatches, readCharge, stateJson } from "../charge-chain.ts";
+import { parseProof, verifyWriteProof, deviceKeys } from "../charge-verify.ts";
+import { equalBytes, fromBase64Url, fromHex, toBase64Url } from "../bytes.ts";
+import { DEVNET_CHAIN_TAG, PROGRAM_ID, chargeSessionPda, decodeChargeSessionAccount, sha256 } from "../niara.ts";
+import { DISC } from "../accounts.ts";
 import { consumeNonce, deleteContact, getCharge, insertCharge, issueNonce, listAgentNames, listCharges, listContacts, saveAgentName, saveCharge, saveContact } from "./charge-store.ts";
 import { MAX_CONTACTS, contactMessage, parseContactId, validateContactFields, type Contact } from "../contacts.ts";
 import { agentNameMessage, validateAgentName, type AgentName } from "../agent-names.ts";
-import { tokenProgramOf } from "./payment.ts";
+import { CHARGE_CLOCK_SKEW_SEC } from "../charges.ts";
 
 export interface ApiResult {
   status: number;
   body: Record<string, unknown>;
-  /** The wallet whose owner just proved control with a passkey (the route then opens a session). */
+  /** The wallet whose owner just proved control (the route then opens a session). */
   ownerWallet?: string;
   /** When that session ends (default: 12 hours from now). */
   sessionExpiresAt?: number;
@@ -56,150 +46,87 @@ function signedAt(deps: Deps, v: unknown): number {
   return v;
 }
 
-/** Checks nonce and proof for `action` on `wallet`, and returns the write as it is stored. Throws ChargeError. */
-async function prove(
-  deps: Deps,
-  body: Record<string, unknown>,
-  action: ChargeAction,
-  extra: { fields?: ReturnType<typeof validateFields>; reference?: string; createdAt?: number },
-  allow: { agent: boolean; session: boolean },
-) {
-  const wallet = parseKey(body.wallet, "wallet");
-  const proof = parseProof(body.proof);
-  if (typeof body.nonce !== "string") throw new ChargeError("nonce: missing");
-  const at = signedAt(deps, body.at);
-  const message = chargeMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, action, nonce: body.nonce, at, ...extra });
-  if (!(await consumeNonce(body.nonce, wallet.toBase58()))) throw new ChargeError("this approval was already used or has expired; try again");
-  // An agent must be active now; a session key's delegation must cover the signed time AND now.
-  if (proof.kind === "session" && deps.nowSec > proof.delegation.expiresAt) throw new ChargeError("the 12-hour charges session has ended; approve with your passkey again");
-  const by = await verifyWriteProof(deps.connection, wallet, message, proof, { allowAgent: allow.agent, allowSession: allow.session, activeAt: proof.kind === "session" ? at : deps.nowSec });
-  const signed: SignedWrite = { message: toBase64Url(message), nonce: body.nonce, at, proof };
-  return { wallet, by, signed };
-}
-
-export async function createCharge(deps: Deps, body: Record<string, unknown>): Promise<ApiResult> {
-  const fields = validateFields(body.fields);
-  const { wallet, by, signed } = await prove(deps, body, "create", { fields }, { agent: true, session: true });
-  const record: ChargeRecord = {
-    v: 2,
-    ...fields,
-    wallet: wallet.toBase58(),
-    createdAt: signed.at,
-    createdBy: by,
-    created: signed,
-    revokedAt: null,
-    revocation: null,
-    resignedAt: null,
-    deletedAt: null,
-    deletion: null,
-    final: null,
-  };
-  if (!(await insertCharge(record))) return fail(409, "exists", "A charge with this reference already exists");
-  // Only a direct passkey assertion opens (or extends) the list session; a session key does not outlive its delegation.
-  return ok({ charge: record }, signed.proof.kind === "passkey" ? record.wallet : undefined);
-}
-
-export async function changeCharge(deps: Deps, reference: string, body: Record<string, unknown>): Promise<ApiResult> {
-  parseKey(reference, "reference");
-  const action = body.action;
-  if (action === "reissue") return reissueCharge(deps, reference, body);
-  if (action !== "revoke" && action !== "delete") return fail(400, "bad-request", "action must be revoke, delete or reissue");
-  const record = await getCharge(reference);
-  if (!record) return fail(404, "not-found", "No such charge");
-  const { wallet, by, signed } = await prove(deps, body, action, { reference }, { agent: false, session: false });
-  if (record.wallet !== wallet.toBase58()) return fail(403, "not-yours", "This charge belongs to another wallet");
-  // A revocation stored without a valid proof (written into the store) is ignored, so the owner can revoke again.
-  const status = verifiedStatus(chargeStatus(record), await checkRecord(deps.connection, record));
-  if (action === "revoke") {
-    if (status !== "open") return fail(409, "not-open", "Only an open charge can be revoked");
-    record.revokedAt = signed.at;
-    record.revocation = signed;
-  } else {
-    if (status === "open") return fail(409, "still-open", "Revoke an open charge before deleting it");
-    record.deletedAt = signed.at;
-    record.deletion = signed;
-  }
-  await saveCharge(record);
-  return ok({ charge: record }, by.kind === "owner" ? record.wallet : undefined);
-}
-
 /**
- * The owner signs an open charge again with the current device (a passkey, or the session key it
- * delegated to), before removing the device that created it. The signed message is the create
- * message over the STORED fields, so nothing but the proof, the signer and createdAt changes. Only
- * an open charge created by one of the owner's devices, whose creation still verifies, qualifies.
+ * Lists a charge created on-chain (by the owner's session key, a passkey, or an agent) with its
+ * label and message. Needs no signature: the open charge account at ["charge", wallet, reference]
+ * IS the authorization, and its label hash must match exactly what is stored.
  */
-async function reissueCharge(deps: Deps, reference: string, body: Record<string, unknown>): Promise<ApiResult> {
-  const record = await getCharge(reference);
-  if (!record) return fail(404, "not-found", "No such charge");
-  const fields = validateFields(record);
-  const { wallet, by, signed } = await prove(deps, body, "reissue", { fields, createdAt: record.createdAt }, { agent: false, session: true });
-  if (record.wallet !== wallet.toBase58()) return fail(403, "not-yours", "This charge belongs to another wallet");
-  if (record.createdBy.kind !== "owner") return fail(409, "not-owner-charge", "Only a charge created by one of your devices can be signed again");
-  const check = await checkRecord(deps.connection, record);
-  if (check.create !== "verified") return fail(409, "not-verified", "This charge's record does not verify; create it again instead");
-  if (verifiedStatus(chargeStatus(record), check) !== "open") return fail(409, "not-open", "Only an open charge can be signed again");
-  record.created = signed;
-  record.resignedAt = signed.at;
-  record.createdBy = by;
-  await saveCharge(record);
-  return ok({ charge: record });
+export async function registerCharge(deps: Deps, body: Record<string, unknown>): Promise<ApiResult> {
+  const wallet = parseKey(body.wallet, "wallet");
+  const reference = parseKey(body.reference, "reference");
+  const { label, message } = validateLabel(body);
+  const charge = await readCharge(deps.connection, wallet, reference);
+  if (!charge) return fail(409, "not-on-chain", "This charge is not open on-chain (create it first)");
+  if (!(await labelMatches(charge.labelHash, label, message))) return fail(409, "label-mismatch", "The label and message do not match the charge created on-chain");
+  const entry: ChargeIndex = { v: 3, reference: reference.toBase58(), wallet: wallet.toBase58(), label, message, listedAt: deps.nowSec, deletedAt: null };
+  if (!(await insertCharge(entry))) return fail(409, "exists", "This reference is listed under another wallet");
+  return ok({ charge: entry });
 }
 
 /**
- * Opens the owner's 12-hour charges session: `delegation` is one passkey assertion over a
- * session key the browser generated (lib/charges.ts, SessionDelegation), on a fresh server nonce.
- * The cookie lasts until the delegation's expiry.
+ * Opens the owner's list session: the session key registered on-chain for `wallet`
+ * (ChargeSession, not expired, opened by a device still on the wallet) signs a fresh server nonce.
+ * The cookie lasts until the session's on-chain expiry.
  */
 export async function openSession(deps: Deps, body: Record<string, unknown>): Promise<ApiResult> {
   const wallet = parseKey(body.wallet, "wallet");
-  const d = parseDelegation(body.delegation);
-  if (d.expiresAt <= deps.nowSec || d.expiresAt > deps.nowSec + CHARGE_SESSION_TTL_SEC + CHARGE_CLOCK_SKEW_SEC) throw new ChargeError("expiresAt: at most 12 hours from now");
-  if (!(await consumeNonce(d.nonce, wallet.toBase58()))) throw new ChargeError("this approval was already used or has expired; try again");
-  await verifyDelegation(deps.connection, wallet, d);
-  return { ...ok({ wallet: wallet.toBase58(), expiresAt: d.expiresAt }, wallet.toBase58()), sessionExpiresAt: d.expiresAt };
+  if (typeof body.sessionKey !== "string" || !/^0[23][0-9a-f]{64}$/.test(body.sessionKey)) throw new ChargeError("sessionKey: a compressed P-256 key (hex)");
+  if (typeof body.signature !== "string" || !/^[A-Za-z0-9_-]{86}$/.test(body.signature)) throw new ChargeError("signature: 64 bytes, base64url");
+  if (typeof body.nonce !== "string") throw new ChargeError("nonce: missing");
+  const key = fromHex(body.sessionKey);
+  const message = listProofMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, nonce: body.nonce });
+  if (!(await consumeNonce(body.nonce, wallet.toBase58()))) throw new ChargeError("this approval was already used or has expired; try again");
+  let valid = false;
+  try {
+    valid = p256.verify(fromBase64Url(body.signature), await sha256(message), key, { prehash: false, lowS: false });
+  } catch {
+    valid = false;
+  }
+  if (!valid) throw new ChargeError("the session key's signature is not valid");
+  const info = await deps.connection.getAccountInfo(await chargeSessionPda(wallet, key), "confirmed");
+  if (!info || !info.owner.equals(PROGRAM_ID) || !equalBytes(info.data.subarray(0, 8), DISC.chargeSession)) {
+    throw new ChargeError("this session key is not registered on-chain for the wallet; approve with your passkey again");
+  }
+  const s = decodeChargeSessionAccount(info.data);
+  if (!s.wallet.equals(wallet) || !equalBytes(s.sessionKey, key)) throw new ChargeError("this session belongs to another wallet");
+  if (s.expiresAt <= deps.nowSec) throw new ChargeError("the 12-hour charges session has ended; approve with your passkey again");
+  if (!(await deviceKeys(deps.connection, wallet)).some((k) => equalBytes(k, s.passkey))) {
+    throw new ChargeError("the device that opened this session is no longer on the wallet; approve with your passkey again");
+  }
+  return { ...ok({ wallet: wallet.toBase58(), expiresAt: s.expiresAt }, wallet.toBase58()), sessionExpiresAt: s.expiresAt };
 }
 
-/**
- * Every charge of the session wallet, removed ones included: the owner's browser hides a removed
- * charge only once the removal's proof verifies (a removal written into the store is ignored).
- */
+/** Every entry of the session wallet, removed ones included (the browser hides them). */
 export async function listFor(wallet: string): Promise<ApiResult> {
   return ok({ charges: await listCharges(wallet) });
 }
 
-export async function publicCharge(reference: string): Promise<ApiResult> {
-  parseKey(reference, "reference");
-  const r = await getCharge(reference);
-  return r ? ok({ charge: publicView(r) }) : fail(404, "not-found", "No such charge");
-}
-
-/** The shared paid rule for one registered charge, on the server's own RPC. */
-export async function verifyCharge(connection: Connection, r: ChargeRecord): Promise<PaymentVerdict> {
-  const recipient = new PublicKey(r.wallet);
-  const asset = r.mint === null ? ({ kind: "sol" } as const) : { kind: "token" as const, mint: new PublicKey(r.mint), tokenProgram: await tokenProgramOf(connection, new PublicKey(r.mint)) };
-  return verifyPayment(connection, { reference: new PublicKey(r.reference), recipient, asset, amount: BigInt(r.amount) });
-}
-
 /**
- * Re-checks the session wallet's charges that are not final yet (at most 10 per call) and caches
- * a final state (paid, paid after revocation) so it is never queried again. Invalid payments are
- * reported but change nothing: the charge stays open.
+ * What anyone holding the link may read: the label and message, and for a current charge the
+ * state the server read from the chain (readers that act on it read the chain again themselves).
  */
-export async function checkCharges(deps: Deps, wallet: string, body: Record<string, unknown>): Promise<ApiResult> {
-  const refs = Array.isArray(body.references) ? body.references.filter((r): r is string => typeof r === "string").slice(0, 10) : [];
-  const results: Record<string, unknown>[] = [];
-  for (const ref of refs) {
-    const r = await getCharge(ref);
-    if (!r || r.wallet !== wallet || r.final) continue;
-    const v = await verifyCharge(deps.connection, r);
-    if (v.state === "paid") {
-      r.final = finalFor(r, v.payments[0]!, v.payments.length, deps.nowSec);
-      await saveCharge(r);
-    }
-    results.push({ reference: ref, charge: r, verdict: v.state, invalid: v.state === "unpaid" ? [] : v.invalid, payments: v.state === "paid" ? v.payments.length : 0 });
+export async function publicCharge(deps: Deps, reference: string): Promise<ApiResult> {
+  const ref = parseKey(reference, "reference");
+  const r = await getCharge(reference);
+  if (!r) return fail(404, "not-found", "No such charge");
+  if (isOldCharge(r)) return ok({ charge: publicView(r), state: null });
+  const state = await chargeState(deps.connection, new PublicKey(r.wallet), ref);
+  return ok({ charge: publicView(r), state: stateJson(state) });
+}
+
+/** The owner hides a closed (paid or revoked) charge, or an old one, from the list. Open charges are revoked first. */
+export async function removeCharge(deps: Deps, wallet: string, reference: string): Promise<ApiResult> {
+  const ref = parseKey(reference, "reference");
+  const r = await getCharge(reference);
+  if (!r) return fail(404, "not-found", "No such charge");
+  if (r.wallet !== wallet) return fail(403, "not-yours", "This charge belongs to another wallet");
+  if (!isOldCharge(r)) {
+    const state = await chargeState(deps.connection, new PublicKey(r.wallet), ref);
+    if (state.state === "open") return fail(409, "still-open", "Revoke an open charge before removing it");
   }
-  return ok({ results });
+  r.deletedAt = deps.nowSec;
+  await saveCharge(r);
+  return ok({ charge: r });
 }
 
 /**

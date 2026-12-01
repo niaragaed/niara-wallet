@@ -6,16 +6,18 @@
 //   - ComputeBudget SetComputeUnitLimit / SetComputeUnitPrice (bounded, at most one each);
 //   - exactly one secp256r1 precompile with 1..=4 inline signatures (one per
 //     approving passkey; required by, and only with, execute);
-//   - exactly one niara_wallet instruction: create_wallet or execute;
+//   - exactly one niara_wallet instruction: create_wallet, execute, or a charges session's
+//     create_charge / revoke_charge (the relayer is payer and signer; the session key's signature is
+//     the one secp256r1 signature, which the program checks; an agent pays for itself);
 //   - Associated Token Account CreateIdempotent whose owner is a niara_wallet
 //     wallet (an existing one, or the one created earlier in this transaction).
 // The only signer allowed anywhere is the relayer, and only in the payer slot.
 import { PublicKey, SystemProgram, SYSVAR_INSTRUCTIONS_PUBKEY, type TransactionInstruction } from "@solana/web3.js";
 import { ATA_PROGRAM_ID, COMPUTE_BUDGET_PROGRAM_ID } from "../config.ts";
-import { ACTION_KINDS, DISC, RENT_PAYING_KINDS } from "../accounts.ts";
+import { ACTION_KINDS, CHARGE_RENT_KINDS, DISC, RENT_PAYING_KINDS } from "../accounts.ts";
 import { equalBytes } from "../bytes.ts";
 import { associatedTokenAddress, isTokenProgram } from "../spl.ts";
-import { PROGRAM_ID, SECP256R1_PROGRAM_ID, configPda, walletPda } from "../niara.ts";
+import { PROGRAM_ID, SECP256R1_PROGRAM_ID, configPda, eventAuthority, walletPda } from "../niara.ts";
 
 export const MAX_INSTRUCTIONS = 6;
 export const MAX_COMPUTE_UNITS = 1_400_000;
@@ -33,14 +35,18 @@ export class RelayRejected extends Error {
   }
 }
 
+type PlanKind = "create_wallet" | "execute" | "create_charge" | "revoke_charge";
+
 export interface RelayPlan {
-  kind: "create_wallet" | "execute";
+  kind: PlanKind;
   /** The niara wallet this transaction is for. */
   wallet: PublicKey;
   /** execute only: WalletAction variant name. */
   action?: (typeof ACTION_KINDS)[number];
   /** The relayer pays rent for a new alias or agent policy (daily capped). */
   rentPaying: boolean;
+  /** The relayer pays rent for a charge or a charges session, refunded when it closes (daily capped separately). */
+  chargeRent: boolean;
   instructions: TransactionInstruction[];
 }
 
@@ -91,21 +97,53 @@ function checkComputeBudget(ix: TransactionInstruction, seen: Set<number>) {
 
 export const MAX_PRECOMPILE_SIGNATURES = 4;
 
-function checkPrecompile(ix: TransactionInstruction) {
+function checkPrecompile(ix: TransactionInstruction): number {
   if (ix.keys.length !== 0) reject("bad-precompile", "secp256r1 takes no accounts");
   const d = ix.data;
   // 1..=4 signatures (one per approving passkey), all data inline
   // (instruction index u16::MAX); the program re-checks all of this.
   const n = d[0] ?? 0;
   if (n < 1 || n > MAX_PRECOMPILE_SIGNATURES) reject("bad-precompile", `secp256r1 instruction must carry 1 to ${MAX_PRECOMPILE_SIGNATURES} signatures`);
-  // Each signature needs its offsets, key and signature; messages (>= 69 bytes) may be shared.
-  if (d.length < 2 + n * (14 + 33 + 64) + 69 || d.length > 1100) reject("bad-precompile", "malformed secp256r1 instruction");
+  // Each signature needs its offsets, key and signature; messages may be shared. A passkey's
+  // message is >= 69 bytes, a charges session key's is its 32-byte payload hash.
+  if (d.length < 2 + n * (14 + 33 + 64) + 32 || d.length > 1100) reject("bad-precompile", "malformed secp256r1 instruction");
   for (let i = 0; i < n; i++) {
     const base = 2 + 14 * i; // signature, public key and message instruction indices
     for (const field of [2, 6, 12]) {
       if (d.readUInt16LE(base + field) !== 0xffff) reject("bad-precompile", "secp256r1 data must be inline");
     }
   }
+  return n;
+}
+
+/** create_charge / revoke_charge in session mode: the relayer pays and signs, nothing else signs. */
+function checkSessionCharge(ix: TransactionInstruction, relayer: PublicKey, kind: "create_charge" | "revoke_charge"): PublicKey {
+  const create = kind === "create_charge";
+  if (ix.keys.length !== (create ? 12 : 10)) reject("bad-charge", `malformed ${kind}`);
+  if (create) {
+    if (ix.data.length !== 8 + 8 + 32) reject("bad-charge", "malformed create_charge");
+    expectPayer(ix, relayer, kind);
+  }
+  // The signer (create: after the payer) is the relayer: an agent signs and pays for itself.
+  const signerAt = create ? 1 : 0;
+  const signer = ix.keys[signerAt]!;
+  if (!signer.pubkey.equals(relayer) || !signer.isSigner) reject("bad-charge", `${kind}: only a charges session's request is relayed`);
+  noSigners(ix, kind, signerAt + 1);
+  const at = signerAt + 1;
+  expectKey(ix, at, configPda(), false, kind);
+  const wallet = ix.keys[at + 1]!;
+  if (wallet.isWritable) reject("bad-accounts", `${kind}: wallet must be read-only`);
+  const tail = ix.keys.slice(-4);
+  const [sysvar, last2, authority, program] = [tail[0]!, tail[1]!, tail[2]!, tail[3]!];
+  if (create) {
+    // ..., instructions sysvar, system program, event authority, program
+    if (!sysvar.pubkey.equals(SYSVAR_INSTRUCTIONS_PUBKEY) || !last2.pubkey.equals(SystemProgram.programId)) reject("bad-accounts", `${kind}: sysvar and system program`);
+  } else {
+    // ..., reference, instructions sysvar, event authority, program
+    if (!last2.pubkey.equals(SYSVAR_INSTRUCTIONS_PUBKEY)) reject("bad-accounts", `${kind}: instructions sysvar`);
+  }
+  if (!authority.pubkey.equals(eventAuthority()) || !program.pubkey.equals(PROGRAM_ID)) reject("bad-accounts", `${kind}: event authority and program`);
+  return wallet.pubkey;
 }
 
 export async function planRelay(ixs: TransactionInstruction[], ctx: PolicyContext): Promise<RelayPlan> {
@@ -114,7 +152,8 @@ export async function planRelay(ixs: TransactionInstruction[], ctx: PolicyContex
 
   const budget = new Set<number>();
   let precompiles = 0;
-  let niara: { index: number; kind: "create_wallet" | "execute"; wallet: PublicKey; variant?: number } | null = null;
+  let precompileSignatures = 0;
+  let niara: { index: number; kind: PlanKind; wallet: PublicKey; variant?: number } | null = null;
   const atas: { index: number; owner: PublicKey }[] = [];
 
   for (const [index, ix] of ixs.entries()) {
@@ -122,7 +161,7 @@ export async function planRelay(ixs: TransactionInstruction[], ctx: PolicyContex
     if (pid.equals(COMPUTE_BUDGET_PROGRAM_ID)) {
       checkComputeBudget(ix, budget);
     } else if (pid.equals(SECP256R1_PROGRAM_ID)) {
-      checkPrecompile(ix);
+      precompileSignatures = checkPrecompile(ix);
       precompiles++;
     } else if (pid.equals(PROGRAM_ID)) {
       if (niara) reject("too-many-wallet-instructions", "one niara_wallet instruction per transaction");
@@ -146,8 +185,12 @@ export async function planRelay(ixs: TransactionInstruction[], ctx: PolicyContex
         const variant = ix.data[8];
         if (variant === undefined || variant >= ACTION_KINDS.length) reject("bad-execute", "unknown action");
         niara = { index, kind: "execute", wallet: walletKey.pubkey, variant };
+      } else if (equalBytes(disc, DISC.ixCreateCharge)) {
+        niara = { index, kind: "create_charge", wallet: checkSessionCharge(ix, ctx.relayer, "create_charge") };
+      } else if (equalBytes(disc, DISC.ixRevokeCharge)) {
+        niara = { index, kind: "revoke_charge", wallet: checkSessionCharge(ix, ctx.relayer, "revoke_charge") };
       } else {
-        reject("instruction-not-allowed", "only create_wallet and execute are relayed");
+        reject("instruction-not-allowed", "only create_wallet, execute and a charges session's create_charge or revoke_charge are relayed");
       }
     } else if (pid.equals(ATA_PROGRAM_ID)) {
       if (ix.data.length !== 1 || ix.data[0] !== 1 || ix.keys.length !== 6) {
@@ -172,9 +215,13 @@ export async function planRelay(ixs: TransactionInstruction[], ctx: PolicyContex
   const plan = niara!;
   if (plan.kind === "execute" && precompiles !== 1) reject("bad-precompile", "execute needs exactly one secp256r1 instruction");
   if (plan.kind === "create_wallet" && precompiles !== 0) reject("bad-precompile", "create_wallet takes no secp256r1 instruction");
+  if ((plan.kind === "create_charge" || plan.kind === "revoke_charge") && (precompiles !== 1 || precompileSignatures !== 1)) {
+    reject("bad-precompile", `${plan.kind}: exactly one secp256r1 instruction with the session key's one signature`);
+  }
+  if (plan.kind === "revoke_charge" && atas.length > 0) reject("bad-ata", "revoke_charge creates no token account");
 
-  if (plan.kind === "execute" && !(await ctx.isNiaraWallet(plan.wallet))) {
-    reject("not-a-wallet", "execute: the wallet account is not a niara_wallet wallet");
+  if (plan.kind !== "create_wallet" && !(await ctx.isNiaraWallet(plan.wallet))) {
+    reject("not-a-wallet", `${plan.kind}: the wallet account is not a niara_wallet wallet`);
   }
   for (const a of atas) {
     const isNew = plan.kind === "create_wallet" && a.owner.equals(plan.wallet);
@@ -191,6 +238,7 @@ export async function planRelay(ixs: TransactionInstruction[], ctx: PolicyContex
     wallet: plan.wallet,
     action: variant === undefined ? undefined : ACTION_KINDS[variant],
     rentPaying: variant !== undefined && RENT_PAYING_KINDS.includes(variant),
+    chargeRent: plan.kind === "create_charge" || (variant !== undefined && CHARGE_RENT_KINDS.includes(variant)),
     instructions: ixs,
   };
 }

@@ -15,7 +15,7 @@ import { chargeBlock, paidSignatureOf, referenceMisused, type RefState } from "@
 import { verifyPayment } from "@/lib/payment-proof";
 import { ChargesApiError, fetchContacts, fetchPublicCharge, openChargesSession } from "@/lib/charges-client";
 import { contactCheck, type Contact } from "@/lib/contacts";
-import { cachedReader, checkRecord, recordBlock, verifiedStatus } from "@/lib/charge-verify";
+import { chargeState } from "@/lib/charge-chain";
 import { formatUnits, toBaseUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
 import { useI18n } from "./providers";
@@ -63,8 +63,12 @@ export function PayScreen({ session }: { session: Session }) {
   const [contactAsset, setContactAsset] = useState<"USDT" | "SOL">("USDT");
   const [contactBlocked, setContactBlocked] = useState<"alias-changed" | "alias-gone" | null>(null);
 
-  // A charge carries a reference AND a fixed amount: the chain says whether it was already paid
-  // (fails closed). A link that fixes no amount is not a charge, so no "already paid" check applies.
+  // A charge carries a reference AND a fixed amount. A Niara charge lives on-chain: the charge
+  // account says whether it is open, and its closing event whether it was paid or cancelled (fails
+  // closed). An open charge must match the link exactly and is paid with PayCharge, which closes it.
+  // A reference with no on-chain charge is an old Niara charge (never payable) when the list knows
+  // it, otherwise an ordinary Solana Pay request from elsewhere (the shared paid rule then applies).
+  // A link that fixes no amount is not a charge, so no "already paid" check applies.
   const reference = useMemo(() => (draft && draft.fixedAmount !== null ? (draft.request.references[0] ?? null) : null), [draft]);
   const lookupKey = `${reference?.toBase58() ?? ""}:${recheck}`;
   const [lookup, setLookup] = useState<{ key: string; value: RefState } | null>(null);
@@ -75,30 +79,20 @@ export function PayScreen({ session }: { session: Session }) {
     let live = true;
     const d = draft!;
     (async (): Promise<{ value: RefState }> => {
-      // The charge registry (a reference it does not know is an ordinary link). The record is
-      // checked here against the wallet's on-chain keys, and its signed fields against the link.
-      const registered = await fetchPublicCharge(reference);
-      let cancelled = false;
-      if (registered) {
-        const check = await checkRecord(cachedReader(connection()), registered);
-        const shown =
-          registered.wallet === d.request.recipient.toBase58() &&
-          registered.amount === d.fixedAmount?.toString() &&
-          registered.mint === (d.token ? d.token.mint.toBase58() : null) &&
-          registered.label === (d.request.label ?? "");
-        // A record with no proof is never payable, whatever it shows: it must be created again.
-        if (recordBlock(check) === "unsigned") return { value: { kind: "record-unsigned" } };
-        if (recordBlock(check) === "invalid" || !shown) return { value: { kind: "record-invalid" } };
-        cancelled = verifiedStatus(registered.status, check) === "revoked";
+      const s = await chargeState(connection(), d.request.recipient, reference);
+      if (s.state === "open") {
+        const matches = s.amount === d.fixedAmount && !!d.token && s.mint.equals(d.token.mint);
+        return { value: matches ? { kind: "charge", rentPayer: s.rentPayer } : { kind: "record-invalid" } };
       }
+      if (s.state === "paid") return { value: { kind: "result", state: "paid", signature: s.signature, payments: [], invalid: [] } };
+      if (s.state === "revoked") return { value: { kind: "cancelled" } };
+      if (await fetchPublicCharge(reference)) return { value: { kind: "old-charge" } };
       const v = await verifyPayment(connection(), {
         reference,
         recipient: d.request.recipient,
         asset: d.token ? { kind: "token", mint: d.token.mint, tokenProgram: d.token.tokenProgram } : { kind: "sol" },
         amount: d.fixedAmount,
       });
-      if (v.state === "paid") return { value: { kind: "result", ...v } };
-      if (cancelled) return { value: { kind: "cancelled" } };
       return { value: { kind: "result", ...v } };
     })().then(
       (r) => live && setLookup({ key: lookupKey, ...r }),
@@ -138,23 +132,37 @@ export function PayScreen({ session }: { session: Session }) {
     [session.wallet, t],
   );
 
-  // /c/<reference> (a charge's short link, no expiry) opens /pay?charge=<reference>: the charge comes from the registry.
+  // /c/<reference> (a charge's short link, no expiry) opens /pay?charge=<reference>: the wallet,
+  // label and message come from the list, the amount and token from the chain (the lookup above then
+  // checks the open charge again).
   useEffect(() => {
     const ref = new URLSearchParams(window.location.search).get("charge");
     if (!ref) return;
     let live = true;
     fetchPublicCharge(ref)
-      .then((c) => {
+      .then(async (found) => {
         if (!live) return;
-        if (!c) {
+        if (!found) {
           setError(t.pay.invalidLink);
           return;
         }
+        const c = found.charge;
+        if (c.old) {
+          setError(t.pay.oldChargeText);
+          return;
+        }
+        const s = await chargeState(connection(), new PublicKey(c.wallet), new PublicKey(c.reference));
+        if (!live) return;
+        if (s.state === "none") {
+          setError(t.pay.invalidLink);
+          return;
+        }
+        const token = await fetchMint(s.mint);
         openRequest(
           {
             recipient: new PublicKey(c.wallet),
-            amount: formatUnits(BigInt(c.amount), c.decimals).replace(/,/g, ""),
-            splToken: c.mint ? new PublicKey(c.mint) : undefined,
+            amount: formatUnits(s.amount, token.decimals).replace(/,/g, ""),
+            splToken: s.mint,
             references: [new PublicKey(c.reference)],
             label: c.label || undefined,
             message: c.message || undefined,
@@ -290,7 +298,12 @@ export function PayScreen({ session }: { session: Session }) {
       const reference = draft.request.references[0] ?? null;
       const recipient: PublicKey = draft.request.recipient;
       let sig: string;
-      if (draft.token) {
+      if (ref.kind === "charge" && draft.token && reference) {
+        // An open on-chain charge: PayCharge pays it exactly and closes it (a second payment fails on-chain).
+        const plan = await tokenTransferPlan(session.wallet, recipient, draft.token.mint);
+        const action: WalletAction = { kind: "payCharge", recipient, reference, mint: draft.token.mint, amount };
+        sig = await runOwnerAction(session, action, { accounts: { ...plan.accounts, rentPayer: ref.rentPayer }, before: plan.before });
+      } else if (draft.token) {
         const plan = await tokenTransferPlan(session.wallet, recipient, draft.token.mint);
         const action: WalletAction = {
           kind: "transferToken",
@@ -561,10 +574,10 @@ export function PayScreen({ session }: { session: Session }) {
                 </span>
               </Notice>
             ) : null}
-            {!sent && block === "record-unsigned" ? (
+            {!sent && block === "old-charge" ? (
               <Notice kind="error">
-                <span data-testid="pay-record-unsigned">
-                  <strong>{t.common.recordUnsigned}.</strong> {t.pay.recordUnsignedText}
+                <span data-testid="pay-old-charge">
+                  <strong>{t.common.oldCharge}.</strong> {t.pay.oldChargeText}
                 </span>
               </Notice>
             ) : null}
