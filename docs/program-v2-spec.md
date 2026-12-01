@@ -508,9 +508,9 @@ one) is open (M2).
 | P2b | Payment reference as the marker | §11 | open | code |
 | M1 | Devnet wallets migrate to mainnet or start fresh (recommendation: fresh) | §13 | open | founder |
 | M2 | Mainnet program id: same or new | §13 | open | founder |
-| OC1 | On-chain charges: who creates and pays the rent of an agent's charge (the agent, or the wallet through a policy limit) | §15.1 | open | founder + code |
-| OC2 | On-chain charges: charge PDA seeds (reference only, or wallet + reference) | §15.1 | open | code |
-| OC3 | On-chain charges: what happens to records in the Upstash registry today (migrate to accounts, or keep paying them by the current rule until they close) | §15.1 | open | founder + code |
+| OC1 | On-chain charges: who creates and pays the rent of an agent's charge: whoever signs as payer (normally the agent), refunded on pay or revoke | §15.1, §15.6 | **decided** | founder + code |
+| OC2 | On-chain charges: charge PDA seeds `["charge", wallet, reference]` | §15.1, §15.6 | **decided** | code |
+| OC3 | On-chain charges: records in the Upstash registry today are shown as "Old charge: create it again" and are not payable | §15.1, §15.6 | **decided** | founder + code |
 | CD1 | Card: what an escrow hold and release looks like per merchant authorization (amount, expiry, partial capture) | §15.4 | open | code (after legal audit) |
 | T1 | Whether to build a Tempo version, and when | §15.5 | open | founder |
 | T2 | Every Tempo protocol detail in §15.5 | §15.5 | to confirm against docs.tempo.xyz before building | code |
@@ -554,7 +554,7 @@ program knows nothing about charges: there is no charge account and no charge in
 revoked charge through a transfer link, and the cached "Paid" state: the account's absence after
 `pay_charge` is the proof, read from the chain.
 
-**Open:** OC1 (agent charges' rent), OC2 (PDA seeds), OC3 (existing Upstash charges).
+**Decided in §15.6:** OC1 (agent charges' rent), OC2 (PDA seeds), OC3 (existing Upstash charges).
 
 ### 15.2 D5 decided: A plus C
 
@@ -612,3 +612,158 @@ covers natively):
 
 **Open:** T1 (whether and when to build it), T2 (every protocol detail above).
 
+
+### 15.6 On-chain charges: design note (exact accounts, seeds, instructions, errors, events)
+
+This is the design the program implements for §15.1. It resolves OC1, OC2 and OC3 (table in §14).
+It adds **new accounts only**: the `Wallet` layout (`state.rs`) does not change. New `WalletAction`
+variants are appended after `SetPolicy` (borsh index 12 onwards), so every existing signed payload
+keeps its bytes. Errors are appended after `InvalidAllowances`.
+
+#### Session key type: P-256 through the secp256r1 precompile
+
+The 12-hour charges session key is the browser's existing **WebCrypto ECDSA P-256 key, generated
+non-extractable** (`app/src/lib/charge-session-key.ts`). The program verifies it through the
+**secp256r1 precompile**, with the precompile parsing it already has (`webauthn.rs`,
+`parse_precompile`). Ed25519 as a transaction signer was the alternative; P-256 was chosen because:
+
+- the private key stays non-extractable on every browser that runs passkeys; WebCrypto Ed25519 is
+  newer and not available everywhere, and the fallback (a JavaScript ed25519 key) would be
+  readable by any script on the page;
+- the same session key already signs the owner's contacts and agent names inside the session, so
+  one tap still gives one key for everything;
+- the verification code already exists and is audited with the owner path; the session path adds
+  one fixed message format and a counter.
+
+The price of P-256 is replay protection the runtime does not give for free: each session account
+carries a `nonce`, part of every signed message and consumed by every create or revoke.
+
+**Scope.** A session key can call `create_charge` and `revoke_charge` for its wallet, until
+`expires_at` and while the device that opened it is still on the wallet. No instruction that moves
+the wallet's funds (`execute`, `agent_transfer`, `agent_pay_charge`) accepts a session key, and a
+session account has no authority over any token account. This is a scoped, expiring key; nothing
+more is needed.
+
+#### Accounts
+
+**Charge** (PDA, seeds `["charge", wallet, reference]`). Account existence means **Open**; paying
+or revoking closes it, the rent going back to `rent_payer`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `version` | u8 | layout version, 1 (§13) |
+| `wallet` | Pubkey | the recipient Niara wallet |
+| `mint` | Pubkey | SPL Token or Token-2022 mint (no SOL charges: payment is `transfer_checked`) |
+| `amount` | u64 | exact amount in base units, > 0 |
+| `reference` | Pubkey | Solana Pay reference |
+| `label_hash` | [u8; 32] | hash of the label and message (app convention, opaque to the program) |
+| `created_at` | i64 | chain clock at creation |
+| `creator_kind` | u8 | 0 owner, 1 agent, 2 session |
+| `creator` | Pubkey | owner: the wallet; agent: the agent key; session: the session account |
+| `rent_payer` | Pubkey | who paid the rent and gets it back |
+| `bump` | u8 | |
+
+**ChargeSession** (PDA, seeds `["charge_session", wallet, sha256(session_key)]`).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `wallet` | Pubkey | |
+| `session_key` | [u8; 33] | compressed P-256 key |
+| `passkey` | [u8; 33] | the device key that opened the session (the first signer of the `execute`) |
+| `expires_at` | i64 | at most 12 hours after opening |
+| `nonce` | u64 | next nonce the session key must sign |
+| `rent_payer` | Pubkey | |
+| `bump` | u8 | |
+
+The `label_hash` the app uses: `sha256("niara-wallet:charge-label:v1" | u32 LE len | label |
+u32 LE len | message)`.
+
+#### Session-signed message
+
+The session key signs 32 bytes, `sha256("niara-wallet:charge-session:v1" | u32 LE len(chain tag)
+| chain tag | program id | wallet | session key (33) | u64 LE nonce | u8 op | body)`, with op 1 =
+create (body: reference | mint | u64 LE amount | label_hash) and op 2 = revoke (body: reference).
+The transaction carries **exactly one** secp256r1 instruction with **one** self-contained
+signature whose key is the session key and whose message is those 32 bytes. The instruction must
+be top level.
+
+#### Owner actions (through `execute`, passkey)
+
+| Index | Variant | Accounts (remaining) | Approvals |
+|---|---|---|---|
+| 12 | `CreateCharge { reference, mint, amount, label_hash }` | charge (w), mint, reference | 1 |
+| 13 | `RevokeCharge { reference }` | charge (w), rent payer (w), reference | 1 |
+| 14 | `PayCharge { recipient, reference, mint, amount }` | charge (w), rent payer (w), source (w), mint, destination (w), token program, reference | as a token transfer: 1 within today's allowance, the threshold above it; counts against the allowance |
+| 15 | `OpenChargeSession { session_key, expires_at }` | charge session (w) | 1 |
+
+The relayer (execute's payer) pays the rent of an owner charge and of a session account.
+`verify_owner_assertions` now also returns the signing device keys (it returned only their count),
+so `OpenChargeSession` records the opening device.
+
+#### Instructions
+
+- **`create_charge(amount, label_hash)`**: accounts `payer` (signer, w), `signer` (signer),
+  `config`, `wallet`, `authority` (w), `charge` (w), `mint`, `reference`, instructions sysvar,
+  system program, event authority, program. `authority` is either
+  - an **AgentPolicy** of `wallet` whose `agent` is `signer`, not revoked and not expired; or
+  - a **ChargeSession** of `wallet`, not expired, whose opening device is still on the wallet,
+    with the session-signed message above (op 1) in the transaction; `signer` must be `payer`.
+  The charge must not exist; `amount > 0`; `mint` is a mint of SPL Token or Token-2022; `reference`
+  is read-only. `payer` pays the rent and becomes `rent_payer` (an agent normally pays its own:
+  OC1). Emits **ChargeCreated**.
+- **`revoke_charge()`**: accounts `signer` (signer), `config`, `wallet`, `authority` (w), `charge`
+  (w), `rent_payer` (w), `reference`, instructions sysvar, event authority, program. Allowed for
+  the **agent that created the charge** (still active) or a **valid session key** of the wallet
+  (op 2); the owner revokes through `RevokeCharge`. Closes the charge. Emits **ChargeRevoked**.
+- **`pay_charge(amount)`**: accounts `payer` (signer), `charge` (w), `rent_payer` (w), `mint`,
+  `source` (w, authority `payer`), `destination` (w, owner = `charge.wallet`), `reference`, token
+  program, event authority, program. Any payer that signs (Phantom and other wallets). Checks the
+  charge exists and that `amount`, `mint` and the destination's owner match exactly, then
+  `transfer_checked` (decimals from the mint) and closes the charge, in one instruction. Emits
+  **ChargePaid**.
+- **`agent_pay_charge(amount)`**: a Niara wallet's agent pays a charge: accounts `agent`
+  (signer), `wallet` (payer wallet), `policy` (w), `charge` (w), `rent_payer` (w), `mint`, `source`
+  (w), `destination` (w), `reference`, token program, event authority, program. The agent's limits
+  apply exactly as in `agent_transfer` (recipient allowlist with `charge.wallet` as recipient,
+  per-payment maximum, daily cap). Emits **ChargePaid**.
+- **`close_charge_session()`**: accounts `session` (w), `wallet`, `rent_payer` (w). Anyone, once
+  the session has expired or its opening device is no longer on the wallet. Rent hygiene only.
+
+The `reference` is a read-only account of every create, pay and revoke, so
+`getSignaturesForAddress(reference)` finds them.
+
+#### Events
+
+Top-level instructions emit through `emit_cpi!` (inner instructions; a payer cannot hide them by
+filling the logs). Inside `execute` they are logged with `emit!`, like `OwnerTransfer`. Readers
+accept both.
+
+- **ChargeCreated** { charge, wallet, reference, mint, amount, label_hash, creator_kind, creator, created_at }
+- **ChargePaid** { charge, wallet, reference, mint, amount, label_hash, payer, source, destination, path (0 direct, 1 owner execute, 2 agent), created_at, paid_at }
+- **ChargeRevoked** { charge, wallet, reference, mint, amount, label_hash, by_kind (0 owner, 1 agent, 2 session), by, revoked_at }
+- **ChargeSessionOpened** { wallet, session, session_key, passkey, expires_at }
+
+#### Errors (appended)
+
+`ChargeNotOpen`, `ChargeMismatch`, `NotChargeCreator`, `InvalidChargeAuthority`,
+`InvalidSessionKey`, `InvalidSessionExpiry`, `SessionExpired`, `SessionDeviceRemoved`,
+`SessionSignatureMismatch`, `SessionStillValid`. Existing codes are reused where they fit
+(`ZeroAmount`, `AccountInUse`, `InvalidReference`, `MintMismatch`, `RecipientMismatch`,
+`WrongRentPayer`, `AgentRevoked`, `AgentExpired`, `CpiNotAllowed`, `PrecompileCount`,
+`PrecompileSignatureCount`, `PrecompileExternalData`).
+
+#### What the app keeps, and the old records (OC3)
+
+Status comes from the chain: the charge account exists = Open; closed = the newest ChargePaid or
+ChargeRevoked found through the reference. Upstash keeps only the list index (which references a
+wallet has) and the label and message, which a reader checks against `label_hash` (on the account
+while open, in the event once closed). Records written before this change (Upstash only) are shown
+as "Old charge: create it again" and are not payable anywhere.
+
+A reference is single use by convention: the program keeps no tombstone (it would cost rent), so
+the wallet's own keys could create a new charge with the reference of a closed one. The app and the
+agent connector always generate a fresh reference.
+
+**Decided here:** OC1 (whoever signs as payer pays the rent of an agent's charge, normally the agent
+itself, and gets it back on pay or revoke); OC2 (seeds `["charge", wallet, reference]`); OC3 (old
+records are shown as old and are not payable).
