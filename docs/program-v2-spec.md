@@ -26,6 +26,7 @@ Related: [pre-mainnet-checklist.md](pre-mainnet-checklist.md) (phase 1 and the o
 12. [Audit scope (D4, decided)](#12-audit-scope-d4-decided)
 13. [Migration](#13-migration)
 14. [Open decisions](#14-open-decisions)
+15. [Addendum, 2026-12-01: founder decisions (on-chain charges, D5, D3 scope, card, Tempo)](#15-addendum-2026-12-01-founder-decisions)
 
 ---
 
@@ -223,7 +224,7 @@ delegate and there is no expiry (§1).
   delegations are revoked or left to expire (§13).
 
 **Open decisions:** initial allowlist (DL1), maximum expiry (DL2), whether the amount also counts
-against the daily allowance (DL3).
+against the daily allowance (DL3). The allowlist's scope was decided on 2026-12-01 (§15.3).
 
 ---
 
@@ -316,7 +317,7 @@ same gap: `revoked` is a boolean with no time (`state.rs:265`).
 
 ---
 
-## 8. KYC/KYB with the Solana Attestation Service (D5, pending)
+## 8. KYC/KYB with the Solana Attestation Service (D5, decided in §15.2)
 
 **Principle.** No personal data on-chain and none in browser storage. The KYC/KYB provider holds
 the data; the chain holds at most an attestation: issuer, schema, subject (the wallet or an owner
@@ -332,7 +333,7 @@ documentation before implementation (not verified here).
 | **B** | `create_wallet` requires a valid attestation for the passkey or wallet | Yes, in `create_wallet` | Every wallet on this program is KYC'd; self-custody without KYC is gone on this program |
 | **C** | Regulated features (card, Exchange, ramps) check an attestation on-chain before acting | Yes, in those features' instructions | The basic wallet stays open; only regulated flows are gated |
 
-**Recommendation to document: A plus C.** The founder's preference is **pending (decision D5)**.
+**Recommendation to document: A plus C.** Decided by the founder on 2026-12-01 as A plus C (§15.2).
 
 **Design notes.** Attestations expire and can be revoked by the issuer; C must check both on every
 gated action. The issuer list is config data behind the timelock (§2). The app shows the KYC status
@@ -344,6 +345,8 @@ attestation: wallet PDA or owner key (K2); KYB for merchants (K3).
 ---
 
 ## 9. Niara card and virtual terminal (design space)
+
+*Escrow model and credit stance decided on 2026-12-01: §15.4. Everything else here stays open.*
 
 **Every choice here is open.** Nothing is designed in detail, and nothing here states a legal
 conclusion.
@@ -466,9 +469,9 @@ one) is open (M2).
 |---|---|---|---|---|
 | D1 | Multisig plus timelock for upgrade authority and config admin; order: legal audit → external program audit → multisig → mainnet | §2 | **decided** | founder |
 | D2 | User pays rent on mainnet; relayer may advance it behind anti-bot protection and is repaid | §3 | **decided** | founder |
-| D3 | SPL delegation only to an allowlist of in-ecosystem programs, with amount, expiry, UI warning, one-signature revocation | §4 | **decided** | founder |
+| D3 | SPL delegation only to an allowlist of in-ecosystem programs, with amount, expiry, UI warning, one-signature revocation; scope: the settlement programs of Exchange, Register and SME (§15.3) | §4, §15.3 | **decided** | founder |
 | D4 | External program audit after the legal audit | §12 | **decided** | founder |
-| D5 | KYC/KYB gate: A, B, C or a combination (documented recommendation: A plus C) | §8 | pending | founder |
+| D5 | KYC/KYB gate: **A plus C** (KYC/KYB before the app hands out a wallet; Register, Exchange and SME programs check an SAS attestation on-chain) | §8, §15.2 | **decided** | founder |
 | G1 | Timelock delay | §2 | open | founder |
 | G2 | Multisig members and threshold | §2 | open | founder |
 | G3 | Multisig and timelock programs used | §2 | open | founder |
@@ -497,11 +500,115 @@ one) is open (M2).
 | K3 | KYB for merchants | §8 | open | founder |
 | C1 | Card and terminal scope for the first release | §9 | open | founder (after legal audit) |
 | C2 | Own card brand or an existing network | §9 | open | founder (after legal audit) |
-| C3 | Whether to offer credit | §9 | open | founder (after legal audit) |
-| C4 | Escrow model and who holds collateral | §9 | open | founder + code |
+| C3 | Credit: modelled only as an escrow hold and release; no real credit extension until the legal audit | §15.4 | **decided** (until the legal audit) | founder |
+| C4 | Escrow model: native program-owned escrow, debit first | §15.4 | **decided** | founder |
 | C5 | Settlement asset (stablecoin, local currency via instant payment rails) | §9 | open | founder (after legal audit) |
 | S1 | Device-side simulation approach | §10 | open | code |
 | P2a | Consumed-proposal marker rent and closing | §11 | open | code |
 | P2b | Payment reference as the marker | §11 | open | code |
 | M1 | Devnet wallets migrate to mainnet or start fresh (recommendation: fresh) | §13 | open | founder |
 | M2 | Mainnet program id: same or new | §13 | open | founder |
+| OC1 | On-chain charges: who creates and pays the rent of an agent's charge (the agent, or the wallet through a policy limit) | §15.1 | open | founder + code |
+| OC2 | On-chain charges: charge PDA seeds (reference only, or wallet + reference) | §15.1 | open | code |
+| OC3 | On-chain charges: what happens to records in the Upstash registry today (migrate to accounts, or keep paying them by the current rule until they close) | §15.1 | open | founder + code |
+| CD1 | Card: what an escrow hold and release looks like per merchant authorization (amount, expiry, partial capture) | §15.4 | open | code (after legal audit) |
+| T1 | Whether to build a Tempo version, and when | §15.5 | open | founder |
+| T2 | Every Tempo protocol detail in §15.5 | §15.5 | to confirm against docs.tempo.xyz before building | code |
+
+---
+
+## 15. Addendum, 2026-12-01: founder decisions
+
+Decided by the founder on 2026-12-01. Like the rest of this document, **none of it is built**:
+these are decisions and designs, not features.
+
+### 15.1 On-chain charges (decided)
+
+**Today** the charge registry lives in Upstash with signed records (`app/src/lib/charges.ts`), and
+a payment counts by the shared paid rule over the reference (`app/src/lib/payment-proof.ts`). The
+program knows nothing about charges: there is no charge account and no charge instruction
+(`lib.rs:30-79` lists every instruction).
+
+**Decision.** A charge becomes a **program-owned charge account**:
+
+- **Fields:** amount, mint (or SOL), recipient (the charging wallet), reference, a hash of the
+  label and message, state (open, and the states it passes through before closing), the creator
+  (who paid the rent), a layout version (§13) and the bump.
+- **`pay_charge`:** checks that the charge is open, transfers exactly the amount of the mint from
+  the payer to the recipient, and **closes the charge account in the same instruction**, the rent
+  going back to the creator. A second payment fails because the account no longer exists. A Niara
+  wallet paying uses an owner action that runs the same checks (passkey path); any other payer
+  signs `pay_charge` directly.
+- **Revoke** closes the charge account (rent back to the creator), so a revoked charge cannot be
+  paid at all, by any path.
+- **Payment paths:** only the Solana Pay **transaction request** (`/api/pay`) and the Niara app
+  build a payment for a registered charge, and both build `pay_charge`. **No transfer link** is
+  offered for registered charges.
+- **A plain transfer to the address is a deposit, never a charge payment**, even if it lists the
+  reference or carries the right amount.
+- **Upstash keeps only the index** (which charges a wallet has) **and the signed label** (the
+  owner's or agent's signature over label and message, whose hash is in the account). Amount,
+  mint, recipient and state come from the chain.
+
+**What this closes.** The duplicate-payment window of the current `/api/pay` guard, payment of a
+revoked charge through a transfer link, and the cached "Paid" state: the account's absence after
+`pay_charge` is the proof, read from the chain.
+
+**Open:** OC1 (agent charges' rent), OC2 (PDA seeds), OC3 (existing Upstash charges).
+
+### 15.2 D5 decided: A plus C
+
+- **A:** the app and the relayer hand out (create, or advance the rent of) a wallet only after
+  KYC (people) or KYB (companies). The program itself stays open (`create_wallet` keeps accepting
+  any payer, `instructions/create_wallet.rs:13-19`).
+- **C:** the regulated programs, **Register, Exchange and SME**, check a Solana Attestation
+  Service attestation on-chain before acting.
+- Unchanged principle (§8): no personal data on-chain and none in browser storage; the KYC/KYB
+  provider holds it. The SAS schema and program interface are still to be confirmed against its
+  documentation (§8).
+
+### 15.3 D3 scope decided
+
+SPL delegation (§4) is allowed **only to the allowlisted settlement programs of Exchange,
+Register and SME**. The rest of §4 stands: an amount and an expiry per delegation, the UI warning,
+one-signature revocation, and allowlist changes only through the timelock (§2).
+
+### 15.4 Card: native escrow, debit first (decided)
+
+- The card settles through a **native program-owned escrow** (a PDA of a Niara program), never
+  through SPL delegation from the user's wallet.
+- **Debit first:** the first release is debit (funds moved at authorization or captured from an
+  escrow hold the owner approved).
+- **Credit** is modelled only as an **escrow hold and release**; there is **no real credit
+  extension until the legal audit** (§9 lists the legal questions).
+- Brand, network, settlement asset and scope (C1, C2, C5) stay open until the legal audit.
+
+### 15.5 Tempo version
+
+> **Every Tempo protocol detail in this section is to confirm against docs.tempo.xyz before
+> building.** It is written from what the founder brought to the discussion and has not been
+> checked against Tempo's documentation here.
+
+**What Tempo is understood to offer natively (to confirm against docs.tempo.xyz before building):**
+
+- accounts controlled by **WebAuthn / P-256 keys** natively, so passkeys sign transactions without
+  a precompile-and-program construction like `webauthn.rs` (to confirm);
+- **access keys** with **token spending limits and an expiry**, which could carry an agent key's
+  limits (per-token caps, expiry) natively (to confirm);
+- **fee sponsorship**, where a sponsor pays the fee, which is understood to need a **secp256k1
+  fee payer** (so the relayer would hold a secp256k1 key, not a Solana ed25519 key) (to confirm).
+
+**What still needs our own contracts on Tempo** (as understood; to confirm which of these Tempo
+covers natively):
+
+- **multi-device threshold**: N distinct devices for protected actions (`actions.rs:108-131`
+  today);
+- **daily single-device allowance** per asset (`state.rs:142-185` today);
+- **charges** as accounts with pay-and-close (§15.1);
+- **escrow** for the card (§15.4);
+- plus the parts with no counterpart listed above: aliases and their rules (§6), removal history
+  (§7), the consumed-proposal marker (§11), rent repayment (§3, if Tempo has rent at all, to
+  confirm).
+
+**Open:** T1 (whether and when to build it), T2 (every protocol detail above).
+
