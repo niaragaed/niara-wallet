@@ -55,3 +55,60 @@ pub struct AgentTransfer {
     pub day_index: i64,
     pub spent_today: u64,
 }
+
+#[event]
+pub struct ChargeCreated {
+    pub charge: Pubkey,
+    pub wallet: Pubkey,
+    pub reference: Pubkey,
+    pub mint: Pubkey,
+    pub amount: u64,
+    pub label_hash: [u8; 32],
+    /// `state::charge_by::*`.
+    pub creator_kind: u8,
+    pub creator: Pubkey,
+    pub created_at: i64,
+}
+
+/// A charge was paid and closed. `payer` is the signing wallet (direct), the
+/// paying Niara wallet (owner path or agent path).
+#[event]
+pub struct ChargePaid {
+    pub charge: Pubkey,
+    pub wallet: Pubkey,
+    pub reference: Pubkey,
+    pub mint: Pubkey,
+    pub amount: u64,
+    pub label_hash: [u8; 32],
+    pub payer: Pubkey,
+    pub source: Pubkey,
+    pub destination: Pubkey,
+    /// `state::pay_path::*`.
+    pub path: u8,
+    pub created_at: i64,
+    pub paid_at: i64,
+}
+
+#[event]
+pub struct ChargeRevoked {
+    pub charge: Pubkey,
+    pub wallet: Pubkey,
+    pub reference: Pubkey,
+    pub mint: Pubkey,
+    pub amount: u64,
+    pub label_hash: [u8; 32],
+    /// `state::charge_by::*`.
+    pub by_kind: u8,
+    /// Owner: the wallet; agent: the agent key; session: the session account.
+    pub by: Pubkey,
+    pub revoked_at: i64,
+}
+
+#[event]
+pub struct ChargeSessionOpened {
+    pub wallet: Pubkey,
+    pub session: Pubkey,
+    pub session_key: [u8; 33],
+    pub passkey: [u8; 33],
+    pub expires_at: i64,
+}

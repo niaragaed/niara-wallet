@@ -115,4 +115,24 @@ pub enum WalletError {
     BelowThreshold,
     #[msg("Daily allowances: at most 4 unique mints, every amount greater than zero")]
     InvalidAllowances,
+    #[msg("This charge is not open (paid, revoked or never created)")]
+    ChargeNotOpen,
+    #[msg("Payment does not match the charge: amount, mint or recipient")]
+    ChargeMismatch,
+    #[msg("Only the agent that created this charge can revoke it")]
+    NotChargeCreator,
+    #[msg("Not an agent policy or charge session of this wallet")]
+    InvalidChargeAuthority,
+    #[msg("Session key must be a 33-byte compressed P-256 key")]
+    InvalidSessionKey,
+    #[msg("Session expiry must be in the future and at most 12 hours away")]
+    InvalidSessionExpiry,
+    #[msg("The charges session has expired")]
+    SessionExpired,
+    #[msg("The device that opened this session is no longer on the wallet")]
+    SessionDeviceRemoved,
+    #[msg("The session key's signature is missing or does not match")]
+    SessionSignatureMismatch,
+    #[msg("The charges session is still valid")]
+    SessionStillValid,
 }

@@ -141,14 +141,14 @@ pub fn base64url_32(input: &[u8; 32]) -> [u8; CHALLENGE_LEN] {
 ///   origin is one of the config's pairs and authenticatorData's rpIdHash
 ///   is that same pair's hash; UP and UV flags.
 ///
-/// Returns the number of distinct passkeys that approved.
+/// Returns the distinct passkeys that approved, in precompile order.
 pub fn verify_owner_assertions(
     instructions_sysvar: &AccountInfo,
     config: &Config,
     wallet: &Wallet,
     client_data: &[ClientDataJson],
     payload_hash: &[u8; 32],
-) -> Result<u8> {
+) -> Result<Vec<[u8; P256_COMPRESSED_LEN]>> {
     require!(
         anchor_lang::solana_program::instruction::get_stack_height() == 1,
         WalletError::CpiNotAllowed
@@ -199,7 +199,75 @@ pub fn verify_owner_assertions(
         require!(!client.cross_origin, WalletError::CrossOrigin);
         jsons.push(json);
     }
-    Ok(signatures.len() as u8)
+    Ok(signatures.into_iter().map(|(pubkey, _)| pubkey).collect())
+}
+
+/// Domain separator of what a charges session key signs (versioned).
+pub const CHARGE_SESSION_DOMAIN: &[u8] = b"niara-wallet:charge-session:v1";
+pub const SESSION_OP_CREATE: u8 = 1;
+pub const SESSION_OP_REVOKE: u8 = 2;
+
+/// sha256(domain | len(chain_tag) u32 LE | chain_tag | program id | wallet |
+/// session key (33) | nonce u64 LE | op u8 | body). Create body: reference |
+/// mint | amount u64 LE | label_hash; revoke body: reference.
+pub fn session_payload_hash(
+    chain_tag: &[u8],
+    program_id: &Pubkey,
+    wallet: &Pubkey,
+    session_key: &[u8; P256_COMPRESSED_LEN],
+    nonce: u64,
+    op: u8,
+    body: &[u8],
+) -> [u8; 32] {
+    hashv(&[
+        CHARGE_SESSION_DOMAIN,
+        &(chain_tag.len() as u32).to_le_bytes(),
+        chain_tag,
+        program_id.as_ref(),
+        wallet.as_ref(),
+        session_key,
+        &nonce.to_le_bytes(),
+        &[op],
+        body,
+    ])
+    .to_bytes()
+}
+
+/// The session path: a top-level call, and exactly one secp256r1 instruction
+/// in the transaction carrying exactly one self-contained signature by
+/// `session_key` over the 32 bytes `payload_hash`.
+pub fn verify_session_signature(
+    sysvar: &AccountInfo,
+    session_key: &[u8; P256_COMPRESSED_LEN],
+    payload_hash: &[u8; 32],
+) -> Result<()> {
+    require!(
+        anchor_lang::solana_program::instruction::get_stack_height() == 1,
+        WalletError::CpiNotAllowed
+    );
+    load_current_index_checked(sysvar)?;
+    let count = {
+        let data = sysvar.try_borrow_data()?;
+        require!(data.len() >= 2, WalletError::PrecompileMalformed);
+        u16::from_le_bytes([data[0], data[1]]) as usize
+    };
+    let mut precompile: Option<Vec<u8>> = None;
+    for i in 0..count {
+        let ix = load_instruction_at_checked(i, sysvar)?;
+        if ix.program_id == SECP256R1_PROGRAM_ID {
+            require!(precompile.is_none(), WalletError::PrecompileCount);
+            precompile = Some(ix.data);
+        }
+    }
+    let data = precompile.ok_or(WalletError::SessionSignatureMismatch)?;
+    let sigs = parse_precompile(&data)?;
+    require!(sigs.len() == 1, WalletError::PrecompileSignatureCount);
+    let (pubkey, message) = &sigs[0];
+    require!(
+        pubkey == session_key && message.as_slice() == payload_hash.as_slice(),
+        WalletError::SessionSignatureMismatch
+    );
+    Ok(())
 }
 
 /// Scans every instruction of the transaction: exactly one secp256r1

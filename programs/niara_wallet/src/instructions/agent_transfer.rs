@@ -41,13 +41,8 @@ pub struct AgentTransfer<'info> {
 }
 
 pub fn agent_transfer_handler(ctx: Context<AgentTransfer>, amount: u64, recipient: Pubkey) -> Result<()> {
-    require!(amount > 0, WalletError::ZeroAmount);
     let now = Clock::get()?.unix_timestamp;
     let mint_key = ctx.accounts.mint.key();
-    let policy = &mut ctx.accounts.policy;
-
-    require!(!policy.revoked, WalletError::AgentRevoked);
-    require!(now <= policy.expires_at, WalletError::AgentExpired);
     require!(
         ctx.accounts.destination.owner == recipient,
         WalletError::RecipientMismatch
@@ -56,33 +51,10 @@ pub fn agent_transfer_handler(ctx: Context<AgentTransfer>, amount: u64, recipien
         ctx.accounts.source.key() != ctx.accounts.destination.key(),
         WalletError::SelfTransfer
     );
-    require!(
-        policy.recipients.is_empty() || policy.recipients.contains(&recipient),
-        WalletError::RecipientNotAllowed
-    );
-
-    let today = day_index(now);
-    if policy.day_index != today {
-        policy.day_index = today;
-        for m in policy.mints.iter_mut() {
-            m.spent_today = 0;
-        }
-    }
-    let allowance = policy
-        .mints
-        .iter_mut()
-        .find(|m| m.mint == mint_key)
-        .ok_or(WalletError::MintNotAllowed)?;
-    require!(
-        amount <= allowance.max_per_payment,
-        WalletError::OverPerPaymentMax
-    );
-    let spent = allowance
-        .spent_today
-        .checked_add(amount)
-        .ok_or(WalletError::Overflow)?;
-    require!(spent <= allowance.daily_cap, WalletError::OverDailyCap);
-    allowance.spent_today = spent;
+    let (today, spent) = ctx
+        .accounts
+        .policy
+        .authorize_payment(now, &mint_key, amount, &recipient)?;
 
     let wallet_info = ctx.accounts.wallet.to_account_info();
     let (wallet, _) = Wallet::load(&wallet_info)?;

@@ -4,6 +4,8 @@ pub const CONFIG_SEED: &[u8] = b"config";
 pub const WALLET_SEED: &[u8] = b"wallet";
 pub const AGENT_SEED: &[u8] = b"agent";
 pub const ALIAS_SEED: &[u8] = b"alias";
+pub const CHARGE_SEED: &[u8] = b"charge";
+pub const CHARGE_SESSION_SEED: &[u8] = b"charge_session";
 
 pub const MAX_PASSKEYS: usize = 4;
 pub const MAX_RELYING_PARTIES: usize = 4;
@@ -16,6 +18,9 @@ pub const MAX_ALLOWANCE_MINTS: usize = 4;
 pub const MIN_HANDLE_LEN: usize = 3;
 pub const MAX_HANDLE_LEN: usize = 32;
 pub const SECONDS_PER_DAY: i64 = 86_400;
+/// Longest charges session the owner can open.
+pub const MAX_CHARGE_SESSION_SECS: i64 = 12 * 60 * 60;
+pub const CHARGE_VERSION: u8 = 1;
 
 /// Compressed SEC1 P-256 public key: 0x02/0x03 prefix + 32-byte X.
 pub const P256_COMPRESSED_LEN: usize = 33;
@@ -280,6 +285,65 @@ pub struct Alias {
     #[max_len(MAX_HANDLE_LEN)]
     pub handle: String,
     /// Who paid the rent; refunded on release.
+    pub rent_payer: Pubkey,
+    pub bump: u8,
+}
+
+/// Who created a charge (`Charge::creator_kind`) or revoked it (`ChargeRevoked::by_kind`).
+pub mod charge_by {
+    pub const OWNER: u8 = 0;
+    pub const AGENT: u8 = 1;
+    pub const SESSION: u8 = 2;
+}
+
+/// How a charge was paid (`ChargePaid::path`).
+pub mod pay_path {
+    pub const DIRECT: u8 = 0;
+    pub const OWNER: u8 = 1;
+    pub const AGENT: u8 = 2;
+}
+
+/// Charge PDA: ["charge", wallet, reference]. The account existing means the
+/// charge is open; paying or revoking closes it (rent back to `rent_payer`).
+#[account]
+#[derive(InitSpace)]
+pub struct Charge {
+    /// Layout version (`CHARGE_VERSION`).
+    pub version: u8,
+    /// The Niara wallet that is paid.
+    pub wallet: Pubkey,
+    /// SPL Token or Token-2022 mint.
+    pub mint: Pubkey,
+    /// Exact amount in base units (> 0).
+    pub amount: u64,
+    pub reference: Pubkey,
+    /// Hash of the label and message (app convention; opaque here).
+    pub label_hash: [u8; 32],
+    /// Chain clock at creation.
+    pub created_at: i64,
+    /// `charge_by::*`.
+    pub creator_kind: u8,
+    /// Owner: the wallet; agent: the agent key; session: the session account.
+    pub creator: Pubkey,
+    pub rent_payer: Pubkey,
+    pub bump: u8,
+}
+
+/// ChargeSession PDA: ["charge_session", wallet, sha256(session_key)]. A P-256
+/// key the owner delegated charge creation and revocation to, for at most 12
+/// hours, while the device that opened it stays on the wallet. It can never
+/// move funds.
+#[account]
+#[derive(InitSpace)]
+pub struct ChargeSession {
+    pub wallet: Pubkey,
+    /// Compressed P-256 key (0x02/0x03 prefix + X).
+    pub session_key: [u8; P256_COMPRESSED_LEN],
+    /// The device key that opened the session.
+    pub passkey: [u8; P256_COMPRESSED_LEN],
+    pub expires_at: i64,
+    /// Next nonce the session key must sign (replay protection).
+    pub nonce: u64,
     pub rent_payer: Pubkey,
     pub bump: u8,
 }

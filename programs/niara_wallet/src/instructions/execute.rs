@@ -50,13 +50,14 @@ pub fn execute_handler<'info>(
         nonce,
         expires_at,
     );
-    let approvals = verify_owner_assertions(
+    let signers = verify_owner_assertions(
         &ctx.accounts.instructions,
         &ctx.accounts.config,
         &wallet,
         &client_data,
         &payload,
     )?;
+    let approvals = signers.len() as u8;
     require!(
         approvals >= action.required_approvals(&wallet),
         WalletError::NotEnoughApprovals
@@ -90,6 +91,7 @@ pub fn execute_handler<'info>(
         wallet: &mut wallet,
         system_program: ctx.accounts.system_program.as_ref(),
         remaining: ctx.remaining_accounts,
+        signers: &signers,
     };
     actions::run(&mut action_ctx, action)?;
 

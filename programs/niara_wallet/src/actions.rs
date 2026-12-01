@@ -14,8 +14,9 @@ use anchor_spl::token_interface::{
 use solana_sha256_hasher::hash;
 
 use crate::{
+    charge::{self, check_mint, close_account, load_charge, open_charge, session_pda, validate_session_key},
     error::WalletError,
-    events::{OwnerTransfer, PolicyUpdated},
+    events::{ChargeCreated, ChargePaid, ChargeRevoked, ChargeSessionOpened, OwnerTransfer, PolicyUpdated},
     state::*,
 };
 
@@ -69,6 +70,35 @@ pub enum WalletAction {
         sol_daily_allowance: u64,
         allowances: Vec<DailyAllowance>,
     },
+    /// Opens a charge to this wallet (spec §15.6). The payer pays the rent.
+    /// Accounts: [charge PDA (w), mint, reference]
+    CreateCharge {
+        reference: Pubkey,
+        mint: Pubkey,
+        amount: u64,
+        label_hash: [u8; 32],
+    },
+    /// Closes an open charge of this wallet, rent back to its rent payer.
+    /// Accounts: [charge PDA (w), rent payer (w), reference]
+    RevokeCharge { reference: Pubkey },
+    /// Pays `recipient`'s open charge `reference` from this wallet (a token
+    /// transfer for the approval rules and the daily allowance) and closes it.
+    /// Accounts: [charge PDA (w), rent payer (w), source (w), mint,
+    /// destination (w), token program, reference]
+    PayCharge {
+        recipient: Pubkey,
+        reference: Pubkey,
+        mint: Pubkey,
+        amount: u64,
+    },
+    /// Registers a browser's P-256 session key that may create and revoke
+    /// this wallet's charges until `expires_at` (at most 12 hours), while the
+    /// device that signs this stays on the wallet. It can never move funds.
+    /// Accounts: [charge session PDA (w)]
+    OpenChargeSession {
+        session_key: [u8; P256_COMPRESSED_LEN],
+        expires_at: i64,
+    },
 }
 
 impl WalletAction {
@@ -86,6 +116,10 @@ impl WalletAction {
             WalletAction::RegisterAlias { .. } => 9,
             WalletAction::ReleaseAlias { .. } => 10,
             WalletAction::SetPolicy { .. } => 11,
+            WalletAction::CreateCharge { .. } => 12,
+            WalletAction::RevokeCharge { .. } => 13,
+            WalletAction::PayCharge { .. } => 14,
+            WalletAction::OpenChargeSession { .. } => 15,
         }
     }
 
@@ -94,6 +128,7 @@ impl WalletAction {
         match self {
             WalletAction::TransferSol { lamports, .. } => Some((None, *lamports)),
             WalletAction::TransferToken { mint, amount, .. } => Some((Some(mint), *amount)),
+            WalletAction::PayCharge { mint, amount, .. } => Some((Some(mint), *amount)),
             _ => None,
         }
     }
@@ -104,11 +139,15 @@ impl WalletAction {
     /// delegation and policy changes. A transfer needs the threshold when it
     /// does not fit in today's single-approval allowance of its asset.
     /// Actions that only reduce risk (revoking an agent or a delegate) and
-    /// payment keys need one. With threshold 1 everything needs one.
+    /// payment keys need one, and so do charges (opening, revoking, the
+    /// charges session: none moves funds; paying one is a transfer). With
+    /// threshold 1 everything needs one.
     pub fn required_approvals(&self, wallet: &Wallet) -> u8 {
         let threshold = wallet.threshold();
         let protected = match self {
-            WalletAction::TransferSol { .. } | WalletAction::TransferToken { .. } => {
+            WalletAction::TransferSol { .. }
+            | WalletAction::TransferToken { .. }
+            | WalletAction::PayCharge { .. } => {
                 let (mint, amount) = self.transfer().unwrap_or((None, 0));
                 !wallet.fits_allowance(mint, amount)
             }
@@ -121,7 +160,10 @@ impl WalletAction {
             WalletAction::Revoke { .. }
             | WalletAction::RevokeAgent { .. }
             | WalletAction::RegisterAlias { .. }
-            | WalletAction::ReleaseAlias { .. } => false,
+            | WalletAction::ReleaseAlias { .. }
+            | WalletAction::CreateCharge { .. }
+            | WalletAction::RevokeCharge { .. }
+            | WalletAction::OpenChargeSession { .. } => false,
         };
         if protected {
             threshold
@@ -138,6 +180,8 @@ pub struct ActionCtx<'a, 'info> {
     pub wallet: &'a mut Wallet,
     pub system_program: &'a AccountInfo<'info>,
     pub remaining: &'info [AccountInfo<'info>],
+    /// The passkeys that approved, in precompile order.
+    pub signers: &'a [[u8; P256_COMPRESSED_LEN]],
 }
 
 impl<'a, 'info> ActionCtx<'a, 'info> {
@@ -187,6 +231,23 @@ pub fn run(ctx: &mut ActionCtx, action: WalletAction) -> Result<()> {
             sol_daily_allowance,
             allowances,
         } => set_policy(ctx, threshold, sol_daily_allowance, allowances),
+        WalletAction::CreateCharge {
+            reference,
+            mint,
+            amount,
+            label_hash,
+        } => create_charge(ctx, reference, mint, amount, label_hash),
+        WalletAction::RevokeCharge { reference } => revoke_charge(ctx, reference),
+        WalletAction::PayCharge {
+            recipient,
+            reference,
+            mint,
+            amount,
+        } => pay_charge(ctx, recipient, reference, mint, amount),
+        WalletAction::OpenChargeSession {
+            session_key,
+            expires_at,
+        } => open_charge_session(ctx, session_key, expires_at),
     }
 }
 
@@ -291,15 +352,6 @@ fn write_account<T: AccountSerialize>(info: &AccountInfo, value: &T) -> Result<(
     let mut data = info.try_borrow_mut_data()?;
     let mut cursor: &mut [u8] = &mut data;
     value.try_serialize(&mut cursor)
-}
-
-fn close_account(info: &AccountInfo, to: &AccountInfo) -> Result<()> {
-    let lamports = info.lamports();
-    info.sub_lamports(lamports)?;
-    to.add_lamports(lamports)?;
-    info.assign(&anchor_lang::solana_program::system_program::ID);
-    info.resize(0)?;
-    Ok(())
 }
 
 // ---------------------------------------------------------------- transfers
@@ -755,4 +807,189 @@ fn release_alias(ctx: &mut ActionCtx, handle: String) -> Result<()> {
         WalletError::WrongRentPayer
     );
     close_account(info, refund)
+}
+
+// ---------------------------------------------------------------- charges
+
+fn create_charge(
+    ctx: &mut ActionCtx,
+    reference: Pubkey,
+    mint: Pubkey,
+    amount: u64,
+    label_hash: [u8; 32],
+) -> Result<()> {
+    ctx.expect_len(3)?;
+    let (info, mint_info, reference_info) = (ctx.account(0)?, ctx.account(1)?, ctx.account(2)?);
+    require!(mint_info.key() == mint, WalletError::MintMismatch);
+    check_mint(mint_info)?;
+    require!(
+        reference_info.key() == reference && !reference_info.is_writable,
+        WalletError::InvalidReference
+    );
+    let wallet = ctx.wallet_info.key();
+    let now = Clock::get()?.unix_timestamp;
+    let c = open_charge(
+        ctx.payer,
+        info,
+        ctx.system_program,
+        wallet,
+        reference,
+        mint,
+        amount,
+        label_hash,
+        charge_by::OWNER,
+        wallet,
+        now,
+    )?;
+    emit!(ChargeCreated {
+        charge: info.key(),
+        wallet,
+        reference,
+        mint,
+        amount,
+        label_hash,
+        creator_kind: c.creator_kind,
+        creator: c.creator,
+        created_at: now,
+    });
+    Ok(())
+}
+
+fn revoke_charge(ctx: &mut ActionCtx, reference: Pubkey) -> Result<()> {
+    ctx.expect_len(3)?;
+    let (info, rent_payer, reference_info) = (ctx.account(0)?, ctx.account(1)?, ctx.account(2)?);
+    let wallet = ctx.wallet_info.key();
+    require!(
+        info.key() == charge::charge_pda(&wallet, &reference).0,
+        WalletError::InvalidActionAccount
+    );
+    let c = load_charge(info)?;
+    charge::check_reference(reference_info, &c)?;
+    charge::close_charge(info, &c, rent_payer)?;
+    emit!(ChargeRevoked {
+        charge: info.key(),
+        wallet,
+        reference,
+        mint: c.mint,
+        amount: c.amount,
+        label_hash: c.label_hash,
+        by_kind: charge_by::OWNER,
+        by: wallet,
+        revoked_at: Clock::get()?.unix_timestamp,
+    });
+    Ok(())
+}
+
+fn pay_charge(
+    ctx: &mut ActionCtx,
+    recipient: Pubkey,
+    reference: Pubkey,
+    mint: Pubkey,
+    amount: u64,
+) -> Result<()> {
+    ctx.expect_len(7)?;
+    let (info, rent_payer, source_info, mint_info, dest_info, program_info, reference_info) = (
+        ctx.account(0)?,
+        ctx.account(1)?,
+        ctx.account(2)?,
+        ctx.account(3)?,
+        ctx.account(4)?,
+        ctx.account(5)?,
+        ctx.account(6)?,
+    );
+    let payer_wallet = ctx.wallet_info.key();
+    require!(recipient != payer_wallet, WalletError::SelfTransfer);
+    require!(
+        info.key() == charge::charge_pda(&recipient, &reference).0,
+        WalletError::InvalidActionAccount
+    );
+    let c = load_charge(info)?;
+    charge::check_reference(reference_info, &c)?;
+    let program = token_program(program_info)?;
+    let mint_acc = mint_account(mint_info, &mint, program.key)?;
+    let source = token_account(source_info, program.key)?;
+    let dest = token_account(dest_info, program.key)?;
+    require!(source.owner == payer_wallet, WalletError::NotWalletTokenAccount);
+    require!(source.mint == mint, WalletError::MintMismatch);
+    charge::check_payment(&c, amount, &mint, &dest)?;
+
+    let bump = [ctx.wallet.bump];
+    let seeds: &[&[u8]] = &[WALLET_SEED, &ctx.wallet.id, &bump];
+    token_interface::transfer_checked(
+        CpiContext::new_with_signer(
+            program.key(),
+            TransferChecked {
+                from: source_info.clone(),
+                mint: mint_info.clone(),
+                to: dest_info.clone(),
+                authority: ctx.wallet_info.clone(),
+            },
+            &[seeds],
+        ),
+        amount,
+        mint_acc.decimals,
+    )?;
+    charge::close_charge(info, &c, rent_payer)?;
+    emit!(ChargePaid {
+        charge: info.key(),
+        wallet: c.wallet,
+        reference,
+        mint,
+        amount,
+        label_hash: c.label_hash,
+        payer: payer_wallet,
+        source: source_info.key(),
+        destination: dest_info.key(),
+        path: pay_path::OWNER,
+        created_at: c.created_at,
+        paid_at: Clock::get()?.unix_timestamp,
+    });
+    Ok(())
+}
+
+fn open_charge_session(
+    ctx: &mut ActionCtx,
+    session_key: [u8; P256_COMPRESSED_LEN],
+    expires_at: i64,
+) -> Result<()> {
+    ctx.expect_len(1)?;
+    validate_session_key(&session_key)?;
+    let now = Clock::get()?.unix_timestamp;
+    require!(
+        expires_at > now && expires_at <= now + MAX_CHARGE_SESSION_SECS,
+        WalletError::InvalidSessionExpiry
+    );
+    let passkey = *ctx.signers.first().ok_or(WalletError::NotEnoughApprovals)?;
+    let wallet = ctx.wallet_info.key();
+    let info = ctx.account(0)?;
+    let (pda, bump) = session_pda(&wallet, &session_key);
+    require!(info.key() == pda, WalletError::InvalidActionAccount);
+    let seed = charge::session_seed(&session_key);
+    create_pda(
+        ctx.payer,
+        info,
+        ctx.system_program,
+        8 + ChargeSession::INIT_SPACE,
+        &[CHARGE_SESSION_SEED, wallet.as_ref(), &seed, &[bump]],
+    )?;
+    write_account(
+        info,
+        &ChargeSession {
+            wallet,
+            session_key,
+            passkey,
+            expires_at,
+            nonce: 0,
+            rent_payer: ctx.payer.key(),
+            bump,
+        },
+    )?;
+    emit!(ChargeSessionOpened {
+        wallet,
+        session: pda,
+        session_key,
+        passkey,
+        expires_at,
+    });
+    Ok(())
 }
