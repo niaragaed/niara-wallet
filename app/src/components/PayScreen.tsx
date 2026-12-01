@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AtSign, ClipboardPaste, ScanLine } from "lucide-react";
+import { AtSign, ClipboardPaste, ScanLine, Users } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { SOL_DECIMALS, USDT_MINT, USDT_SYMBOL } from "@/lib/config";
 import { aliasesOf, fetchBalances, fetchMint, resolveAlias, connection, type TokenMeta } from "@/lib/chain";
@@ -13,7 +13,8 @@ import { parseSolanaPayUrl, SolanaPayError, type TransferRequest } from "@/lib/s
 import { PAY_ORIGIN } from "@/lib/pay-request";
 import { chargeBlock, paidSignatureOf, referenceMisused, type RefState } from "@/lib/approval-gate";
 import { verifyPayment } from "@/lib/payment-proof";
-import { fetchPublicCharge } from "@/lib/charges-client";
+import { ChargesApiError, fetchContacts, fetchPublicCharge, openChargesSession } from "@/lib/charges-client";
+import { contactCheck, type Contact } from "@/lib/contacts";
 import { cachedReader, checkRecord, recordBlock, verifiedStatus } from "@/lib/charge-verify";
 import { formatUnits, toBaseUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
@@ -23,7 +24,7 @@ import { AliasWarningNotice } from "./AliasWarning";
 import { CosignPanel } from "./share";
 import { Button, Card, Input, Mono, Notice, PageTitle, Row, TxLink, short } from "./ui";
 
-type Tab = "scan" | "paste" | "alias";
+type Tab = "scan" | "paste" | "alias" | "contact";
 
 interface Draft {
   request: TransferRequest;
@@ -32,6 +33,8 @@ interface Draft {
   token: TokenMeta | null; // null = SOL
   /** Amount fixed by the link (base units), if any. */
   fixedAmount: bigint | null;
+  /** The saved contact this payment goes to (its name is the owner's own label). */
+  contactName?: string;
 }
 
 function symbolOf(token: TokenMeta | null): string {
@@ -54,6 +57,11 @@ export function PayScreen({ session }: { session: Session }) {
   const [pending, setPending] = useState<NeedsApproval | null>(null);
   const [cameraFailed, setCameraFailed] = useState(false);
   const [recheck, setRecheck] = useState(0);
+  /** The owner's verified contacts (null: not loaded; "session": the charges session must be opened first). */
+  const [contacts, setContacts] = useState<Contact[] | "session" | null>(null);
+  const [contactId, setContactId] = useState("");
+  const [contactAsset, setContactAsset] = useState<"USDT" | "SOL">("USDT");
+  const [contactBlocked, setContactBlocked] = useState<"alias-changed" | "alias-gone" | null>(null);
 
   // A charge carries a reference AND a fixed amount: the chain says whether it was already paid
   // (fails closed). A link that fixes no amount is not a charge, so no "already paid" check applies.
@@ -104,7 +112,7 @@ export function PayScreen({ session }: { session: Session }) {
   const paidSignature = paidSignatureOf(ref);
 
   const openRequest = useCallback(
-    async (request: TransferRequest, typedAlias: string | null) => {
+    async (request: TransferRequest, typedAlias: string | null, contactName?: string) => {
       setError(null);
       setSent(null);
       try {
@@ -121,7 +129,7 @@ export function PayScreen({ session }: { session: Session }) {
         const decimals = token ? token.decimals : SOL_DECIMALS;
         const fixedAmount = request.amount !== undefined ? toBaseUnits(request.amount, decimals) : null;
         const recipientAlias = typedAlias ?? (await aliasesOf(request.recipient).catch(() => []))[0]?.handle ?? null;
-        setDraft({ request, recipientAlias, token, fixedAmount });
+        setDraft({ request, recipientAlias, token, fixedAmount, contactName });
         setAmountInput("");
       } catch (e) {
         setError(errorText(e, t));
@@ -159,6 +167,53 @@ export function PayScreen({ session }: { session: Session }) {
       live = false;
     };
   }, [openRequest, t]);
+
+  const loadContacts = useCallback(async () => {
+    try {
+      setContacts(await fetchContacts(session, connection()));
+    } catch (e) {
+      if (e instanceof ChargesApiError && e.status === 401) setContacts("session");
+      else setError(errorText(e, t));
+    }
+  }, [session, t]);
+
+  // /pay?contact=<id> (from Contacts) opens the Contact tab with that contact chosen.
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("contact");
+    if (!id) return;
+    const timer = setTimeout(() => {
+      setTab("contact");
+      setContactId(id);
+      void loadContacts();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [loadContacts]);
+
+  /**
+   * Pays a saved contact. A payment-key contact is resolved again now: if the key points to another
+   * address than when it was saved (or to none), payment is blocked (contactCheck).
+   */
+  async function payContact() {
+    setError(null);
+    setContactBlocked(null);
+    const c = Array.isArray(contacts) ? contacts.find((x) => x.id === contactId) : undefined;
+    if (!c) return;
+    if (c.kind === "alias") {
+      let resolved: PublicKey | null = null;
+      try {
+        resolved = (await resolveAlias(c.target))?.wallet ?? null;
+      } catch (e) {
+        setError(errorText(e, t));
+        return;
+      }
+      const verdict = contactCheck(c, resolved);
+      if (verdict !== "ok") {
+        setContactBlocked(verdict);
+        return;
+      }
+    }
+    await openRequest({ recipient: new PublicKey(c.address), references: [], splToken: contactAsset === "USDT" ? USDT_MINT : undefined }, c.kind === "alias" ? c.target : null, c.name);
+  }
 
   function readLink(text: string) {
     try {
@@ -262,6 +317,7 @@ export function PayScreen({ session }: { session: Session }) {
     { key: "scan", label: t.pay.scan, icon: ScanLine },
     { key: "paste", label: t.pay.paste, icon: ClipboardPaste },
     { key: "alias", label: t.pay.alias, icon: AtSign },
+    { key: "contact", label: t.pay.contact, icon: Users },
   ];
 
   return (
@@ -270,7 +326,7 @@ export function PayScreen({ session }: { session: Session }) {
 
       {!draft ? (
         <Card>
-          <div role="tablist" className="mb-5 grid grid-cols-3 gap-1 rounded-md bg-bg-base p-1">
+          <div role="tablist" className="mb-5 grid grid-cols-2 gap-1 rounded-md bg-bg-base p-1 sm:grid-cols-4">
             {tabs.map(({ key, label, icon: Icon }) => (
               <button
                 key={key}
@@ -281,6 +337,7 @@ export function PayScreen({ session }: { session: Session }) {
                   setTab(key);
                   setError(null);
                   setCameraFailed(false);
+                  if (key === "contact" && contacts === null) void loadContacts();
                 }}
                 className={`flex items-center justify-center gap-1.5 rounded-sm px-2 py-2 text-sm ${
                   tab === key ? "bg-bg-elevated text-text-primary" : "text-text-muted hover:text-text-primary"
@@ -350,6 +407,74 @@ export function PayScreen({ session }: { session: Session }) {
             </form>
           ) : null}
 
+          {tab === "contact" ? (
+            <div className="space-y-3">
+              {contacts === "session" ? (
+                <Button
+                  variant="secondary"
+                  onClick={() =>
+                    void openChargesSession(session).then(loadContacts, (e) => setError(errorText(e, t)))
+                  }
+                  data-testid="pay-contacts-open"
+                >
+                  {t.contacts.open}
+                </Button>
+              ) : contacts === null ? (
+                <p className="text-sm">{t.common.loading}</p>
+              ) : contacts.length === 0 ? (
+                <p className="text-sm text-text-secondary" data-testid="pay-contacts-empty">{t.pay.contactNone}</p>
+              ) : (
+                <form
+                  className="space-y-3"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void payContact();
+                  }}
+                >
+                  <div className="grid grid-cols-[1fr_auto] gap-2">
+                    <select
+                      value={contactId}
+                      onChange={(e) => {
+                        setContactId(e.target.value);
+                        setContactBlocked(null);
+                      }}
+                      className="rounded-md border border-border bg-bg-base px-3 py-2.5 text-text-primary"
+                      aria-label={t.pay.contactPick}
+                      data-testid="pay-contact"
+                    >
+                      <option value="">{t.pay.contactPick}</option>
+                      {contacts.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} · {c.kind === "alias" ? c.target : short(c.address)}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={contactAsset}
+                      onChange={(e) => setContactAsset(e.target.value as "USDT" | "SOL")}
+                      className="rounded-md border border-border bg-bg-base px-3 text-text-primary"
+                      aria-label={t.common.token}
+                      data-testid="pay-contact-asset"
+                    >
+                      <option value="USDT">USDT</option>
+                      <option value="SOL">SOL</option>
+                    </select>
+                  </div>
+                  <Button type="submit" disabled={!contactId} data-testid="pay-contact-use">
+                    {t.pay.contactUse}
+                  </Button>
+                </form>
+              )}
+              {contactBlocked ? (
+                <Notice kind="error">
+                  <span data-testid="pay-contact-blocked" data-reason={contactBlocked}>
+                    {contactBlocked === "alias-changed" ? t.pay.contactChanged : t.pay.contactGone}
+                  </span>
+                </Notice>
+              ) : null}
+            </div>
+          ) : null}
+
           {error ? (
             <div className="mt-4">
               <Notice kind="error">{error}</Notice>
@@ -379,6 +504,11 @@ export function PayScreen({ session }: { session: Session }) {
                 </span>
               )}
             </Row>
+            {draft.contactName ? (
+              <Row label={t.pay.contact}>
+                <span data-testid="pay-contact-name">{draft.contactName}</span>
+              </Row>
+            ) : null}
             <Row label={t.pay.to}>
               {draft.recipientAlias ? <span className="block font-mono text-base" data-testid="pay-recipient-alias">{draft.recipientAlias}</span> : null}
               {/* The full address is always shown, next to the alias when there is one. */}

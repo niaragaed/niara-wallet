@@ -3,11 +3,13 @@
 //   niara-wallet:charge:<reference>   string: wallet (lookup by reference, for links and /api/pay)
 //   niara-wallet:charge-nonce:<nonce> string: wallet, 5 minutes, deleted when used (GETDEL)
 //   niara-wallet:agent-names:<wallet> hash: agent -> AgentName JSON (owner-signed labels, lib/agent-names.ts)
+//   niara-wallet:contacts:<wallet>    hash: id -> Contact JSON (owner-signed, lib/contacts.ts)
 // Without Upstash, this instance's memory is used (local development and tests).
 import "server-only";
 import { randomBytes } from "node:crypto";
 import { CHARGE_NONCE_TTL_SEC, type ChargeRecord } from "../charges.ts";
 import type { AgentName } from "../agent-names.ts";
+import type { Contact } from "../contacts.ts";
 import { toBase64Url } from "../bytes.ts";
 import { kv } from "./kv.ts";
 
@@ -117,6 +119,49 @@ export async function listAgentNames(wallet: string): Promise<AgentName[]> {
     try {
       const n = JSON.parse(String(raw)) as AgentName;
       if (typeof n?.agent === "string" && typeof n.name === "string") out.push(n);
+    } catch {
+      // skip
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- contacts (lib/contacts.ts)
+//   niara-wallet:contacts:<wallet>   hash: contact id -> Contact JSON (owner-signed; readers verify)
+
+const contactsKey = (wallet: string) => `niara-wallet:contacts:${wallet}`;
+const memContacts = new Map<string, Map<string, string>>();
+
+/** Stores (or replaces) one signed contact. false when the wallet already has MAX contacts and this is a new one. */
+export async function saveContact(c: Contact, max: number): Promise<boolean> {
+  const key = contactsKey(c.wallet);
+  const exists = await kv(["HEXISTS", key, c.id]);
+  if (exists) {
+    if (exists.result !== 1 && Number((await kv(["HLEN", key]))?.result ?? 0) >= max) return false;
+    await kv(["HSET", key, c.id, JSON.stringify(c)]);
+    return true;
+  }
+  const m = memContacts.get(c.wallet) ?? new Map<string, string>();
+  if (!m.has(c.id) && m.size >= max) return false;
+  m.set(c.id, JSON.stringify(c));
+  memContacts.set(c.wallet, m);
+  return true;
+}
+
+export async function deleteContact(wallet: string, id: string): Promise<void> {
+  if (await kv(["HDEL", contactsKey(wallet), id])) return;
+  memContacts.get(wallet)?.delete(id);
+}
+
+/** Every stored contact of `wallet`, as stored (the owner's browser shows only those whose signature verifies). */
+export async function listContacts(wallet: string): Promise<Contact[]> {
+  const all = await kv(["HGETALL", contactsKey(wallet)]);
+  const raws: unknown[] = all ? (Array.isArray(all.result) ? all.result.filter((_, i) => i % 2 === 1) : []) : [...(memContacts.get(wallet)?.values() ?? [])];
+  const out: Contact[] = [];
+  for (const raw of raws) {
+    try {
+      const c = JSON.parse(String(raw)) as Contact;
+      if (typeof c?.id === "string" && typeof c.name === "string" && typeof c.address === "string") out.push(c);
     } catch {
       // skip
     }

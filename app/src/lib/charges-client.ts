@@ -12,6 +12,7 @@ import { getAssertion } from "./passkey.ts";
 import { agentNameMessage, verifiedAgentNames, validateAgentName, type AgentName } from "./agent-names.ts";
 import { cachedReader, checkRecord, verifiedStatus, type AccountReader } from "./charge-verify.ts";
 import type { Session } from "./session.ts";
+import { contactMessage, verifiedContacts, type Contact, type ContactFields, type ContactOp } from "./contacts.ts";
 
 export class ChargesApiError extends Error {
   readonly status: number;
@@ -206,4 +207,35 @@ export async function fetchAgentNames(session: Session, chain: AccountReader): P
     throw e;
   }
   return verifiedAgentNames(chain, session.wallet.toBase58(), names);
+}
+
+// ---------------------------------------------------------------- contacts (lib/contacts.ts)
+
+/** Saves (or replaces) a contact, or deletes it. Signed by the session key when one is valid, otherwise one passkey assertion. */
+async function writeContact(session: Session, op: ContactOp, id: string, fields?: ContactFields): Promise<Contact | null> {
+  const wallet = session.wallet.toBase58();
+  const key = await loadSessionKey(wallet, nowSec());
+  const { nonce, chainTag } = await freshNonce(session);
+  const at = nowSec();
+  const message = contactMessage({ chainTag, wallet: session.wallet, op, id, fields, at, nonce });
+  const proof = key
+    ? { kind: "session" as const, delegation: key.delegation, signature: toBase64Url(await signWithSessionKey(key.privateKey, message)) }
+    : await passkeyOver(session, message);
+  const body = { wallet, op, id, ...(fields ? { fields } : {}), nonce, at, proof };
+  const out = await call<{ contact?: Contact }>("/api/charges/contacts", { method: "POST", body });
+  return out.contact ?? null;
+}
+
+export async function saveContact(session: Session, fields: ContactFields): Promise<Contact> {
+  return (await writeContact(session, "save", fields.id, fields))!;
+}
+
+export async function deleteContact(session: Session, id: string): Promise<void> {
+  await writeContact(session, "delete", id);
+}
+
+/** The owner's contacts whose signature verifies. Throws ChargesApiError 401 when no charges session is open. */
+export async function fetchContacts(session: Session, chain: AccountReader): Promise<Contact[]> {
+  const list = (await call<{ contacts: Contact[] }>("/api/charges/contacts")).contacts;
+  return verifiedContacts(cachedReader(chain), session.wallet.toBase58(), list);
 }
