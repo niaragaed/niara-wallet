@@ -36,7 +36,7 @@ The program accepts any payment key of 3 to 32 characters from `a-z 0-9 . _ -`; 
   - ATA `CreateIdempotent` for a niara_wallet wallet.
 - Only the relayer signs, and only as payer.
 - Every transaction is simulated first; the relayer's own spend (fee plus rent) is bounded before sending.
-- Rate limits are per IP and per wallet, in Upstash (shared by every instance; required in production). New wallets are capped per IP per day.
+- Rate limits are per IP and per wallet, in Upstash (shared by every instance; required in production). New wallets are capped per IP per day. Relayed requests: 30 per IP and 20 per wallet per 10 minutes; a charges session's `create_charge` and `revoke_charge` count in separate buckets (60 per IP, 30 per wallet), so creating charges does not use up the wallet's own actions; at most 120 relay requests per IP per 10 minutes in all.
 - One rent-paying request per wallet at a time, across instances: a lock in Upstash (`SET NX EX 60`, released by its holder).
 - Rent-paying owner actions (payment key, agent) are capped at 3 per wallet per UTC day. New charges and charges sessions whose rent the relayer advances (refunded when they close) are capped separately at 20 per wallet per UTC day. These caps, and the faucet's once-per-day limit, live on-chain as 0-lamport "marker" transfers, so they survive restarts.
 - A charges session's `create_charge` and `revoke_charge` are relayed (the relayer pays and signs; the only other signature is the session key's, in the secp256r1 precompile, checked by the program). An agent's charge instructions are never relayed: the agent pays for itself.

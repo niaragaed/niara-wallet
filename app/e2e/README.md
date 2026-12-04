@@ -6,7 +6,9 @@ Chrome (Playwright) with a virtual WebAuthn authenticator, driving the app on
 
 - onboarding two wallets with passkeys, including a payment key each;
 - the faucet, and its once-a-day refusal;
-- Charge → Pay by pasted link, in USDT and in SOL, until the charge shows Paid;
+- an on-chain charge → Pay by pasted link until the charge shows Paid, and Pay refusing it a second time;
+- a charge revoked with the session key (no passkey prompt), then refused by `/c`, `/api/pay` and Pay;
+- (local validator only) a charge paid from an ordinary keypair through `/api/pay` (`charge-pay.ts`), then a second payment refused by `/api/pay` and by the program (a hand-built `pay_charge` fails with `ChargeNotOpen`), and a charge created, revoked and refused the same two ways;
 - paying by payment key;
 - an agent added, updated, paying within its limits and refused above them;
 - an approval link for the over-limit payment, approved with the passkey;
@@ -20,14 +22,15 @@ Chrome (Playwright) with a virtual WebAuthn authenticator, driving the app on
 devices): a wallet created with the default 1 device; a wallet created for 2
 devices, where the second device joins through `/join` and `/cosign` and the
 user types the daily allowance; payments with one device until the
-allowance, then one that needs both; and an agent added by both devices and
-revoked by one.
+allowance, then one that needs both; an agent added by both devices and
+revoked by one; and a device removed while its charge stays payable and its
+charges session key stops working on-chain.
 
 It can run against devnet or a local validator.
 
 ## Against a local validator (no devnet SOL needed)
 
-The validator loads the real program binary (`target/deploy/niara_wallet.so`)
+Use the Agave 4.x `solana-test-validator` (the program is an SBPF v3 binary; 3.0.x reports "Program is not deployed"). The validator loads the real program binary (`target/deploy/niara_wallet.so`)
 at its devnet address, plus two copies of devnet accounts:
 
 - the deployed config (chain tag `solana:devnet`, both relying-party pairs);

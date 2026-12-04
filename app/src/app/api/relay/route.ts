@@ -53,8 +53,9 @@ export async function POST(request: Request) {
   if (!relayer) return fail("not-configured", "The relayer is not configured on this server", 503);
 
   const ip = clientIp(request.headers);
-  const ipLimit = await hit([{ name: "relay:ip", key: ip, max: 30, windowSec: 600 }]);
-  if (ipLimit) return fail("rate-limited", "Too many requests from this address; wait a few minutes", 429);
+  // A cheap ceiling before any parsing or chain lookup; the per-kind limits come once the plan is known.
+  const anyLimit = await hit([{ name: "relay-any:ip", key: ip, max: 120, windowSec: 600 }]);
+  if (anyLimit) return fail("rate-limited", "Too many requests from this address; wait a few minutes", 429);
 
   let body: unknown;
   try {
@@ -80,13 +81,28 @@ export async function POST(request: Request) {
     const plan = await planRelay(ixs, { relayer: relayer.publicKey, isNiaraWallet });
     const wallet = plan.wallet.toBase58();
 
-    const limits = [{ name: "relay:wallet", key: wallet, max: 20, windowSec: 600 }];
+    // A charges session's create_charge / revoke_charge have their own buckets, so a shop creating
+    // charges does not use up what its wallet's own actions need (their rent is capped per day below).
+    const sessionCharge = plan.kind === "create_charge" || plan.kind === "revoke_charge";
+    const limits = sessionCharge
+      ? [
+          { name: "relay-charge:ip", key: ip, max: 60, windowSec: 600 },
+          { name: "relay-charge:wallet", key: wallet, max: 30, windowSec: 600 },
+        ]
+      : [
+          { name: "relay:ip", key: ip, max: 30, windowSec: 600 },
+          { name: "relay:wallet", key: wallet, max: 20, windowSec: 600 },
+        ];
     if (plan.kind === "create_wallet") limits.push({ name: "create:ip", key: ip, max: 5, windowSec: 86_400 });
     const exceeded = await hit(limits);
     if (exceeded) {
       return fail(
         "rate-limited",
-        exceeded.name === "create:ip" ? "Wallet creation limit reached for today" : "Too many requests for this wallet; wait a few minutes",
+        exceeded.name === "create:ip"
+          ? "Wallet creation limit reached for today"
+          : exceeded.name.endsWith(":ip")
+            ? "Too many requests from this address; wait a few minutes"
+            : "Too many requests for this wallet; wait a few minutes",
         429,
       );
     }

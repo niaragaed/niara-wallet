@@ -177,8 +177,9 @@ test("1 device by default; 2 devices chosen at creation; daily single-device all
   await Promise.all([ctxA.close(), ctxB.close(), ctxShop.close()]);
 });
 
-// Phase 1, item 4: removing a device first signs its open charges again with the device in use.
-test("removing a device keeps the open charges it created payable", async ({ browser }) => {
+// Removing a device: the open charges it created stay payable (they live on-chain, whoever created
+// them), and its charges session stops working on-chain at once.
+test("removing a device keeps the open charges it created payable and ends its charges session", async ({ browser }) => {
   const ctxA = await browser.newContext();
   const ctxB = await browser.newContext();
   const a = await ctxA.newPage();
@@ -199,7 +200,7 @@ test("removing a device keeps the open charges it created payable", async ({ bro
   await expect(a.getByTestId("cosign-sent")).toBeVisible();
   await expect(b.getByTestId("join-ready")).toBeVisible({ timeout: 60_000 });
 
-  // Device B creates a charge (its passkey opens its own 12-hour session).
+  // Device B creates a charge (its passkey registers its own 12-hour session key on-chain).
   await b.goto("/");
   await b.goto("/receive");
   await b.getByTestId("charge-amount").fill("3");
@@ -209,16 +210,21 @@ test("removing a device keeps the open charges it created payable", async ({ bro
   const opens = async () => (await a.request.get(link, { maxRedirects: 0 })).status();
   expect(await opens()).toBe(302);
 
-  // Device A removes B: B's open charge is signed again by A first, then B is removed.
+  // Device A removes B: nothing to sign again first.
   await a.goto("/settings");
   await expect(a.getByTestId("devices")).toHaveAttribute("data-count", "2");
   await a.getByTestId("device-remove-2").click();
   await expect(a.getByTestId("settings-done")).toBeVisible({ timeout: 60_000 });
-  await expect(a.getByTestId("settings-resigned")).toHaveAttribute("data-count", "1");
   await expect(a.getByTestId("devices")).toHaveAttribute("data-count", "1", { timeout: 30_000 });
 
-  // The charge still verifies against the wallet's remaining device: /c opens Pay, it does not refuse.
+  // The charge is still open on-chain: /c opens Pay, it does not refuse.
   expect(await opens()).toBe(302);
+
+  // B's session key no longer works: its device is gone, so the program refuses it.
+  await b.goto("/receive");
+  await b.getByTestId("charge-amount").fill("1");
+  await b.getByTestId("charge-create").click();
+  await expect(b.getByText(/device that opened this session is no longer on the wallet|not on-chain any more|SessionDeviceRemoved|not registered on this wallet/i)).toBeVisible({ timeout: 60_000 });
 
   await Promise.all([ctxA.close(), ctxB.close()]);
 });

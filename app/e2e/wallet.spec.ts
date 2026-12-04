@@ -1,10 +1,11 @@
 // End to end in Chrome with a virtual WebAuthn authenticator (CDP), against the
 // app on http://localhost:3000: two wallets created with passkeys, faucet,
-// Charge + Pay between them (USDT and SOL), pay by payment key, an agent with
+// on-chain charges + Pay between them, a charge paid once from an ordinary keypair (and refused by
+// the program the second time, and after revocation), pay by payment key, an agent with
 // on-chain limits paying within them, an approval link for a payment over its
 // limit, revocation, and finding the wallet again from the passkey alone.
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { Connection, Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 
@@ -78,6 +79,9 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   };
 
   // 1. Onboarding: passkey -> create_wallet + token account -> payment key.
+  const local = /^http:\/\/(127\.0\.0\.1|localhost):/.test(RPC);
+  /** Test USDT the second keypair pays B in step 3c (local validator only). */
+  const extra = local ? 4 : 0;
   const walletA = await onboard(a, aliasA);
   const walletB = await onboard(b, aliasB);
   expect(walletA.equals(walletB)).toBe(false);
@@ -89,8 +93,9 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await a.getByTestId("faucet").click();
   await expect(a.getByText(/already received test USDT today/)).toBeVisible();
 
-  // 3. Charge (B) -> Pay by pasted link (A), watched by reference until Paid.
-  // The first charge without a session asks for one passkey tap, which opens the 12-hour session.
+  // 3. Charge (B) -> Pay by pasted link (A), watched on-chain until Paid.
+  // The first charge without a session asks for one passkey tap, which registers this device's
+  // session key on-chain (OpenChargeSession) for 12 hours; the charge itself is then created on-chain.
   await b.goto("/receive");
   await expect(b.getByTestId("charge-session-needed")).toBeVisible();
   // A charge always has a fixed amount: none is refused before anything is signed.
@@ -102,14 +107,11 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await b.getByTestId("charge-create").click();
   await expect(b.getByTestId("charge-waiting")).toBeVisible();
   expect(await signCountB()).toBe(beforeFirst + 1);
-  // Default QR: a transaction request to this app's /api/pay; the transfer link is the second tab.
+  // The only QR: a transaction request to this app's /api/pay (pay_charge). No transfer link for a charge.
   const chargeUrl = await b.getByTestId("charge-url").inputValue();
   expect(chargeUrl).toMatch(/^solana:http%3A%2F%2Flocalhost%3A3000%2Fapi%2Fpay%3F/);
-  const transferUrl = await b.getByTestId("charge-transfer-url").inputValue();
-  expect(transferUrl).toMatch(new RegExp(`^solana:${walletB.toBase58()}\\?amount=12\\.5&spl-token=${USDT_MINT.toBase58()}&reference=`));
-  await b.getByTestId("charge-tab-transfer").click();
-  await expect(b.getByTestId("qr").last()).toHaveAttribute("data-value", transferUrl);
-  await b.getByTestId("charge-tab-request").click();
+  await expect(b.getByTestId("charge-tab-transfer")).toHaveCount(0);
+  await expect(b.getByTestId("charge-transfer-url")).toHaveCount(0);
   await expect(b.getByTestId("qr").last()).toHaveAttribute("data-value", chargeUrl);
 
   // The endpoint as a wallet app calls it: GET label/icon (open CORS), POST { account }.
@@ -134,17 +136,23 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await expect(b.getByTestId("charge-paid").getByTestId("tx-link")).toHaveAttribute("href", /explorer\.solana\.com\/tx\/.+cluster=devnet/);
   expect(await usdt(walletA)).toBe(87.5);
   expect(await usdt(walletB)).toBe(112.5);
+  // Paying it again from A: the chain says it is paid; the button stays off.
+  await a.goto("/pay");
+  await a.getByTestId("pay-link").fill(chargeUrl);
+  await a.getByTestId("pay-link-continue").click();
+  await expect(a.getByTestId("pay-already-paid")).toBeVisible();
+  await expect(a.getByTestId("pay-confirm")).toBeDisabled();
 
-  // 3b. Charges screen (B): the paid charge is listed as Paid; a second charge is revoked with one
-  // passkey, and then refused everywhere the app opens it.
+  // 3b. Charges screen (B): the paid charge is listed as Paid (from the chain); a second charge is
+  // revoked on-chain with the session key, and then refused everywhere, by the program too.
   await b.goto("/charges");
   await expect(b.getByTestId("charges-transfer-note")).toBeVisible();
   if (await b.getByTestId("charges-open").isVisible().catch(() => false)) await b.getByTestId("charges-open").click();
   const paidRow = b.getByTestId("charge-row").filter({ hasText: "12.5 USDT" });
   await expect(paidRow.getByTestId("charge-status")).toHaveText("Paid", { timeout: 60_000 });
   await expect(paidRow.getByTestId("tx-link")).toBeVisible();
-  // The record (signed by the session key, with the passkey's delegation) verifies in the browser.
-  await expect(paidRow).toHaveAttribute("data-proof", "verified");
+  // The stored label matches the label hash the session key put on-chain.
+  await expect(paidRow).toHaveAttribute("data-label", "ok");
 
   // Inside the session, the next charge needs no passkey assertion at all.
   await b.goto("/receive");
@@ -160,17 +168,13 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await b.goto("/charges");
   const openRow = b.locator(`[data-testid="charge-row"][data-reference="${revokeRef}"]`);
   await expect(openRow.getByTestId("charge-status")).toHaveText("Open");
-  await expect(openRow).toHaveAttribute("data-proof", "verified");
-  // Revoking always asks for a fresh passkey assertion.
+  await expect(openRow).toHaveAttribute("data-label", "ok");
+  // Inside the session, revoking is signed by the session key: no passkey assertion.
   const beforeRevoke = await signCountB();
   await openRow.getByTestId("charge-revoke").click();
-  await expect(b.getByTestId("charges-notice")).toHaveText("Charge revoked");
+  await expect(b.getByTestId("charges-notice")).toHaveText("Charge revoked on-chain");
   await expect(openRow.getByTestId("charge-status")).toHaveText("Revoked");
-  expect(await signCountB()).toBe(beforeRevoke + 1);
-  // A revoked charge is checked once, and again on request.
-  await expect(b.getByTestId("charges-check-revoked")).toBeVisible();
-  await b.getByTestId("charges-check-revoked").click();
-  await expect(openRow.getByTestId("charge-status")).toHaveText("Revoked");
+  expect(await signCountB()).toBe(beforeRevoke);
 
   const cancelledPage = await fetch(shortLink, { redirect: "manual" });
   expect(cancelledPage.status).toBe(410);
@@ -189,6 +193,60 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await expect(a.getByTestId("pay-confirm")).toBeDisabled();
   expect(await usdt(walletA)).toBe(87.5);
 
+  // 3c. An ordinary wallet (a second keypair, as Phantom would be) pays a charge through /api/pay;
+  // paying it again is refused by the program; a charge created and revoked is refused too.
+  // Local validator only: the keypair gets test USDT from the local mint authority.
+  const mintAuthority = `${process.env.HOME}/niara-logs/e2e-local/local-mint-authority.json`;
+  if (local) {
+    expect(existsSync(mintAuthority), mintAuthority).toBe(true);
+    const outsider = Keypair.generate();
+    const outsiderFile = testInfo.outputPath("outsider.json");
+    writeFileSync(outsiderFile, JSON.stringify(Array.from(outsider.secretKey)));
+    const pay = (mode: "request" | "direct", url: string) => JSON.parse(node(["charge-pay.ts", mode, outsiderFile, url, RPC])) as { ok: boolean; status?: number; error?: string; logs?: string[] };
+    expect(JSON.parse(node(["charge-pay.ts", "fund", outsiderFile, mintAuthority, "20", RPC])).ok).toBe(true);
+
+    await b.goto("/receive");
+    await expect(b.getByTestId("charge-session-open")).toBeVisible();
+    await b.getByTestId("charge-amount").fill("4");
+    await b.getByTestId("charge-create").click();
+    await expect(b.getByTestId("charge-waiting")).toBeVisible();
+    const outsiderUrl = await b.getByTestId("charge-url").inputValue();
+    const first = pay("request", outsiderUrl);
+    expect(first.ok, JSON.stringify(first)).toBe(true);
+    await expect(b.getByTestId("charge-paid")).toBeVisible({ timeout: 90_000 });
+    expect(await usdt(outsider.publicKey)).toBe(16);
+    expect(await usdt(walletB)).toBe(116.5);
+    // Again through the app: nothing is built.
+    const again = pay("request", outsiderUrl);
+    expect(again.status).toBe(409);
+    // Again with a hand-built pay_charge: the program refuses it (the charge account is gone).
+    const replay = pay("direct", outsiderUrl);
+    expect(replay.ok).toBe(false);
+    expect(replay.logs!.join("\n")).toMatch(/ChargeNotOpen/);
+    expect(await usdt(outsider.publicKey)).toBe(16);
+
+    // Created, revoked, then paid: refused by the app and by the program.
+    await b.goto("/receive");
+    await b.getByTestId("charge-amount").fill("3");
+    await b.getByTestId("charge-create").click();
+    await expect(b.getByTestId("charge-waiting")).toBeVisible();
+    const toRevoke = await b.getByTestId("charge-url").inputValue();
+    const toRevokeRef = (await b.getByTestId("charge-short-link").textContent())!.trim().split("/c/")[1]!;
+    await b.goto("/charges");
+    const row = b.locator(`[data-testid="charge-row"][data-reference="${toRevokeRef}"]`);
+    await expect(row.getByTestId("charge-status")).toHaveText("Open");
+    await row.getByTestId("charge-revoke").click();
+    await expect(row.getByTestId("charge-status")).toHaveText("Revoked");
+    const viaApp = pay("request", toRevoke);
+    expect(viaApp.status).toBe(410);
+    expect(viaApp.error).toBe("charge-cancelled");
+    const direct = pay("direct", toRevoke);
+    expect(direct.ok).toBe(false);
+    expect(direct.logs!.join("\n")).toMatch(/ChargeNotOpen/);
+    expect(await usdt(outsider.publicKey)).toBe(16);
+    expect(await usdt(walletB)).toBe(116.5);
+  }
+
   // 4. Pay by payment key (A -> B), amount typed by the payer.
   await a.goto("/pay");
   await a.getByTestId("pay-tab-alias").click();
@@ -200,22 +258,11 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await a.getByTestId("pay-amount-input").fill("2.5");
   await a.getByTestId("pay-confirm").click();
   await expect(a.getByTestId("pay-sent")).toBeVisible();
-  expect(await usdt(walletB)).toBe(115);
+  expect(await usdt(walletB)).toBe(115 + extra);
 
-  // 5. SOL: charge in SOL (A) paid by B.
-  await connection.confirmTransaction(await connection.requestAirdrop(walletB, LAMPORTS_PER_SOL), "confirmed");
+  // 5. A charge is test USDT only: the asset choice is gone (SOL or any amount is a deposit to the address).
   await a.goto("/receive");
-  await a.getByTestId("charge-asset").selectOption("SOL");
-  await a.getByTestId("charge-amount").fill("0.05");
-  await a.getByTestId("charge-create").click();
-  const solUrl = await a.getByTestId("charge-url").inputValue();
-  await b.goto("/pay");
-  await b.getByTestId("pay-link").fill(solUrl);
-  await b.getByTestId("pay-link-continue").click();
-  await expect(b.getByTestId("pay-amount")).toHaveText("0.05 SOL");
-  await b.getByTestId("pay-confirm").click();
-  await expect(b.getByTestId("pay-sent")).toBeVisible();
-  await expect(a.getByTestId("charge-paid")).toBeVisible({ timeout: 90_000 });
+  await expect(a.getByTestId("charge-asset")).toHaveCount(0);
 
   // 6. Agents: the agent makes its own key; the owner pastes the public key.
   const agent = Keypair.generate();
@@ -256,7 +303,7 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
       | { ok: true; sig: string }
       | { ok: false; logs: string[] };
   expect((await payAsAgent(3_000_000n)).ok).toBe(true);
-  expect(await usdt(walletB)).toBe(118);
+  expect(await usdt(walletB)).toBe(118 + extra);
   // ...and is stopped on-chain above its per-payment max.
   const over = await payAsAgent(8_000_000n);
   expect(over.ok).toBe(false);
@@ -288,7 +335,7 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await expect(a.getByTestId("approve-agent-status")).toHaveAttribute("data-status", "registered");
   await a.getByTestId("approve-confirm").click();
   await expect(a.getByTestId("approve-done")).toBeVisible();
-  expect(await usdt(walletB)).toBe(126);
+  expect(await usdt(walletB)).toBe(126 + extra);
   // A tampered link is refused before anything is signed.
   await a.goto("/");
   await a.goto(`/approve#a=${link.slice(0, -4)}AAAA`);
@@ -307,7 +354,7 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await expect(a.locator("[data-testid=activity-item][data-type=agent]")).toHaveCount(1);
   await expect(a.locator("[data-testid=activity-item][data-type=sent]").first()).toBeVisible();
   await b.goto("/");
-  await expect(b.getByTestId("usdt-balance")).toHaveText("126");
+  await expect(b.getByTestId("usdt-balance")).toHaveText(String(126 + extra));
   await expect(b.locator("[data-testid=activity-item][data-type=received]").first()).toBeVisible();
 
   // 9. A new device with the same (synced) passkey finds wallet A.

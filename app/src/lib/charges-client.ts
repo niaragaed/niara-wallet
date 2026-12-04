@@ -63,6 +63,8 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown })
 }
 
 const nowSec = () => Math.floor(Date.now() / 1000);
+/** How much shorter than 12 hours a new session asks for, to absorb clock skew between this device and the chain. */
+export const SESSION_EXPIRY_MARGIN_SEC = 10 * 60;
 const freshNonce = (session: Session) => call<{ nonce: string; chainTag: string }>("/api/charges/nonce", { method: "POST", body: { wallet: session.wallet.toBase58() } });
 
 async function passkeyOver(session: Session, message: Uint8Array) {
@@ -91,7 +93,8 @@ export async function openChargesSession(session: Session): Promise<ChargeSessio
   const wallet = session.wallet.toBase58();
   const { privateKey, publicKey } = await generateSessionKey();
   const compressed = compressP256(publicKey);
-  const expiresAt = nowSec() + CHARGE_SESSION_TTL_SEC;
+  // The program refuses more than 12 hours by the CHAIN's clock, which can trail this device's: ask for a little less.
+  const expiresAt = nowSec() + CHARGE_SESSION_TTL_SEC - SESSION_EXPIRY_MARGIN_SEC;
   let signed: CosignRequest | null = null;
   await runOwnerAction(session, { kind: "openChargeSession", sessionKey: compressed, expiresAt: BigInt(expiresAt) }, { onSigned: (r) => (signed = r) });
   const req = signed as CosignRequest | null;
