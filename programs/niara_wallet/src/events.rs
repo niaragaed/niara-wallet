@@ -112,3 +112,28 @@ pub struct ChargeSessionOpened {
     pub passkey: [u8; 33],
     pub expires_at: i64,
 }
+
+/// The owners granted (or renewed) a token delegation to an allowlisted
+/// settlement authority.
+#[event]
+pub struct DelegationApproved {
+    pub wallet: Pubkey,
+    pub delegation: Pubkey,
+    pub token_account: Pubkey,
+    pub mint: Pubkey,
+    pub delegate: Pubkey,
+    pub amount: u64,
+    pub expires_at: i64,
+}
+
+/// A delegation record was closed. `reason`: `state::delegation_end::*`.
+#[event]
+pub struct DelegationRevoked {
+    pub wallet: Pubkey,
+    pub delegation: Pubkey,
+    pub token_account: Pubkey,
+    pub mint: Pubkey,
+    pub delegate: Pubkey,
+    pub reason: u8,
+    pub at: i64,
+}

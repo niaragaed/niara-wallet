@@ -82,6 +82,17 @@ pub fn alias_pda(handle: &str) -> Pubkey {
     .0
 }
 
+/// The devnet allowlist's settlement authority (Solana Exchange vault authority).
+pub const EXCHANGE: Pubkey = anchor_lang::pubkey!("84kn8YgJXxTVSRkBuNXLtxmeHDUiBMSSVzfgqzGmuu8U");
+
+pub fn delegation_pda(wallet: &Pubkey, mint: &Pubkey, delegate: &Pubkey) -> Pubkey {
+    Pubkey::find_program_address(
+        &[niara_wallet::DELEGATION_SEED, wallet.as_ref(), mint.as_ref(), delegate.as_ref()],
+        &program_id(),
+    )
+    .0
+}
+
 pub fn event_authority() -> Pubkey {
     Pubkey::find_program_address(&[b"__event_authority"], &program_id()).0
 }
@@ -669,6 +680,25 @@ impl Env {
         SplAccount::pack(acc, &mut data).unwrap();
         self.put(key, *token_program, data);
         key
+    }
+
+    /// Overwrites a token account's delegate (stands in for a delegation set
+    /// before phase 2b, or one the delegate spent in full).
+    pub fn set_delegate(&mut self, key: &Pubkey, delegate: Option<(Pubkey, u64)>) {
+        let mut acc = self.svm.get_account(key).unwrap();
+        let mut t = SplAccount::unpack(&acc.data[..SplAccount::LEN]).unwrap();
+        match delegate {
+            Some((d, amount)) => {
+                t.delegate = COption::Some(d);
+                t.delegated_amount = amount;
+            }
+            None => {
+                t.delegate = COption::None;
+                t.delegated_amount = 0;
+            }
+        }
+        SplAccount::pack(t, &mut acc.data[..SplAccount::LEN]).unwrap();
+        self.svm.set_account(*key, acc).unwrap();
     }
 
     pub fn token(&self, key: &Pubkey) -> SplAccount {

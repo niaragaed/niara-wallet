@@ -9,6 +9,7 @@ use anchor_lang::prelude::*;
 
 pub mod actions;
 pub mod charge;
+pub mod delegation;
 pub mod error;
 pub mod events;
 pub mod instructions;
@@ -107,5 +108,12 @@ pub mod niara_wallet {
     /// device is no longer on the wallet.
     pub fn close_charge_session(ctx: Context<CloseChargeSession>) -> Result<()> {
         instructions::charges::close_charge_session_handler(ctx)
+    }
+
+    /// Anyone ends a token delegation once its expiry has passed (or its SPL
+    /// delegation is already gone): revokes the delegate if it is still set
+    /// and closes the record, rent back to the record's rent payer.
+    pub fn expire_delegation(ctx: Context<ExpireDelegation>) -> Result<()> {
+        instructions::delegation::expire_delegation_handler(ctx)
     }
 }

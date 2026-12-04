@@ -186,50 +186,41 @@ fn transfer_token_checks() {
     assert_eq!(f.env.wallet(&f.wallet).nonce, 0);
 }
 
-fn approve_revoke_works(program: Pubkey) {
+#[test]
+fn legacy_approve_is_refused() {
+    // Phase 2b: a delegation needs an allowlisted delegate and an expiry
+    // (ApproveDelegation, tests/test_delegation.rs). The old variant is refused.
     let mut f = fixture();
-    let t = tokens(&mut f, program);
-    let delegate = Pubkey::new_unique();
-    let a = WalletAction::Approve { token_account: t.source, delegate, amount: 500, decimals: 6 };
-    assert_ok(f.exec(a, vec![w(t.source), r(t.mint), r(delegate), r(t.program)]));
-    let acc = f.env.token(&t.source);
-    assert_eq!(acc.delegate, COption::Some(delegate));
-    assert_eq!(acc.delegated_amount, 500);
+    let t = tokens(&mut f, spl_token_id());
+    for delegate in [Pubkey::new_unique(), EXCHANGE] {
+        let a = WalletAction::Approve { token_account: t.source, delegate, amount: 500, decimals: 6 };
+        assert_wallet_err(
+            f.exec(a, vec![w(t.source), r(t.mint), r(delegate), r(t.program)]),
+            WalletError::ApproveNeedsExpiry,
+        );
+    }
+    assert_eq!(f.env.token(&t.source).delegate, COption::None);
+}
 
+#[test]
+fn revoke_removes_any_delegate_with_one_approval() {
+    let mut f = fixture();
+    let t = tokens(&mut f, spl_token_id());
+    // A delegation from before phase 2b, to a key outside the allowlist.
+    f.env.set_delegate(&t.source, Some((Pubkey::new_unique(), 500)));
     let a = WalletAction::Revoke { token_account: t.source };
     assert_ok(f.exec(a, vec![w(t.source), r(t.program)]));
     let acc = f.env.token(&t.source);
     assert_eq!(acc.delegate, COption::None);
     assert_eq!(acc.delegated_amount, 0);
-}
 
-#[test]
-fn approve_checked_and_revoke_spl() {
-    approve_revoke_works(spl_token_id());
-}
-
-#[test]
-fn approve_checked_and_revoke_2022() {
-    approve_revoke_works(token_2022_id());
-}
-
-#[test]
-fn approve_rejects_foreign_account_and_wrong_delegate() {
-    let mut f = fixture();
-    let t = tokens(&mut f, spl_token_id());
-    let delegate = Pubkey::new_unique();
-    let a = WalletAction::Approve { token_account: t.dest, delegate, amount: 1, decimals: 6 };
-    assert_wallet_err(
-        f.exec(a, vec![w(t.dest), r(t.mint), r(delegate), r(t.program)]),
-        WalletError::NotWalletTokenAccount,
-    );
-    let a = WalletAction::Approve { token_account: t.source, delegate, amount: 1, decimals: 6 };
-    assert_wallet_err(
-        f.exec(a, vec![w(t.source), r(t.mint), r(Pubkey::new_unique()), r(t.program)]),
-        WalletError::InvalidActionAccount,
-    );
     let a = WalletAction::Revoke { token_account: t.dest };
     assert_wallet_err(f.exec(a, vec![w(t.dest), r(t.program)]), WalletError::NotWalletTokenAccount);
+    let a = WalletAction::Revoke { token_account: t.source };
+    assert_wallet_err(
+        f.exec(a, vec![w(t.source), r(t.program), w(Pubkey::new_unique())]),
+        WalletError::UnexpectedAccounts,
+    );
 }
 
 // ------------------------------------------------------------ passkeys

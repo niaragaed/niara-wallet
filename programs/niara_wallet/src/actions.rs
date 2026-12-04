@@ -15,8 +15,12 @@ use solana_sha256_hasher::hash;
 
 use crate::{
     charge::{self, check_mint, close_account, load_charge, open_charge, session_pda, validate_session_key},
+    delegation::{self, delegation_pda, is_allowed_delegate, load_delegation},
     error::WalletError,
-    events::{ChargeCreated, ChargePaid, ChargeRevoked, ChargeSessionOpened, OwnerTransfer, PolicyUpdated},
+    events::{
+        ChargeCreated, ChargePaid, ChargeRevoked, ChargeSessionOpened, DelegationApproved,
+        DelegationRevoked, OwnerTransfer, PolicyUpdated,
+    },
     state::*,
 };
 
@@ -38,6 +42,9 @@ pub enum WalletAction {
         decimals: u8,
         reference: Option<Pubkey>,
     },
+    /// Refused since phase 2b (spec §4): a delegation needs an allowlisted
+    /// delegate and an expiry, see `ApproveDelegation`. Kept so later variant
+    /// indexes do not move.
     /// Accounts: [token account (w), mint, delegate, token program]
     Approve {
         token_account: Pubkey,
@@ -45,7 +52,11 @@ pub enum WalletAction {
         amount: u64,
         decimals: u8,
     },
-    /// Accounts: [token account (w), token program]
+    /// Removes the token account's delegate (one approval). With the
+    /// delegation record of that delegate, closes it too (rent back to its
+    /// rent payer).
+    /// Accounts: [token account (w), token program, (delegation record (w),
+    /// rent payer (w))?]
     Revoke { token_account: Pubkey },
     /// Accounts: none
     AddPasskey { passkey: Passkey },
@@ -99,6 +110,19 @@ pub enum WalletAction {
         session_key: [u8; P256_COMPRESSED_LEN],
         expires_at: i64,
     },
+    /// SPL `approve_checked` of `amount` to `delegate`, an allowlisted
+    /// settlement authority of this cluster (spec §4, D3), until `expires_at`
+    /// (at most 30 days away). Writes the delegation record (the payer pays
+    /// its rent) or renews it for the same token account. Needs the threshold.
+    /// Accounts: [token account (w), mint, delegate, token program,
+    /// delegation record (w)]
+    ApproveDelegation {
+        token_account: Pubkey,
+        delegate: Pubkey,
+        amount: u64,
+        decimals: u8,
+        expires_at: i64,
+    },
 }
 
 impl WalletAction {
@@ -120,6 +144,7 @@ impl WalletAction {
             WalletAction::RevokeCharge { .. } => 13,
             WalletAction::PayCharge { .. } => 14,
             WalletAction::OpenChargeSession { .. } => 15,
+            WalletAction::ApproveDelegation { .. } => 16,
         }
     }
 
@@ -152,6 +177,7 @@ impl WalletAction {
                 !wallet.fits_allowance(mint, amount)
             }
             WalletAction::Approve { .. }
+            | WalletAction::ApproveDelegation { .. }
             | WalletAction::AddPasskey { .. }
             | WalletAction::RemovePasskey { .. }
             | WalletAction::AddAgent { .. }
@@ -176,6 +202,8 @@ impl WalletAction {
 /// Accounts every action may use, taken from the `Execute` context.
 pub struct ActionCtx<'a, 'info> {
     pub payer: &'a AccountInfo<'info>,
+    /// The config's chain tag (selects the cluster's delegate allowlist).
+    pub chain_tag: &'a str,
     pub wallet_info: &'a AccountInfo<'info>,
     pub wallet: &'a mut Wallet,
     pub system_program: &'a AccountInfo<'info>,
@@ -212,12 +240,7 @@ pub fn run(ctx: &mut ActionCtx, action: WalletAction) -> Result<()> {
             decimals,
             reference,
         } => transfer_token(ctx, mint, recipient, amount, decimals, reference),
-        WalletAction::Approve {
-            token_account,
-            delegate,
-            amount,
-            decimals,
-        } => approve(ctx, token_account, delegate, amount, decimals),
+        WalletAction::Approve { .. } => err!(WalletError::ApproveNeedsExpiry),
         WalletAction::Revoke { token_account } => revoke(ctx, token_account),
         WalletAction::AddPasskey { passkey } => add_passkey(ctx, passkey),
         WalletAction::RemovePasskey { pubkey } => remove_passkey(ctx, pubkey),
@@ -248,6 +271,13 @@ pub fn run(ctx: &mut ActionCtx, action: WalletAction) -> Result<()> {
             session_key,
             expires_at,
         } => open_charge_session(ctx, session_key, expires_at),
+        WalletAction::ApproveDelegation {
+            token_account,
+            delegate,
+            amount,
+            decimals,
+            expires_at,
+        } => approve_delegation(ctx, token_account, delegate, amount, decimals, expires_at),
     }
 }
 
@@ -440,27 +470,86 @@ fn transfer_token(
     Ok(())
 }
 
-fn approve(
+fn approve_delegation(
     ctx: &mut ActionCtx,
     token_account_key: Pubkey,
     delegate: Pubkey,
     amount: u64,
     decimals: u8,
+    expires_at: i64,
 ) -> Result<()> {
-    ctx.expect_len(4)?;
-    let (acct_info, mint_info, delegate_info, program_info) =
-        (ctx.account(0)?, ctx.account(1)?, ctx.account(2)?, ctx.account(3)?);
+    ctx.expect_len(5)?;
+    let (acct_info, mint_info, delegate_info, program_info, record_info) = (
+        ctx.account(0)?,
+        ctx.account(1)?,
+        ctx.account(2)?,
+        ctx.account(3)?,
+        ctx.account(4)?,
+    );
     require!(
         acct_info.key() == token_account_key && delegate_info.key() == delegate,
         WalletError::InvalidActionAccount
     );
+    require!(amount > 0, WalletError::ZeroAmount);
+    require!(
+        is_allowed_delegate(ctx.chain_tag, &delegate),
+        WalletError::DelegateNotAllowed
+    );
+    let now = Clock::get()?.unix_timestamp;
+    delegation::check_expiry(expires_at, now)?;
     let program = token_program(program_info)?;
     let acct = token_account(acct_info, program.key)?;
-    require!(
-        acct.owner == ctx.wallet_info.key(),
-        WalletError::NotWalletTokenAccount
-    );
+    let wallet_key = ctx.wallet_info.key();
+    require!(acct.owner == wallet_key, WalletError::NotWalletTokenAccount);
     mint_account(mint_info, &acct.mint, program.key)?;
+    // One delegate per token account: replacing another one silently would
+    // leave its record behind, so it must be revoked first.
+    require!(
+        acct.delegate.is_none() || acct.delegate == Some(delegate).into(),
+        WalletError::DelegateAlreadySet
+    );
+
+    let (pda, bump) = delegation_pda(&wallet_key, &acct.mint, &delegate);
+    require!(
+        record_info.key() == pda && record_info.is_writable,
+        WalletError::InvalidActionAccount
+    );
+    let record = if record_info.owner == &crate::ID && !record_info.data_is_empty() {
+        // Renewal: same wallet, token account and delegate.
+        let mut d = load_delegation(record_info)?;
+        require!(d.token_account == token_account_key, WalletError::DelegationMismatch);
+        d.amount = amount;
+        d.expires_at = expires_at;
+        d.approved_at = now;
+        d
+    } else {
+        create_pda(
+            ctx.payer,
+            record_info,
+            ctx.system_program,
+            8 + Delegation::INIT_SPACE,
+            &[
+                DELEGATION_SEED,
+                wallet_key.as_ref(),
+                acct.mint.as_ref(),
+                delegate.as_ref(),
+                &[bump],
+            ],
+        )?;
+        Delegation {
+            version: DELEGATION_VERSION,
+            wallet: wallet_key,
+            token_account: token_account_key,
+            mint: acct.mint,
+            delegate,
+            amount,
+            expires_at,
+            approved_at: now,
+            rent_payer: ctx.payer.key(),
+            bump,
+        }
+    };
+    write_account(record_info, &record)?;
 
     let bump = [ctx.wallet.bump];
     let seeds: &[&[u8]] = &[WALLET_SEED, &ctx.wallet.id, &bump];
@@ -477,11 +566,24 @@ fn approve(
         ),
         amount,
         decimals,
-    )
+    )?;
+    emit!(DelegationApproved {
+        wallet: wallet_key,
+        delegation: pda,
+        token_account: token_account_key,
+        mint: record.mint,
+        delegate,
+        amount,
+        expires_at,
+    });
+    Ok(())
 }
 
 fn revoke(ctx: &mut ActionCtx, token_account_key: Pubkey) -> Result<()> {
-    ctx.expect_len(2)?;
+    require!(
+        ctx.remaining.len() == 2 || ctx.remaining.len() == 4,
+        WalletError::UnexpectedAccounts
+    );
     let (acct_info, program_info) = (ctx.account(0)?, ctx.account(1)?);
     require!(
         acct_info.key() == token_account_key,
@@ -489,10 +591,34 @@ fn revoke(ctx: &mut ActionCtx, token_account_key: Pubkey) -> Result<()> {
     );
     let program = token_program(program_info)?;
     let acct = token_account(acct_info, program.key)?;
-    require!(
-        acct.owner == ctx.wallet_info.key(),
-        WalletError::NotWalletTokenAccount
-    );
+    let wallet_key = ctx.wallet_info.key();
+    require!(acct.owner == wallet_key, WalletError::NotWalletTokenAccount);
+
+    // The delegation record of the delegate being removed, if given.
+    if ctx.remaining.len() == 4 {
+        let (record_info, refund) = (ctx.account(2)?, ctx.account(3)?);
+        let d = load_delegation(record_info)?;
+        require!(
+            d.wallet == wallet_key
+                && d.token_account == token_account_key
+                && acct.delegate == Some(d.delegate).into(),
+            WalletError::DelegationMismatch
+        );
+        require!(
+            refund.key() == d.rent_payer && refund.is_writable,
+            WalletError::WrongRentPayer
+        );
+        close_account(record_info, refund)?;
+        emit!(DelegationRevoked {
+            wallet: wallet_key,
+            delegation: record_info.key(),
+            token_account: token_account_key,
+            mint: d.mint,
+            delegate: d.delegate,
+            reason: delegation_end::OWNER,
+            at: Clock::get()?.unix_timestamp,
+        });
+    }
 
     let bump = [ctx.wallet.bump];
     let seeds: &[&[u8]] = &[WALLET_SEED, &ctx.wallet.id, &bump];

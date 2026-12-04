@@ -87,6 +87,7 @@ pub fn execute_handler<'info>(
     let kind = action.kind();
     let mut action_ctx = ActionCtx {
         payer: ctx.accounts.payer.as_ref(),
+        chain_tag: &ctx.accounts.config.chain_tag,
         wallet_info,
         wallet: &mut wallet,
         system_program: ctx.accounts.system_program.as_ref(),

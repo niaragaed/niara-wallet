@@ -6,6 +6,7 @@ pub const AGENT_SEED: &[u8] = b"agent";
 pub const ALIAS_SEED: &[u8] = b"alias";
 pub const CHARGE_SEED: &[u8] = b"charge";
 pub const CHARGE_SESSION_SEED: &[u8] = b"charge_session";
+pub const DELEGATION_SEED: &[u8] = b"delegation";
 
 pub const MAX_PASSKEYS: usize = 4;
 pub const MAX_RELYING_PARTIES: usize = 4;
@@ -21,6 +22,10 @@ pub const SECONDS_PER_DAY: i64 = 86_400;
 /// Longest charges session the owner can open.
 pub const MAX_CHARGE_SESSION_SECS: i64 = 12 * 60 * 60;
 pub const CHARGE_VERSION: u8 = 1;
+pub const DELEGATION_VERSION: u8 = 1;
+/// Longest token delegation the owners can grant (DL2, a proposal for the
+/// founder's review: spec §4).
+pub const MAX_DELEGATION_SECS: i64 = 30 * SECONDS_PER_DAY;
 
 /// Compressed SEC1 P-256 public key: 0x02/0x03 prefix + 32-byte X.
 pub const P256_COMPRESSED_LEN: usize = 33;
@@ -344,6 +349,43 @@ pub struct ChargeSession {
     pub expires_at: i64,
     /// Next nonce the session key must sign (replay protection).
     pub nonce: u64,
+    pub rent_payer: Pubkey,
+    pub bump: u8,
+}
+
+/// Why a delegation ended (`DelegationRevoked::reason`).
+pub mod delegation_end {
+    /// The owner revoked it (`Revoke`, one approval).
+    pub const OWNER: u8 = 0;
+    /// `expire_delegation` after `expires_at`.
+    pub const EXPIRED: u8 = 1;
+    /// `expire_delegation` on a record whose delegation was already gone (the
+    /// delegate spent it all, another delegate replaced it, the token account
+    /// was closed).
+    pub const STALE: u8 = 2;
+}
+
+/// Delegation PDA: ["delegation", wallet, mint, delegate]. The record of an
+/// SPL `approve` the owners granted to an allowlisted settlement authority
+/// (spec §4, D3): the token program has no expiry, so `expire_delegation`
+/// (anyone) revokes the delegate after `expires_at` and closes this account,
+/// the rent going back to `rent_payer`.
+#[account]
+#[derive(InitSpace)]
+pub struct Delegation {
+    /// Layout version (`DELEGATION_VERSION`).
+    pub version: u8,
+    pub wallet: Pubkey,
+    /// The wallet's token account the delegate may spend from.
+    pub token_account: Pubkey,
+    pub mint: Pubkey,
+    pub delegate: Pubkey,
+    /// Amount approved (base units); the token account's `delegated_amount`
+    /// goes down as the delegate spends.
+    pub amount: u64,
+    pub expires_at: i64,
+    /// Chain clock at the last approval.
+    pub approved_at: i64,
     pub rent_payer: Pubkey,
     pub bump: u8,
 }

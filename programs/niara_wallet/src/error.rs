@@ -135,4 +135,16 @@ pub enum WalletError {
     SessionSignatureMismatch,
     #[msg("The charges session is still valid")]
     SessionStillValid,
+    #[msg("Delegations need an allowlisted delegate, an amount and an expiry: use ApproveDelegation")]
+    ApproveNeedsExpiry,
+    #[msg("This delegate is not an allowlisted settlement authority on this cluster")]
+    DelegateNotAllowed,
+    #[msg("Delegation expiry must be in the future and at most 30 days away")]
+    InvalidDelegationExpiry,
+    #[msg("The token account already has another delegate: revoke it first")]
+    DelegateAlreadySet,
+    #[msg("Delegation record does not match the wallet, token account, mint or delegate")]
+    DelegationMismatch,
+    #[msg("The delegation has not expired and is still in place")]
+    DelegationStillValid,
 }

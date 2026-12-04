@@ -292,8 +292,14 @@ fn protected_actions_need_two() {
         (WalletAction::AddAgent { agent, limits: limits.clone() }, vec![w(policy)]),
         (WalletAction::UpdateAgentLimits { agent, limits }, vec![w(policy)]),
         (
-            WalletAction::Approve { token_account: f.source, delegate: agent, amount: 5, decimals: 6 },
-            vec![w(f.source), r(f.mint), r(agent), r(spl_token_id())],
+            WalletAction::ApproveDelegation {
+                token_account: f.source,
+                delegate: EXCHANGE,
+                amount: 5,
+                decimals: 6,
+                expires_at: f.env.now() + DAY,
+            },
+            vec![w(f.source), r(f.mint), r(EXCHANGE), r(spl_token_id()), w(delegation_pda(&f.wallet, &f.mint, &EXCHANGE))],
         ),
         (f.policy(2), vec![]),
     ];
@@ -305,7 +311,7 @@ fn protected_actions_need_two() {
     }
     assert_eq!(
         f.env.token(&f.source).delegate,
-        anchor_lang::solana_program::program_option::COption::Some(agent)
+        anchor_lang::solana_program::program_option::COption::Some(EXCHANGE)
     );
 
     // Only reducing risk needs one device: revoking the agent and the delegate.
@@ -313,7 +319,14 @@ fn protected_actions_need_two() {
     assert!(f.env.policy(&policy).revoked);
     // Alias changes need one too.
     let src = f.source;
-    assert_ok(f.by(&["b"], WalletAction::Revoke { token_account: src }, vec![w(src), r(spl_token_id())]));
+    let record = delegation_pda(&f.wallet, &f.mint, &EXCHANGE);
+    let relayer = f.env.relayer.pubkey();
+    assert_ok(f.by(
+        &["b"],
+        WalletAction::Revoke { token_account: src },
+        vec![w(src), r(spl_token_id()), w(record), w(relayer)],
+    ));
+    assert!(f.env.svm.get_account(&record).is_none_or(|a| a.data.is_empty()), "record closed");
     let alias = alias_pda("two.devices");
     assert_ok(f.by(&["a"], WalletAction::RegisterAlias { handle: "two.devices".into() }, vec![w(alias)]));
 }
