@@ -205,7 +205,7 @@ test("removing a device keeps the open charges it created payable and ends its c
   await b.goto("/receive");
   await b.getByTestId("charge-amount").fill("3");
   await b.getByTestId("charge-create").click();
-  const link = (await b.getByTestId("charge-short-link").textContent())!.trim();
+  const link = (await b.getByTestId("charge-short-link-url").textContent())!.trim();
   expect(link).toMatch(/^http:\/\/localhost:3000\/c\/[1-9A-HJ-NP-Za-km-z]{32,44}$/);
   const opens = async () => (await a.request.get(link, { maxRedirects: 0 })).status();
   expect(await opens()).toBe(302);

@@ -672,10 +672,11 @@ export class NiaraAgent {
     return {
       text: [
         `Charge created on-chain: ${amount} USDT to ${wallet.toBase58()}${note ? ` (${note})` : ""}.`,
-        `Solana Pay link (transaction request, works in Phantom and other Solana Pay wallets): ${url}`,
-        `Reference: ${reference.toBase58()}`,
         `Charge link to share (never expires; it closes on-chain when paid or revoked): ${chargeLink}`,
-        "Show the QR code or give the link to the payer. It can be paid exactly once. Use check_payment with this reference to see whether it was paid.",
+        "The charge link is a page the payer opens in a browser: it works with the Niara Wallet and with any Solana Pay wallet (Phantom, Solflare...), with a pay button and the QR. Give this link to the payer.",
+        `Solana Pay request (the QR's content, for wallets' QR readers; it is not an address, do not paste it in a wallet's Send field): ${url}`,
+        `Reference: ${reference.toBase58()}`,
+        "It can be paid exactly once. Use check_payment with this reference to see whether it was paid.",
         `Creation transaction: ${explorerTx(signature)}`,
         ...warnings,
       ].join("\n"),

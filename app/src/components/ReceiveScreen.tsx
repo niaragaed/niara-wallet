@@ -7,7 +7,8 @@ import { Keypair, type PublicKey } from "@solana/web3.js";
 import { USDT_DECIMALS, USDT_SYMBOL } from "@/lib/config";
 import { aliasesOf, connection } from "@/lib/chain";
 import { encodeSolanaPayUrl } from "@/lib/solana-pay";
-import { encodeTransactionRequest } from "@/lib/pay-request";
+import { PAY_ORIGIN, encodeTransactionRequest } from "@/lib/pay-request";
+import { payOriginFor } from "@/lib/charge-link";
 import { startPolling } from "@/lib/rpc/poll";
 import { formatUnits, toBaseUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
@@ -18,6 +19,7 @@ import { useI18n } from "./providers";
 import { QrCode } from "./qr";
 import { Button, Card, CopyButton, Field, Input, Mono, Notice, PageTitle, TxLink } from "./ui";
 import { ReceiveTabs } from "./ReceiveTabs";
+import { ShareLink } from "./share";
 
 /** A charge just created on-chain (test USDT). */
 interface Charge {
@@ -100,7 +102,8 @@ export function ReceiveScreen({ session }: { session: Session }) {
     const label = alias ?? "Niara Wallet";
     const note = message.trim();
     const display = `${formatUnits(units, USDT_DECIMALS)} ${USDT_SYMBOL}`;
-    const requestUrl = encodeTransactionRequest(window.location.origin, {
+    // The same request as the charge link's page (/c/<reference>): PAY_ORIGIN, or this app on localhost.
+    const requestUrl = encodeTransactionRequest(payOriginFor(window.location.origin, PAY_ORIGIN), {
       recipient: session.wallet,
       amount: units,
       reference,
@@ -186,10 +189,15 @@ export function ReceiveScreen({ session }: { session: Session }) {
                 <>
                   <QrCode value={charge.requestUrl} label={t.receive.chargeTitle} ecl={charge.requestUrl.length > 300 ? "L" : "M"} />
                   <p className="text-center text-xs text-text-muted">{t.receive.requestHelp}</p>
-                  <CopyButton value={charge.requestUrl} label={t.receive.copyLink} />
-                  <div className="w-full text-center text-xs text-text-muted">
-                    {t.receive.shortLink}: <Mono className="text-xs" data-testid="charge-short-link">{`${window.location.origin}/c/${charge.reference.toBase58()}`}</Mono>{" "}
-                    <CopyButton value={`${window.location.origin}/c/${charge.reference.toBase58()}`} label={t.common.copy} />
+                  {/* The primary share: the charge link, which any payer can open (Niara or any Solana Pay wallet). */}
+                  <div className="w-full space-y-2 rounded-md border border-accent-blue/40 bg-accent-blue/5 p-3">
+                    <p className="text-sm font-medium text-text-primary">{t.receive.shortLink}</p>
+                    <ShareLink url={`${window.location.origin}/c/${charge.reference.toBase58()}`} message={t.receive.shareText} qr={false} testId="charge-short-link" />
+                  </div>
+                  {/* Secondary: the raw solana: request, for QR readers and apps that open it; never a Send-field value. */}
+                  <div className="w-full text-center" data-testid="charge-request-copy">
+                    <CopyButton value={charge.requestUrl} label={t.receive.copyLink} />
+                    <p className="text-xs text-text-muted" data-testid="charge-request-hint">{t.receive.requestHint}</p>
                   </div>
                 </>
               )}

@@ -163,7 +163,7 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await expect(b.getByTestId("charge-waiting")).toBeVisible();
   expect(await signCountB()).toBe(beforeSecond);
   const revokeUrl = await b.getByTestId("charge-url").inputValue();
-  const shortLink = (await b.getByTestId("charge-short-link").textContent())!.trim();
+  const shortLink = (await b.getByTestId("charge-short-link-url").textContent())!.trim();
   const revokeRef = shortLink.split("/c/")[1]!;
   await b.goto("/charges");
   const openRow = b.locator(`[data-testid="charge-row"][data-reference="${revokeRef}"]`);
@@ -231,7 +231,7 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
     await b.getByTestId("charge-create").click();
     await expect(b.getByTestId("charge-waiting")).toBeVisible();
     const toRevoke = await b.getByTestId("charge-url").inputValue();
-    const toRevokeRef = (await b.getByTestId("charge-short-link").textContent())!.trim().split("/c/")[1]!;
+    const toRevokeRef = (await b.getByTestId("charge-short-link-url").textContent())!.trim().split("/c/")[1]!;
     await b.goto("/charges");
     const row = b.locator(`[data-testid="charge-row"][data-reference="${toRevokeRef}"]`);
     await expect(row.getByTestId("charge-status")).toHaveText("Open");
