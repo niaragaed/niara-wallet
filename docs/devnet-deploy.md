@@ -1,11 +1,10 @@
 # Devnet deploy
 
 **State: deployed to devnet.** Program ID `62hYjowYhyhzWNTxMeoNi4fzABn6LaS3qvGeCfitXYSA`
-(an upgradeable program account, executable; checked with `getAccountInfo` on
-2026-11-28). The latest upgrade, the newest transaction on its program-data
-account at that check, is
-[`64KZoYnG…rxxD`](https://explorer.solana.com/tx/64KZoYnGB1LgbmaDfTTTC4YbK8YzLqyNDu92JF984gGZnLYVY5MExnvBzLGFSo1rjp6RcGGceQVpS1dayygVrxxD?cluster=devnet)
-(2026-11-28 13:27 UTC, succeeded, logs `Upgraded program 62hY…`).
+(an upgradeable program account, executable). The latest upgrade, on
+2026-12-04 (on-chain charges, commit 1dc8485), is
+[`5mBcpg4q…wukx`](https://explorer.solana.com/tx/5mBcpg4q1u7iXwiGSQAs3g8oJaJpAfHuCEBTe37BuJhzMbmYxDyaqCJUomvvAD8ecDK6PW6iLgaaB9JJeTdukwux?cluster=devnet);
+see the last section. The one before it was `64KZoYnG…rxxD` (2026-11-28).
 
 Nothing in this repo deploys automatically. The steps below are the manual
 procedure: sections 0 to 4 are the first deploy (already done on devnet; use
@@ -150,3 +149,41 @@ Existing wallets need no action. Each one is still 313 bytes and is read as
 threshold 1 with no allowances. The first owner action grows it to 534
 bytes, and the relayer pays the extra rent (about 0.00112 SOL per wallet).
 The config account is unchanged.
+
+## Upgrade: on-chain charges (binary of 2026-12-04, commit 1dc8485)
+
+Done on 2026-12-04 from commit `1dc84855ae2cb64313d5897bf554c7c73655279e`
+(`main`, equal to `origin/main`), built with Agave 4.1.2 (`scripts/build.sh`,
+`SKIP_IDL=1`). The deployed app already used the on-chain charge instructions
+(`create_charge`, `pay_charge`, `revoke_charge`); this upgrade put the program
+in line with it.
+
+| Item | Value |
+|---|---|
+| Binary | 549,992 bytes, sha256 `c3aba9afffe38a51488ed3c004efdbadb44308be82b269a297a150f183a912df` |
+| ProgramData before / after | 438,448 / 549,992 bytes (extended by 111,544) |
+| Extend transaction | `5DzLxDbX7CVPhmN92hZJEk9839yBaeNLCwngJbDGGdD7t1UZS5YEdsVEf4HV3xTR9szuyAS3BSEZKVKHwLD1XqiN` |
+| Upgrade transaction | `5mBcpg4q1u7iXwiGSQAs3g8oJaJpAfHuCEBTe37BuJhzMbmYxDyaqCJUomvvAD8ecDK6PW6iLgaaB9JJeTdukwux` |
+| Last deployed slot | 529363956 |
+| Upgrade authority | `J4MbfMByFjuKFShksbAAonro6s1cSZsJRYPtXY3HyD8K` (unchanged) |
+
+Verified: `solana program dump` gives 549,992 bytes and its sha256 equals the
+local `.so` (the extension adds no padding here, since the binary fills the
+account exactly; the check is still the first N bytes, N = local size).
+
+Rent note: devnet rent per byte is now about half of what the older tables in
+this file assume (45 + 549,992 bytes needs 1.41667 SOL). The extension needed
+no top-up, because ProgramData already held 2.22819 SOL, and the upgrade
+trimmed it to the new minimum and refunded the excess together with the
+buffer. The deployer went from 6.51298 to 7.32176 SOL; no leftover buffers.
+
+Smoke test, with the agent `J9fgexv4e3C1fZzydzHA2z5AK1jhej8VV5W62AvbPpRR` of
+wallet `6h5vR4TLKRkeWGrMPGFvouGjq26jhCMDs9z4eeLJ3gzw`: one 1 USDT charge
+(reference `FpU9BbB9eT5qx6mT2NcL8BryokFQ5Xp9bKY9LVuXTzeX`, charge account
+`9w4Ece1uKPCeYiYe5VWm9EvNqYvE462e1QLneY55N9qb`, 219 bytes, 893,525 lamports of
+rent, creator and rent payer the agent), then `revoke_charge` by the agent.
+The account was closed afterwards and the agent paid only the two 5,000-lamport
+fees (the rent came back).
+
+- create: `4xQGktSXZmouiesw9Z5VcbUaJaVBdyEZoS6xMn82x9hhZfrzVvU2gEpwHJhh6e6uo4zNd7djhCC91i3hRkeCWbmi`
+- revoke: `2v62kHqmmVQ979GXAPYgbLEtvJW9qqWDrHoMQ6VeYk3Qa7jhTDRpWwKRL8x3Suj5TsjkBx3SrP4x8o5KTfB3dytL`
