@@ -242,9 +242,12 @@ paid it, and the handle is free to claim again.
   (`DomainLikeHandle`);
 - a reserved handle (`ReservedHandle`): banks and payment brands, the
   instant-payment scheme's name and its lookalikes, Niara's names, `admin`,
-  `support`, `suporte` and other staff words; checked on each part split at
-  `.` `_` `-` (digits dropped), on the parts joined, and, for names of 6+
-  letters, inside the handle. The names are in the source only as sha256 hashes,
+  `support`, `suporte` and other staff words; checked, after folding lookalikes
+  (`0`→o, `1`/`l`→i, `3`→e, `4`→a, `5`→s, `7`→t, `8`→b), on the whole handle
+  (`n1ara`, `5uporte`), on each part split at `.` `_` `-` (digits dropped), on
+  the parts joined, and, for names of 6+ letters, inside the handle (`niara`, 5
+  letters, is not: `niarateste` is valid). The names are in the source only as
+  sha256 hashes of their folded form,
   generated from the app's list (`app/src/lib/alias-warning.ts`) by
   `node app/scripts/gen-alias-rules.ts`; the app's tests fail if they differ.
 

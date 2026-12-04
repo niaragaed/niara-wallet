@@ -304,20 +304,22 @@ refuses:
   `.com.br` and the rest of `DOMAIN_SUFFIXES`, with at least one character before the dot;
 - a reserved handle (`ReservedHandle`): banks and payment brands in Brazil, the central bank's
   instant-payment scheme and its lookalikes, wallets and exchanges, Niara's names, staff and
-  support words (`admin`, `support`, `suporte`, ...). Compared on each part of the handle split at
-  `.`, `_` and `-` with digits dropped (`nubank2`, `suporte.niara`), on those parts joined, and,
-  for names of 6 or more characters, anywhere inside the joined parts (`nubankoficial`,
-  `suporteniara`).
+  support words (`admin`, `support`, `suporte`, ...). Compared, after folding lookalikes (A2), on
+  the whole handle with its digits folded (`n1ara`, `5uporte`, `n14r4`), on each part of the
+  handle split at `.`, `_` and `-` with digits dropped (`nubank2`, `suporte.niara`), on those parts
+  joined, and, for names of 6 or more characters, anywhere inside the joined parts
+  (`nubankoficial`, `suporteniara`).
 
-The reserved names are in the program's source only as sorted sha256 hashes (binary search); the
+The reserved names are in the program's source only as sorted sha256 hashes of their folded form
+(binary search); the
 suffixes are plain text. Both are generated from the app's list (`app/src/lib/alias-warning.ts`)
 by `app/scripts/gen-alias-rules.ts`; `app/test/alias-rules.test.ts` fails if the program's copy is
 out of date, and a shared case list (`programs/niara_wallet/tests/fixtures/alias_cases.txt`) is
 checked by both the program's LiteSVM test and the app's warning, so the program refuses exactly
 what the app warns about. Cost (measured in `test_alias_rules.rs`, whole `execute` including the
-passkey checks): at most 72,563 compute units for the worst 32-character handle (nothing matches,
-every window length hashed), 43,301 for a handle split into many short parts; within the default
-200,000 per instruction.
+passkey checks): at most 73,744 compute units for the worst 32-character handle (nothing matches,
+every window length hashed; 72,563 before the lookalike fold), 44,215 for a handle split into many
+short parts; within the default 200,000 per instruction.
 
 **Existing aliases keep working (A3, as recommended).** The rules run at registration only:
 an alias registered before them still resolves and can still be released. The app shows the
@@ -335,10 +337,18 @@ multisig and timelock, §2); nothing can be added or removed without one.
 | Size | Fixed in the binary | Bounded by the config account size |
 | Auditability | In the audited source (as hashes plus the generator) | On-chain data, public, every change queued |
 
-**A2, the initial reserved list, proposal for review:** the app's `RESERVED_NAMES` (122 names) and
-`DOMAIN_SUFFIXES` (43). Possible hardening, not built: leetspeak folding (`n1ara`, `5uporte`) and
-looking for `niara` (5 letters) inside longer handles; the second would refuse handles such as
-`niarateste` that the app accepts today.
+**A2, decided (founder, 2026-12-04):** the app's `RESERVED_NAMES` (122 names) and
+`DOMAIN_SUFFIXES` (43), with lookalikes refused by digit-to-letter folding. One map, used by the
+program (`fold` in `alias_rules.rs`) and the app (`fold` in `alias-warning.ts`): `0 o` to `o`;
+`1 i l` to `i`; `3 e` to `e`; `4 a` to `a`; `5 s` to `s`; `7 t` to `t`; `8 b` to `b`; every other
+character unchanged. The generator stores `sha256(fold(name))`; the program hashes the folded
+candidate. Folded digits count on the whole handle only (exact match): `n1ara`, `5uporte`,
+`n14r4`, `1tau` and `c6bank` are refused, while `n1ara2` and `n1ara.maria` are not. `niara` is not
+looked for inside longer handles: `niarateste` and `niara123teste` stay valid. The parts of a
+handle keep the earlier rule (digits dropped), now also with `l` and `i` read as one letter.
+Aliases registered before keep resolving and can be released. The shared case list holds these
+lookalikes and every reserved name of 3 or more characters (the scheme's names are built by the
+tests); `bb`, `nu`, `c6` and `xp` are shorter than any handle.
 
 **Open decisions:** A4 (reclaim process for trademark holders, legal).
 
@@ -565,7 +575,7 @@ one) is open (M2).
 | X4 | Whether a pending recovery freezes other actions | §5 | open | code |
 | X5 | Whether the config admin can ever cancel a recovery (recommendation: never) | §5 | open | founder |
 | A1 | Where the alias suffix rules and reserved list live: both compiled into the program (reserved names as sha256 hashes), generated from the app's list | §6 | built as asked; for review | founder |
-| A2 | Initial reserved list: the app's `RESERVED_NAMES` and `DOMAIN_SUFFIXES` | §6 | proposed, for review | founder |
+| A2 | Initial reserved list: the app's `RESERVED_NAMES` and `DOMAIN_SUFFIXES`, lookalikes by digit-to-letter folding (whole handle, exact) | §6 | decided (founder, 2026-12-04) | founder |
 | A3 | Whether a rule change can affect existing aliases: never (existing aliases keep working, the app warns) | §6 | built as recommended | founder |
 | A4 | Reclaim process for trademark holders | §6 | open | founder (legal) |
 | H1 | Removal history storage: one PDA per wallet `["device_history", wallet]`, grown by realloc | §7 | built | code |
