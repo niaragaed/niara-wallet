@@ -7,8 +7,9 @@ The production URL is https://wallet.niaraglobal.com. Locally it runs on http://
 | Route | What it does |
 |---|---|
 | `/` | Onboarding: create a passkey, then the wallet and its test USDT account (through the relayer), then an optional payment key. A returning device signs in with its passkey. Once signed in: balances, address, payment keys, faucet and activity. |
-| `/receive` | A static Solana Pay QR (transfer request; Phantom users should use a Charge). **Charge** asks for an exact amount with a fresh reference, watches the chain and shows Paid with the explorer link. A USDT charge shows a **transaction request** QR by default (built by `/api/pay`), with a second tab "Other wallets (transfer link)". |
-| `/pay` | Scan a QR, paste a `solana:` link or type a payment key. Review, confirm with the passkey, send through the relayer. Transaction requests are accepted only from this app's own `/api/pay` (wallet.niaraglobal.com): their parameters are read and paid the normal way. |
+| `/receive` | **Receive any amount**: the address QR (a transfer request with no amount and no reference). What arrives that way is a **deposit, not a charge**. **Charge** asks for an exact amount of test USDT: it is created **on-chain** (`create_charge` signed by this device's charges session key, or one passkey tap to open the session), shows its **transaction request** QR (built by `/api/pay`) and its `/c/<reference>` link, and shows Paid or Revoked from the chain. There is no transfer link for a charge. |
+| `/charges` | The owner's charges. Each row's amount, token and state (Open, Paid, Revoked) come from the chain; the label and message come from the list and are shown only when they match the label hash on-chain. Revoke closes an open charge on-chain (session key, or one passkey tap); Remove hides a closed or old charge from the list. A charge from before charges moved on-chain shows "Old charge: create it again". |
+| `/pay` | Scan a QR, paste a `solana:` link or type a payment key. Review, confirm with the passkey, send through the relayer. Transaction requests are accepted only from this app's own `/api/pay` (wallet.niaraglobal.com). A Niara charge is read from the chain: an open one matching the link is paid with `PayCharge` (which closes it), a paid, revoked or old one is refused. |
 | `/contacts` | The owner's contacts: a name (at most 32 characters, no personal documents) and a Solana address or payment key, stored in Upstash keyed by wallet (`/api/charges/contacts`), readable only inside the charges session, and signed by the owner (session key or passkey); the browser shows only contacts whose signature verifies (`src/lib/contacts.ts`). Pay can pick a contact; a payment-key contact is resolved again first, and if it now points to another address than when it was saved (or to none), payment is blocked. The full address is always shown before sending. |
 | `/agents` | Add an agent by its public key, set its limits (per-payment max, daily cap, token, recipients, expiry), edit, revoke. |
 | `/approve#a=…` | An agent's signed request for something over its limits. Shows exactly what happens and who asked; the owner approves it with the passkey. Copy and "Send via WhatsApp" forward the request. |
@@ -18,7 +19,7 @@ The production URL is https://wallet.niaraglobal.com. Locally it runs on http://
 | `/cosign#<request>` | Multi-device approval. Shows exactly what will happen and which devices already approved, re-checks every approval locally, then adds this device's passkey and either sends the transaction or hands the link (QR, copy, WhatsApp) to the next device. |
 | `/a/<id>` | A short link (8 characters) for an `/approve` or `/cosign` link: redirects to the full link while it is valid (at most 30 minutes), else says it expired. |
 | `POST /api/relay` | Fee relayer (see below). |
-| `GET/POST /api/pay` | Solana Pay transaction request for a test-USDT charge (see below). |
+| `GET/POST /api/pay` | Solana Pay transaction request for an on-chain test-USDT charge: builds `pay_charge` (see below). |
 | `POST /api/faucet` | 100 test USDT per wallet per UTC day. |
 
 ## Payment keys: anti-phishing warnings
@@ -37,7 +38,8 @@ The program accepts any payment key of 3 to 32 characters from `a-z 0-9 . _ -`; 
 - Every transaction is simulated first; the relayer's own spend (fee plus rent) is bounded before sending.
 - Rate limits are per IP and per wallet, in Upstash (shared by every instance; required in production). New wallets are capped per IP per day.
 - One rent-paying request per wallet at a time, across instances: a lock in Upstash (`SET NX EX 60`, released by its holder).
-- Rent-paying owner actions (payment key, agent) are capped at 3 per wallet per UTC day. That cap, and the faucet's once-per-day limit, live on-chain as 0-lamport "marker" transfers, so they survive restarts.
+- Rent-paying owner actions (payment key, agent) are capped at 3 per wallet per UTC day. New charges and charges sessions whose rent the relayer advances (refunded when they close) are capped separately at 20 per wallet per UTC day. These caps, and the faucet's once-per-day limit, live on-chain as 0-lamport "marker" transfers, so they survive restarts.
+- A charges session's `create_charge` and `revoke_charge` are relayed (the relayer pays and signs; the only other signature is the session key's, in the secp256r1 precompile, checked by the program). An agent's charge instructions are never relayed: the agent pays for itself.
 
 The relayer can't move funds. Every owner action is a passkey signature that the program checks. That signature commits to the chain tag, program, wallet, action, nonce and expiry, so the relayer can't change any of them.
 
@@ -47,27 +49,28 @@ What `/approve` shows is read back from the bytes the passkey will sign (`src/li
 
 ## Transaction requests for charges (`/api/pay`)
 
-Phantom mobile cannot build transfers of the Token-2022 test USDT from a transfer request ("insufficient SOL" with SOL in the wallet). A USDT charge therefore defaults to a [transaction request](https://docs.solanapay.com/spec#specification-transaction-request):
+A charge is an account of the Niara program, `["charge", wallet, reference]` (docs/program-v2-spec.md §15.6). It exists while the charge is open and holds the exact amount and mint. It is paid only through a [transaction request](https://docs.solanapay.com/spec#specification-transaction-request) or the Niara app, and both build `pay_charge`:
 
 ```
 solana:<url-encoded https://wallet.niaraglobal.com/api/pay?recipient=<wallet>&amount=<decimal>&spl-token=<test USDT>&reference=<key>&label=&message=>
 ```
 
-- `GET` returns `{ label, icon }`. `POST { account }` returns `{ transaction, message }`: an unsigned legacy transaction whose fee payer and only signer is `account`. It holds an Associated Token Account `CreateIdempotent` for the recipient wallet, then `transfer_checked` (Token-2022, mint program read on-chain) of the exact amount, from the payer's token account, with the reference appended as a read-only non-signer key. There is no memo; the response `message` (the optional Solana Pay field) reads "Paying <amount> USDT to Niara Wallet", followed by the charge message or label if there is one.
+- `GET` returns `{ label, icon }`. `POST { account }` returns `{ transaction, message }`: an unsigned legacy transaction whose fee payer and only signer is `account`. It holds an Associated Token Account `CreateIdempotent` for the recipient wallet, then niara_wallet `pay_charge`: the program checks that the charge account exists and that the amount, the mint and the destination's owner match exactly, runs `transfer_checked` from the payer's token account to the wallet's, and closes the charge (rent back to whoever created it), in one instruction. The reference is a read-only account of it, so `getSignaturesForAddress(reference)` finds the payment. There is no memo; the response `message` reads "Paying <amount> USDT to Niara Wallet", followed by the charge message or label if there is one.
+- Nothing is built unless the link names an open on-chain charge whose amount and token match: a paid charge answers `409` ("This charge has already been paid."), a revoked one `410` ("Charge cancelled"), a link that does not match the charge `409`, a charge from before charges moved on-chain `409` ("Old charge: create it again"), an unknown reference `404`. If the RPC cannot answer it answers `503` and builds nothing (fail closed).
 - Every parameter is checked by the server: the recipient must be an existing niara_wallet Wallet PDA, the mint the test USDT, the amount above 0 and at most 10,000 with 6 decimals, exactly one valid reference; `account` must be an on-curve key holding enough test USDT.
-- Stateless, open CORS (`GET`, `POST`, `OPTIONS`), rate limited per IP and per recipient. The relayer never pays: the payer pays the fee (and the recipient token account's rent if it does not exist yet).
+- Stateless apart from the chain, open CORS (`GET`, `POST`, `OPTIONS`), rate limited per IP and per recipient. The relayer never pays: the payer pays the fee (and the recipient token account's rent if it does not exist yet).
 
-### Security and limitations: duplicate payments
+### Duplicate payments
 
-Before building a transaction, `POST /api/pay` asks the configured RPC for the newest 20 signatures on the charge `reference` (`getSignaturesForAddress`, `confirmed`) and applies the shared paid rule (`src/lib/payment-proof.ts`): a successful transaction that lists the reference **and** credits exactly the charged amount of test USDT to the recipient's token account. If one exists the endpoint answers `409 { "error": "This charge has already been paid." }` and builds nothing. A transaction that only lists the reference, or pays another amount, mint or account, is "reference used, payment not valid": it does not count, and the charge stays payable. A charge its owner revoked answers `410` ("Charge cancelled"). If the RPC or the charge list cannot answer it answers `503` and builds nothing (fail closed).
+A second payment is refused **by the program**: the first `pay_charge` closed the charge account, so any later `pay_charge` (from this endpoint, from a transaction built earlier, or built by hand) fails with `ChargeNotOpen`. The same holds for a revoked charge. Two wallets that fetch the transaction at the same time cannot both pay: whichever lands second fails and moves nothing.
 
-This guard runs **when the transaction is built**, not when it lands. Two wallets that fetch the transaction and confirm within a few seconds of each other can still both pay, and a wallet that already holds a built transaction can still send it. A full fix needs an on-chain charge account that the transfer program checks and closes atomically (post-hackathon). Until then the MCP `check_payment` tool lists every payment that credited the wallet and says plainly when a charge was paid more than once, with the total received.
+Status comes from the chain everywhere (`src/lib/charge-chain.ts`): the account exists = Open; closed = the newest `ChargePaid` or `ChargeRevoked` event of that charge found through the reference. The Pay page, `/c/<reference>`, the Charges screen and the MCP `check_payment` all read it.
 
-The Niara app applies the same rule in the browser, through the `/api/rpc` proxy: **Pay** (a pasted or scanned Solana Pay link with a reference) and **/approve** (an agent's request) look the reference up before offering to pay. If a valid payment exists (the same rule as above), the button is off and the page says "Payment already made" ("Pagamento já efetuado") with the transaction link; if the lookup fails, the button stays off (fail closed). After an approval, the server marks the reference in the same Upstash store as the short links, so `/a/<id>` can answer "already paid" without an RPC call. The marker is only a cache, written after the server itself found the payment on-chain.
+A plain transfer to the wallet, even one that lists the reference or carries the right amount, is a **deposit**: it never closes a charge, and the charge stays open and payable through its link.
 
-**What this cannot do.** The plain **transfer link** (the second tab, "Other wallets") is built by the payer's own wallet and never calls Niara, so a paid or revoked charge **cannot be blocked on that path**: that wallet will happily build and send another transfer. A payment that lands after the owner revoked the charge shows as "Paid after revocation" on the Charges screen, so the owner can refund it. Only the payer-facing pages above and `/api/pay` check the reference; `check_payment` still reports a charge that was paid more than once. Old approval links that carry no reference cannot be checked either; the page says so.
+The shared paid rule (`src/lib/payment-proof.ts`, the reference **and** exactly the amount to the expected account) still applies to what is not a Niara charge: an agent's approval request on `/approve`, a `/cosign` request, and a Solana Pay transfer link from elsewhere pasted into Pay. After an approval, the server marks the reference in the same Upstash store as the short links, so `/a/<id>` can answer "already paid" without an RPC call. Old approval links that carry no reference cannot be checked; the page says so.
 
-The static Receive QR has no amount, which a transaction request cannot express, so it stays a transfer request with the note "Phantom: use a Charge".
+The static "Receive any amount" QR has no amount, which a transaction request cannot express, so it stays a transfer request: a deposit to the address.
 
 ## Multi-device approval
 

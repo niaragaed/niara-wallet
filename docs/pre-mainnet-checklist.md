@@ -17,7 +17,7 @@ A row says *done* only when the change is in the repository. Planned work stays 
 |---|---|---|---|---|
 | A1 | Charge records written before proofs (v1, unsigned) were still payable, marked "not verified". Anyone holding the Upstash token could write such a record and downgrade a charge to "unsigned but payable". | P0 | done | code |
 | A2 | A cached Paid state was shown without checking the transaction it names. | P1 | done | code |
-| A3 | Removing a device leaves the open charges it signed unverifiable (payers are told not to pay), and the open charges of a revoked agent have no clear state for the owner. | P1 | done | code |
+| A3 | Removing a device leaves the open charges it signed unverifiable (payers are told not to pay), and the open charges of a revoked agent have no clear state for the owner. | P1 | done; superseded by on-chain charges (program-v2-spec §15.6): a charge no longer depends on the key that created it | code |
 | A4 | `/approve` shows lines built from the agent's JSON, not from the exact borsh action and challenge the passkey signs. It does not show the payer wallet, the full mint, the nonce, the expiry or the chain tag. It does not compare the signed decimals with the mint's. `updateAgentLimits` formats every mint with the first mint's decimals. The agent's note is not marked as unverified. | P0 | done | code |
 | A5 | Without Upstash, rate limits and the stores fall back to one instance's memory, also in production. The relayer's per-wallet in-flight lock is in memory, so two instances can run the same wallet's rent-paying request at once. | P0 | done | code |
 | A6 | Payment aliases can imitate a domain (`.sol`, `.eth`, `.com`) or a bank, payment brand or Niara name, and the app does not warn. | P1 | done | code |

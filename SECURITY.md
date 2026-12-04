@@ -26,9 +26,10 @@ In scope:
 
 - **The program** (`programs/niara_wallet`, deployed on devnet at
   `62hYjowYhyhzWNTxMeoNi4fzABn6LaS3qvGeCfitXYSA`): passkey (WebAuthn / secp256r1) verification,
-  the owner actions, the approval threshold and daily allowances, agent limits, payment aliases.
+  the owner actions, the approval threshold and daily allowances, agent limits, payment aliases,
+  on-chain charges and charges session keys.
 - **The web app** (`app/`, served at https://wallet.niaraglobal.com on devnet): the relayer
-  (`/api/relay`), `/api/pay`, the RPC proxy, the charge registry and its signed records,
+  (`/api/relay`), `/api/pay`, the RPC proxy, the charge list (on-chain charges; the store keeps labels),
   approval and multi-device links, short links, and what the pages show before a passkey signs.
 - **The MCP connector** (`mcp/`, `niara-agent`): the agent key, `pay`, `create_charge`,
   `check_payment` and the approval links it produces.

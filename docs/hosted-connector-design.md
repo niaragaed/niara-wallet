@@ -116,25 +116,19 @@ What exists today, with the files that show it.
   valid" and never as paid. `/api/pay`, `/approve`, `/api/short/used`,
   `/cosign`, Pay, Receive, the Charges screen and the MCP `check_payment` all
   use it.
-- **The charge registry** (`lib/charges.ts`, `lib/server/charge-store.ts`,
-  `/api/charges/*`, `/c/<reference>`, the `/charges` screen). Charges are kept
-  in Upstash keyed by wallet, with **no expiry**: a charge closes only when it
-  is paid with a valid payment or revoked by its owner. Writes are proved by the
-  wallet's own keys over a single-use server nonce: one passkey assertion,
-  checked on the server against a device key read from the wallet's on-chain
-  account, or an ed25519 signature by an agent that is active on-chain. Every
-  record keeps the exact signed message and its proof (and those of its
-  revocation and removal), and readers check them again against the chain
-  (`lib/charge-verify.ts`; see the threat model for what that covers). The
-  list opens with one passkey assertion, which also signs a delegation to a
-  non-extractable P-256 session key generated in the browser (kept only on that
-  device) and sets an httpOnly session cookie signed with
-  `CHARGES_SESSION_SECRET`, both for 12 hours. Inside the session, charges are
-  signed by the session key with no passkey prompt; revoking and removing still
-  need a fresh passkey assertion. Every charge has a fixed amount. The owner can
-  name agents; a name is signed and shown only when it verifies, as a label,
-  never as identity. `create_charge` fails closed: no registration, no link.
-  Niara holds no key for any of this.
+- **On-chain charges** (program `Charge` accounts; `lib/charge-chain.ts`,
+  `lib/charges.ts`, `lib/server/charge-store.ts`, `/api/charges/*`,
+  `/c/<reference>`, the `/charges` screen; docs/program-v2-spec.md §15.6). A
+  charge is an account that exists while it is open and is closed by the
+  instruction that pays or revokes it, so it is paid at most once and a revoked
+  one cannot be paid; status is read from the chain. Upstash keeps only the
+  owner's list index and the label and message, accepted only when they match
+  the label hash on-chain. One passkey tap registers a non-extractable P-256
+  session key of the browser on-chain for 12 hours: it creates and revokes
+  charges with no prompt and can never move funds; the list cookie
+  (`CHARGES_SESSION_SECRET`) is opened by that key. Every charge has a fixed
+  amount. The owner can name agents; a name is signed and shown only when it
+  verifies, as a label.
 - **`/api/relay`** (`app/api/relay/route.ts`, `lib/server/relay-policy.ts`). A
   fee relayer holding `RELAYER_SECRET_KEY`. It rebuilds the transaction with
   itself as fee payer and accepts only the instruction shapes in
@@ -389,8 +383,8 @@ by the wallet's balance of each asset.
 
 | Threat | What the attacker can do | Max loss | What limits it |
 |---|---|---|---|
-| **Compromised Niara server** (hosted MCP, `/api/short`, Upstash, relayer; not the front end code) | Read stored proposals (wallet, recipient, amount, note). Swap what a short link points to. Refuse service. Spend the relayer's own fee SOL. | **Zero** user funds without a user approval. If the user approves a swapped request, the amount of that request. Plus the relayer's own fee balance (Niara's money). | No key on the server in Mode A; the passkey is the only authority (`execute`); the relayer has no wallet authority (`relay-policy.ts`); the approval page shows the decoded request (to the extent of the gaps in 7.2). **The charge registry:** the record checks below (leaked store token) do **not** help against a compromised server: it serves the JavaScript that runs the check and the `/api/rpc` proxy the check reads the wallet's keys through, so it can skip the check or answer it with keys of its choice. It can therefore change what `/c/<reference>` and Pay show (for example another recipient). The `solana:` links and QR codes do not depend on the registry, and the payer's wallet shows the recipient. |
-| **Leaked or misused store token** (Upstash), with the server and its code intact | Write records directly, without the owner's proof: change a charge's recipient, amount, mint, label or time, strip its proof, add a revocation or removal, mark it paid. Read the charge lists and agent names. | **Zero** funds through `/c`, Pay or `/api/pay`: every record keeps the exact signed message and proof of its creation, revocation and removal (`lib/charge-verify.ts`), and `/c/<reference>`, Pay, `/api/pay`, the Charges screen and `check_payment` recompute the message from the fields they show and check the proof against a key read from the wallet's on-chain account (a device key; an agent active and not expired at `createdAt`; or the owner's session key, through the passkey's signed delegation to it, with `createdAt` inside the delegation's 12 hours). A record that does not verify is refused ("Charge record could not be verified"); a revocation or removal that does not verify is ignored and the owner is warned. | **Limits:** a record written before proofs existed (v1) has none: it is never payable ("This charge must be created again"), so rewriting a record into that form only blocks the charge (denial of service), it cannot redirect a payment. The cached final state ("Paid") is not signed, but it names the paying transaction: `/c` and the Charges screen's details check that transaction with the paid rule and show "Paid (not verified)" otherwise; in the list, before the details are opened, a forged one can still hide an open charge. A record by an agent revoked since then, or by a device key removed since then, can no longer be verified and is refused (the chain keeps no revocation time); the app signs a device's open charges again before removing it, and shows an agent's as "Blocked: agent revoked" with "Create again". |
+| **Compromised Niara server** (hosted MCP, `/api/short`, Upstash, relayer; not the front end code) | Read stored proposals (wallet, recipient, amount, note). Swap what a short link points to. Refuse service. Spend the relayer's own fee SOL. | **Zero** user funds without a user approval. If the user approves a swapped request, the amount of that request. Plus the relayer's own fee balance (Niara's money). | No key on the server in Mode A; the passkey is the only authority (`execute`); the relayer has no wallet authority (`relay-policy.ts`); the approval page shows the decoded request (to the extent of the gaps in 7.2). **Charges:** amounts, mints, recipients and states are on-chain and checked by the program at payment; a compromised server can change the label and message it shows or refuse service, and it serves the JavaScript and the `/api/rpc` proxy, so a payer should check the recipient and amount shown by their wallet. |
+| **Leaked or misused store token** (Upstash), with the server and its code intact | Write list entries directly: change a label or message, add or hide entries. Read the charge lists and agent names. | **Zero** funds: a charge's recipient, amount, mint and state are on-chain and checked by the program when it is paid; `/api/pay` builds only `pay_charge` for the open account, and a second payment or the payment of a revoked charge fails on-chain. A label or message that does not match the on-chain label hash is not shown. | **Limits:** hiding an entry only removes it from the owner's list; old store-only charges (v1, v2) are never payable ("Old charge: create it again"). |
 | **Compromised Niara domain or front end** | Serve a page that shows one payment and asks the passkey to sign another. The passkey signs an opaque hash, so the OS prompt does not reveal the difference. Also serve different pages to different users. | Whatever the user's passkey approvals move: with threshold 1, up to the full balance per approval. With threshold of 2 or more, one fooled device is limited to the daily single-approval allowance per asset; a larger transfer needs the user to be fooled on that many devices. | The threshold and the daily allowance (`required_approvals`, `fits_allowance`); the rpId binding only stops *other* domains, not the real one; release hashes help auditors detect it afterwards (7.3). Nothing on-chain stops a fooled user. Independent exit (7.1) does not help here, it helps when the site is *down*. |
 | **Compromised user device in Mode B** | Sign `agent_transfer` with the agent key. Cannot change limits (`AddAgent` and `UpdateAgentLimits` need the threshold of passkeys). Cannot move SOL (agents spend tokens only). If the device also holds a passkey, it can use it only with the unlock and, depending on the threshold, only up to the daily allowance. | Per mint: the daily cap, per-payment maximum, allowed recipients, until the expiry or until revoked; plus the SOL the agent key holds for fees. | `AgentPolicy` limits enforced on-chain (`agent_transfer.rs`); mandatory expiry; revocation with one passkey (`RevokeAgent`); non-extractable key or OS keystore only raises the cost of copying the key, it does not stop a compromised device from asking for signatures. |
 | **Malicious or prompt-injected LLM** | In Mode A: propose payments (any recipient, amount, note) and hand the user a link. In Mode B: also cause device-signed payments inside the limits with no prompt. | Mode A: zero without a user approval. Mode B: the on-chain limits per day and per payment, to the allowed recipients. | Mode A: the user must approve with a passkey on a readable page; proposals expire (`APPROVAL_TTL_SECONDS` 1 hour; short links at most 30 minutes). Mode B: the on-chain limits and an optional recipient allowlist. The tool text asking the model to confirm and to treat content as untrusted is a hint, not a control. |

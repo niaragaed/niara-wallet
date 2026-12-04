@@ -1,6 +1,9 @@
 # niara_wallet program: phase 2 specification
 
-**Status: specification only.** Nothing in this document is built. The program that runs today on
+**Status: specification, with one part built.** On-chain charges (§15.1, designed in §15.6) are
+built in this repository's program, app and agent connector, and tested on LiteSVM and a local
+validator; the devnet program has **not** been upgraded yet (see §15.6, "Status"). Nothing else in
+this document is built. The program that runs today on
 devnet (`62hYjowYhyhzWNTxMeoNi4fzABn6LaS3qvGeCfitXYSA`) is the one described under "Current
 state", with every claim cited as `file:line` in `programs/niara_wallet/src/` (or in `app/` where
 it says so). Everything under "Design" is a proposal; everything in the open decisions table is
@@ -519,8 +522,8 @@ one) is open (M2).
 
 ## 15. Addendum, 2026-12-01: founder decisions
 
-Decided by the founder on 2026-12-01. Like the rest of this document, **none of it is built**:
-these are decisions and designs, not features.
+Decided by the founder on 2026-12-01. These are decisions and designs; only on-chain charges
+(§15.1, §15.6) are built, in this repository and not yet on devnet.
 
 ### 15.1 On-chain charges (decided)
 
@@ -614,6 +617,14 @@ covers natively):
 
 
 ### 15.6 On-chain charges: design note (exact accounts, seeds, instructions, errors, events)
+
+**Status (2026-12-03): built in the repository, not deployed.** The program
+(`programs/niara_wallet/src/charge.rs`, `instructions/charges.rs`, the four new actions in
+`actions.rs`), the client, the app, the agent connector and their tests implement this note. The
+devnet program has not been upgraded: the binary grew from 438,448 to 549,992 bytes, so its program
+data account must be extended before an upgrade, and the upgrade follows D1 (§2). §1 still
+describes the devnet program as deployed. Charges in the app replace the Upstash-signed records of
+§15.1 "Today".
 
 This is the design the program implements for §15.1. It resolves OC1, OC2 and OC3 (table in §14).
 It adds **new accounts only**: the `Wallet` layout (`state.rs`) does not change. New `WalletAction`
