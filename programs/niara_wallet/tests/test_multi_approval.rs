@@ -711,8 +711,8 @@ fn failed_action_leaves_legacy_wallet_unchanged() {
 fn not_a_wallet_rejected() {
     // An account of another type at the wallet slot.
     let mut f = one_device();
-    let alias = alias_pda("not.a.wallet");
-    assert_ok(f.by(&["a"], WalletAction::RegisterAlias { handle: "not.a.wallet".into() }, vec![w(alias)]));
+    let alias = alias_pda("not-a-wallet");
+    assert_ok(f.by(&["a"], WalletAction::RegisterAlias { handle: "not-a-wallet".into() }, vec![w(alias)]));
     let (a, rem) = f.pay_sol(1);
     let opts = Opts { nonce: Some(0), ..Opts::default() };
     let s = f.env.sign_execute_by(&[(&f.a, &opts)], &alias, &a, rem);

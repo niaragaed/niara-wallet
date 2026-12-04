@@ -8,6 +8,7 @@
 use anchor_lang::prelude::*;
 
 pub mod actions;
+pub mod alias_rules;
 pub mod charge;
 pub mod delegation;
 pub mod error;

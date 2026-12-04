@@ -983,6 +983,8 @@ pub fn alias_seed(handle: &str) -> [u8; 32] {
 fn register_alias(ctx: &mut ActionCtx, handle: String) -> Result<()> {
     ctx.expect_len(1)?;
     let handle = normalize_handle(&handle)?;
+    // New handles only: an alias registered before these rules keeps working (spec §6).
+    crate::alias_rules::check_handle_rules(&handle)?;
     let seed = alias_seed(&handle);
     let (pda, bump) = Pubkey::find_program_address(&[ALIAS_SEED, &seed], &crate::ID);
     let info = ctx.account(0)?;

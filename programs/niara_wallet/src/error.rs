@@ -149,4 +149,8 @@ pub enum WalletError {
     DelegationStillValid,
     #[msg("Device history account does not match this wallet")]
     InvalidDeviceHistory,
+    #[msg("Payment keys that end like a domain or a name-service name (.sol, .eth, .com, ...) are not accepted")]
+    DomainLikeHandle,
+    #[msg("This payment key is reserved: it looks like a bank, a payment brand, Niara or a support account")]
+    ReservedHandle,
 }

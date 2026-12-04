@@ -1,12 +1,14 @@
-// Payment-key (alias) anti-phishing in the app: a warning, never a block. The program accepts any
-// handle of 3-32 characters from [a-z0-9._-]; an on-chain rule that refuses lookalikes is planned
-// for phase 2 (docs/pre-mainnet-checklist.md, P4). Until then the app warns, when a payment key is
-// registered or resolved, about handles that:
-//  - end like a domain or a name-service suffix (".sol", ".eth", ".com", ".bnb", ...): Niara
+// Payment-key (alias) anti-phishing. Since phase 2b the program refuses to register a handle that
+// (spec §6, A1/A2):
+//  - ends like a domain or a name-service suffix (".sol", ".eth", ".com", ".bnb", ...): Niara
 //    payment keys are not domains, so "maria.sol" is not the Solana name "maria.sol";
-//  - match a reserved name: banks and payment brands in Brazil, wallets and exchanges, Niara's own
+//  - matches a reserved name: banks and payment brands in Brazil, wallets and exchanges, Niara's own
 //    names, and support or staff words ("admin", "support", "suporte", ...).
-// The reserved list lives only in this file. Matching is on the normalized handle (lowercase).
+// This file is the source of that rule: scripts/gen-alias-rules.ts turns these lists into the
+// program's (programs/niara_wallet/src/alias_rules.rs, reserved names as sha256 hashes) and
+// test/alias-rules.test.ts fails if the two differ. The app blocks such a handle at registration
+// and warns about one registered before the rule (it keeps working) wherever it is resolved.
+// Matching is on the normalized handle (lowercase).
 
 /** Suffixes that make a handle look like a domain or a name-service name. */
 export const DOMAIN_SUFFIXES: readonly string[] = [
@@ -42,7 +44,7 @@ export const RESERVED_NAMES: readonly string[] = [
 ];
 
 /** Reserved names long enough to be looked for inside a longer handle ("nubankoficial", "suporteniara"). */
-const MIN_EMBEDDED = 6;
+export const MIN_EMBEDDED = 6;
 
 export type AliasWarning = { kind: "domain"; suffix: string } | { kind: "reserved"; name: string };
 

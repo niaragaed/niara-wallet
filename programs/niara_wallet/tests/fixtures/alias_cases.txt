@@ -1,0 +1,59 @@
+# Payment-key (alias) rule cases, checked by both sides so the program's refusal and the app's
+# warning cannot drift apart:
+#   programs/niara_wallet/tests/test_alias_rules.rs  (the program refuses / accepts)
+#   app/test/alias-rules.test.ts                      (aliasWarning gives the same kind)
+# One case per line: <handle> <ok|domain|reserved>. The handle is already normalized
+# (lowercase, [a-z0-9._-], 3 to 32 characters). Names that must never appear in text are built
+# by the tests themselves, not listed here.
+maria ok
+maria.silva ok
+cafe ok
+loja ok
+abc ok
+a.b ok
+a_b-c ok
+0x1 ok
+joao_99 ok
+e2e-md-1733300000 ok
+niarateste.pc ok
+sol.maria ok
+.sol ok
+myadmin ok
+helper ok
+bancoimobiliario ok
+maria.sol domain
+a.sol domain
+maria.eth domain
+joao.com domain
+loja.bnb domain
+abc.xyz domain
+meu.app domain
+loja.com.br domain
+x.io domain
+maria.wallet domain
+pedro.crypto domain
+admin.sol domain
+admin reserved
+administrador reserved
+support reserved
+suporte reserved
+help.desk reserved
+niara reserved
+niara-wallet reserved
+niara.global reserved
+niaraexchange reserved
+suporte.niara reserved
+suporteniara reserved
+nubank reserved
+nubank2 reserved
+nubankoficial reserved
+itau-oficial reserved
+bradesco reserved
+banco reserved
+paypal reserved
+mastercard reserved
+binance reserved
+maria.solana reserved
+oficial.maria reserved
+x_admin_x reserved
+seguranca123 reserved
