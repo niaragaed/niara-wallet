@@ -9,21 +9,23 @@
 // passkey tap at most, then the 12-hour session key), so payers can still verify them once the
 // device is gone; only then is the removal sent. If that step fails, nothing is removed.
 import { useCallback, useEffect, useState } from "react";
-import { MonitorSmartphone, Plus, Trash2 } from "lucide-react";
-import { fetchWallet } from "@/lib/chain";
-import type { WalletAccount } from "@/lib/accounts";
+import { History, MonitorSmartphone, Plus, Trash2 } from "lucide-react";
+import { connection, fetchWallet } from "@/lib/chain";
+import type { DeviceHistoryEntry, WalletAccount } from "@/lib/accounts";
+import { deviceHistory } from "@/lib/charge-verify";
 import { equalBytes, hex } from "@/lib/bytes";
 import { errorText } from "@/lib/error-text";
 import { MAX_PASSKEYS, type WalletAction } from "@/lib/niara";
 import { NeedsApproval, prepareRemoval, runOwnerAction } from "@/lib/owner";
 import type { Session } from "@/lib/session";
+import { DelegationsCard } from "./DelegationsCard";
 import { useI18n } from "./providers";
 import { PolicyForm, SetupBanner, type SetPolicy } from "./policy";
 import { CosignPanel, ShareLink } from "./share";
 import { Button, Card, Mono, Notice, PageTitle, TxLink, short } from "./ui";
 
 export function SettingsScreen({ session }: { session: Session }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [wallet, setWallet] = useState<WalletAccount | null>(null);
   /** Re-mounts the policy form with fresh values after each change. */
   const [version, setVersion] = useState(0);
@@ -32,11 +34,21 @@ export function SettingsScreen({ session }: { session: Session }) {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<{ text: string; sig: string } | null>(null);
   const [pending, setPending] = useState<NeedsApproval | null>(null);
+  /** The on-chain device history (spec §7): devices removed from the wallet, with when. */
+  const [history, setHistory] = useState<DeviceHistoryEntry[] | null>(null);
+  const date = (sec: number) => new Date(sec * 1000).toLocaleString(lang === "pt" ? "pt-BR" : "en-US");
 
-  const apply = useCallback((w: WalletAccount | null) => {
-    setWallet(w);
-    setVersion((v) => v + 1);
-  }, []);
+  const apply = useCallback(
+    (w: WalletAccount | null) => {
+      setWallet(w);
+      setVersion((v) => v + 1);
+      // Only informative here: a malformed or missing history leaves the list empty.
+      deviceHistory(connection(), session.wallet)
+        .then(setHistory)
+        .catch(() => setHistory(null));
+    },
+    [session.wallet],
+  );
   const load = useCallback(async () => apply(await fetchWallet(session.wallet)), [apply, session.wallet]);
 
   useEffect(() => {
@@ -87,6 +99,7 @@ export function SettingsScreen({ session }: { session: Session }) {
   }
 
   if (!wallet) return <p className="text-sm">{error ?? t.common.loading}</p>;
+  const removed = (history ?? []).filter((d) => d.removedAt > 0).sort((a, b) => b.removedAt - a.removedAt);
   const joinUrl = `${window.location.origin}/join#w=${session.wallet.toBase58()}`;
 
   return (
@@ -152,6 +165,22 @@ export function SettingsScreen({ session }: { session: Session }) {
         </div>
       </Card>
 
+      {removed.length ? (
+        <Card title={t.settings.history}>
+          <p className="mb-3 text-sm text-text-secondary">{t.settings.historyIntro}</p>
+          <ul className="space-y-2" data-testid="removed-devices" data-count={removed.length}>
+            {removed.map((d) => (
+              <li key={`${hex(d.pubkey)}:${d.removedAt}`} className="flex flex-wrap items-center gap-2 rounded-md border border-border/60 px-3 py-2 text-xs text-text-muted">
+                <History className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
+                <Mono className="text-xs">{short(hex(d.pubkey), 6)}</Mono>
+                <span>{d.addedAt ? t.settings.historyAdded(date(d.addedAt)) : t.settings.historyBefore}</span>
+                <span>· {t.settings.historyRemoved(date(d.removedAt))}</span>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      ) : null}
+
       <Card title={t.settings.policy}>
         <p className="mb-2 text-sm" data-testid="policy-current">
           {t.settings.current}: {t.policy.nOfM(wallet.approvalThreshold, wallet.passkeys.length)}
@@ -166,6 +195,8 @@ export function SettingsScreen({ session }: { session: Session }) {
           onSubmit={savePolicy}
         />
       </Card>
+
+      <DelegationsCard session={session} />
     </div>
   );
 }

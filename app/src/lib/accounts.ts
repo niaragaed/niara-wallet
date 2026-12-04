@@ -20,6 +20,11 @@ export const DISC = {
   chargeCreated: fromHex("532ed3e8487155dd"),
   chargePaid: fromHex("6fd5abef6849589e"),
   chargeRevoked: fromHex("db2dda96788181d7"),
+  delegation: fromHex("ed5a8c9f7cfff350"),
+  deviceHistory: fromHex("795b0f0eec4d7ffc"),
+  delegationApproved: fromHex("a589e8e83baf6b93"),
+  delegationRevoked: fromHex("3b9e8e31a474dc08"),
+  ixExpireDelegation: fromHex("961200b20c06358c"),
   ixCreateWallet: fromHex("52ac8012a1cf583f"),
   ixExecute: fromHex("82ddf29a0dc1bd1d"),
   ixCreateCharge: fromHex("5e02235210589950"),
@@ -30,7 +35,7 @@ export const DISC = {
 } as const;
 
 /** Account sizes (8 + InitSpace): fixed, so they work as getProgramAccounts filters. */
-export const SIZE = { wallet: 534, agentPolicy: 578, alias: 109, charge: 219, chargeSession: 155 } as const;
+export const SIZE = { wallet: 534, agentPolicy: 578, alias: 109, charge: 219, chargeSession: 155, delegation: 194 } as const;
 /** Wallets created before the approval policy; grown to SIZE.wallet by their first owner action. */
 export const LEGACY_WALLET_SIZE = 313;
 
@@ -122,6 +127,45 @@ export function decodeAgentPolicy(data: Uint8Array): AgentPolicyAccount {
 export function spentToday(p: AgentPolicyAccount, mintIndex: number, nowSec: number): bigint {
   const today = BigInt(Math.floor(nowSec / 86_400));
   return p.dayIndex === today ? p.mints[mintIndex]!.spentToday : 0n;
+}
+
+/** One device of a wallet over time (DeviceRecord): 0 = unknown (`addedAt`) / still on the wallet (`removedAt`). */
+export interface DeviceHistoryEntry {
+  pubkey: Uint8Array;
+  addedAt: number;
+  removedAt: number;
+}
+
+/** The DeviceHistory account ["device_history", wallet] (spec §7). */
+export function decodeDeviceHistory(data: Uint8Array): { wallet: PublicKey; devices: DeviceHistoryEntry[] } {
+  const r = expectDisc(data, DISC.deviceHistory, "DeviceHistory");
+  r.u8(); // version
+  const wallet = pk(r);
+  r.u8(); // bump
+  const devices = r.vec((r) => ({ pubkey: Uint8Array.from(r.bytes(33)), addedAt: Number(r.i64()), removedAt: Number(r.i64()) }));
+  return { wallet, devices };
+}
+
+/**
+ * The reader rule of spec §7: was `pubkey` a device of the wallet at `at` (the record's own time)?
+ * With a history: one of the key's entries has addedAt <= at and (still on the wallet, or
+ * at < removedAt). A key on the wallet that the history does not list was there before the
+ * history existed (time unknown). Without a history (no device change since phase 2b): only the
+ * current keys. Returns null when it was, or why not.
+ */
+export function deviceAt(
+  current: readonly Uint8Array[],
+  history: readonly DeviceHistoryEntry[] | null,
+  pubkey: Uint8Array,
+  at: number,
+): null | "removed" | "not-yet-added" | "unknown" {
+  const same = (k: Uint8Array) => equalBytes(k, pubkey);
+  const entries = (history ?? []).filter((e) => same(e.pubkey));
+  if (entries.some((e) => e.addedAt <= at && (e.removedAt === 0 || at < e.removedAt))) return null;
+  if (entries.length === 0 && current.some(same)) return null;
+  if (entries.some((e) => e.removedAt !== 0 && at >= e.removedAt)) return "removed";
+  if (entries.some((e) => e.addedAt > at)) return "not-yet-added";
+  return "unknown";
 }
 
 export interface AliasAccount {
@@ -285,11 +329,23 @@ export const ACTION_KINDS = [
   "revokeCharge",
   "payCharge",
   "openChargeSession",
+  "approveDelegation",
 ] as const;
 export type ActionKindName = (typeof ACTION_KINDS)[number];
 
 /** Owner actions where the fee payer (the relayer) pays rent for a new account. */
-export const RENT_PAYING_KINDS: readonly number[] = [ACTION_KINDS.indexOf("addAgent"), ACTION_KINDS.indexOf("registerAlias")];
+export const RENT_PAYING_KINDS: readonly number[] = [
+  ACTION_KINDS.indexOf("addAgent"),
+  ACTION_KINDS.indexOf("registerAlias"),
+  ACTION_KINDS.indexOf("approveDelegation"),
+];
+
+/**
+ * Owner actions where the relayer pays the device history's rent (["device_history", wallet],
+ * spec §7): created on the first device change, then 49 bytes more per change, up to 64 entries.
+ * Not refunded; capped per day on its own so device changes do not use the alias/agent slots.
+ */
+export const DEVICE_RENT_KINDS: readonly number[] = [ACTION_KINDS.indexOf("addPasskey"), ACTION_KINDS.indexOf("removePasskey")];
 
 /**
  * Owner actions where the relayer pays the rent of a charge or a charges session: refunded when the

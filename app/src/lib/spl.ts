@@ -86,13 +86,27 @@ export interface TokenAccountInfo {
   mint: PublicKey;
   owner: PublicKey;
   amount: bigint;
+  /** The SPL delegate, if any, and what it may still spend. */
+  delegate: PublicKey | null;
+  delegatedAmount: bigint;
 }
 
-/** Base layout shared by Token and Token-2022 accounts (first 72 bytes). */
+/**
+ * Base layout shared by Token and Token-2022 accounts (first 165 bytes): mint, owner, amount,
+ * delegate (COption), state, is_native (COption<u64>), delegated_amount, close_authority.
+ */
 export function decodeTokenAccount(data: Uint8Array): TokenAccountInfo {
   if (data.length < 165) throw new Error("not a token account");
   const r = new Reader(data);
-  return { mint: new PublicKey(r.bytes(32)), owner: new PublicKey(r.bytes(32)), amount: r.u64() };
+  const mint = new PublicKey(r.bytes(32));
+  const owner = new PublicKey(r.bytes(32));
+  const amount = r.u64();
+  const hasDelegate = r.u32() === 1;
+  const delegateKey = new PublicKey(r.bytes(32));
+  r.u8(); // state
+  r.bytes(12); // is_native
+  const delegatedAmount = r.u64();
+  return { mint, owner, amount, delegate: hasDelegate ? delegateKey : null, delegatedAmount };
 }
 
 export interface MintInfo {

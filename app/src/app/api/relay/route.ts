@@ -15,8 +15,10 @@ import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-/** Rent-paying owner actions (alias, agent policy) per wallet per UTC day. */
+/** Rent-paying owner actions (alias, agent policy, delegation record) per wallet per UTC day. */
 const RENT_CAP_PER_DAY = 3;
+/** Device additions and removals per wallet per UTC day (the relayer pays the device history's growth). */
+const DEVICE_RENT_CAP_PER_DAY = 10;
 /** New charges and charges sessions per wallet per day whose rent the relayer advances (refunded when they close). */
 const CHARGE_RENT_CAP_PER_DAY = 20;
 /** Fee + the largest rent the relayer pays in one transaction (wallet + token account ~0.0036 SOL). */
@@ -126,8 +128,17 @@ export async function POST(request: Request) {
       lock = { wallet, token };
       const marker = await freeMarker(serverConnection(), "rent", plan.wallet, RENT_CAP_PER_DAY);
       if (!marker) {
-        return fail("daily-cap", `Daily limit reached: ${RENT_CAP_PER_DAY} new aliases or agents per wallet per day`, 429);
+        return fail("daily-cap", `Daily limit reached: ${RENT_CAP_PER_DAY} new aliases, agents or delegations per wallet per day`, 429);
       }
+      instructions.push(markerInstruction(relayer.publicKey, marker));
+    }
+
+    if (plan.deviceRent) {
+      const token = await acquireLock("relay", wallet, LOCK_TTL_SEC);
+      if (!token) return fail("busy", "Another request for this wallet is in progress", 409);
+      lock = { wallet, token };
+      const marker = await freeMarker(serverConnection(), "device-rent", plan.wallet, DEVICE_RENT_CAP_PER_DAY);
+      if (!marker) return fail("daily-cap", `Daily limit reached: ${DEVICE_RENT_CAP_PER_DAY} device changes per wallet per day`, 429);
       instructions.push(markerInstruction(relayer.publicKey, marker));
     }
 

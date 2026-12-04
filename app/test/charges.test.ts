@@ -11,7 +11,7 @@ import { CHARGE_OLD, CHARGE_SESSION_TTL_SEC, chargeChallenge, delegationMessage,
 import { chargeState, labelHash, labelMatches, stateJson } from "../src/lib/charge-chain.ts";
 import { verifyDelegation, parseDelegation } from "../src/lib/charge-verify.ts";
 import { chargeBlock } from "../src/lib/approval-gate.ts";
-import { DEVNET_CHAIN_TAG, PROGRAM_ID, base64url, chargePda, chargeSessionPda, compressP256, executePayloadPreimage } from "../src/lib/niara.ts";
+import { DEVNET_CHAIN_TAG, PROGRAM_ID, base64url, chargePda, chargeSessionPda, compressP256, deviceHistoryPda, executePayloadPreimage } from "../src/lib/niara.ts";
 import { insertCharge } from "../src/lib/server/charge-store.ts";
 import { readCookie, sessionKey, signSession, verifySession } from "../src/lib/server/charge-session.ts";
 import { guard, listFor, nonceFor, openSession, publicCharge, registerCharge, removeCharge } from "../src/lib/server/charges-api.ts";
@@ -263,15 +263,51 @@ test("the session delegation is the execute that registered the key on-chain, ch
   const action = { kind: "openChargeSession" as const, sessionKey: compressP256(k.publicKey), expiresAt: BigInt(expiresAt) };
   const preimage = executePayloadPreimage(DEVNET_CHAIN_TAG, wallet, action, 7n, BigInt(NOW + 300));
   const d = parseDelegation({ v: 2, sessionKey: hex(k.publicKey), expiresAt, walletNonce: "7", txExpiresAt: NOW + 300, proof: await passkeyProof(preimage) });
-  assert.equal(await verifyDelegation(chain(), wallet, d), hex(passkey));
+  assert.equal(await verifyDelegation(chain(), wallet, d, NOW), hex(passkey));
   // Any field changed: the assertion no longer matches.
   for (const bad of [{ ...d, expiresAt: expiresAt + 1 }, { ...d, walletNonce: "8" }, { ...d, txExpiresAt: NOW + 301 }]) {
-    await assert.rejects(verifyDelegation(chain(), wallet, bad), /passkey approval refused/);
+    await assert.rejects(verifyDelegation(chain(), wallet, bad, NOW), /passkey approval refused/);
   }
   // The older off-chain delegation (v1) still verifies, for records signed with it.
   const n = await nonce();
   const v1 = delegationMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, sessionKey: k.publicKey, expiresAt, nonce: n });
   const old = parseDelegation({ sessionKey: hex(k.publicKey), expiresAt, nonce: n, message: toBase64Url(v1), proof: await passkeyProof(v1) });
-  assert.equal(await verifyDelegation(chain(), wallet, old), hex(passkey));
+  assert.equal(await verifyDelegation(chain(), wallet, old, NOW), hex(passkey));
   assert.equal(fromBase64Url(toBase64Url(v1)).length, v1.length);
+});
+
+// ================================================================== device history (spec §7)
+
+/** The wallet after `passkey` was removed (only otherDevice left), and its on-chain device history. */
+function chainAfterRemoval(addedAt: number, removedAt: number): Connection {
+  const now = concat(DISC.wallet, new Uint8Array(32), u32(1), otherDevice, new Uint8Array(32), u64(0n), Uint8Array.of(255), Uint8Array.of(1), u64(0n), u64(0n), u64(0n), u32(0));
+  const entry = (k: Uint8Array, a: number, r: number) => concat(k, u64(BigInt(a)), u64(BigInt(r)));
+  const history = concat(DISC.deviceHistory, Uint8Array.of(1), wallet.toBytes(), Uint8Array.of(255), u32(2), entry(passkey, addedAt, removedAt), entry(otherDevice, 0, 0));
+  return {
+    async getAccountInfo(key: PublicKey) {
+      if (key.equals(wallet)) return { owner: PROGRAM_ID, data: Buffer.from(now), lamports: 1, executable: false };
+      if (key.equals(deviceHistoryPda(wallet))) return { owner: PROGRAM_ID, data: Buffer.from(history), lamports: 1, executable: false };
+      return null;
+    },
+  } as unknown as Connection;
+}
+
+test("a record signed by a device before its removal still verifies, even when it was removed outside the app", async () => {
+  const k = await generateSessionKey();
+  const expiresAt = NOW + CHARGE_SESSION_TTL_SEC;
+  const action = { kind: "openChargeSession" as const, sessionKey: compressP256(k.publicKey), expiresAt: BigInt(expiresAt) };
+  const preimage = executePayloadPreimage(DEVNET_CHAIN_TAG, wallet, action, 7n, BigInt(NOW + 300));
+  const d = parseDelegation({ v: 2, sessionKey: hex(k.publicKey), expiresAt, walletNonce: "7", txExpiresAt: NOW + 300, proof: await passkeyProof(preimage) });
+  const c = chainAfterRemoval(NOW - 1000, NOW + 100);
+  // Before the removal (chain clock): verifies although the key is no longer on the wallet.
+  assert.equal(await verifyDelegation(c, wallet, d, NOW), hex(passkey));
+  assert.equal(await verifyDelegation(c, wallet, d, NOW + 99), hex(passkey));
+  // A record claiming a time at or after the removal: refused (a back-dated device cannot sign "later").
+  await assert.rejects(verifyDelegation(c, wallet, d, NOW + 100), /after its device was removed/);
+  await assert.rejects(verifyDelegation(c, wallet, d, NOW + 5000), /after its device was removed/);
+  // Before the device was added: refused.
+  await assert.rejects(verifyDelegation(chainAfterRemoval(NOW + 50, NOW + 100), wallet, d, NOW), /before its device was added/);
+  // Without a history the removed key is simply not a device.
+  const bare = { async getAccountInfo(key: PublicKey) { return key.equals(wallet) ? (await c.getAccountInfo(wallet)) : null; } } as unknown as Connection;
+  await assert.rejects(verifyDelegation(bare, wallet, d, NOW), /not a device of the wallet/);
 });

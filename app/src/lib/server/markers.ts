@@ -7,7 +7,7 @@
 import { PublicKey, SystemProgram, type Connection, type TransactionInstruction } from "@solana/web3.js";
 import { sha256 } from "../niara.ts";
 
-export type MarkerPurpose = "rent" | "faucet" | "charge-rent";
+export type MarkerPurpose = "rent" | "faucet" | "charge-rent" | "device-rent";
 
 export function utcDay(nowMs = Date.now()): number {
   return Math.floor(nowMs / 86_400_000);

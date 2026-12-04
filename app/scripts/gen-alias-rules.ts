@@ -3,13 +3,13 @@
 // names looked for inside a handle, and the domain suffixes. The program and the app then refuse
 // and warn about exactly the same handles (app/test/alias-rules.test.ts checks it).
 //
-//   node scripts/gen-alias-rules.ts          rewrite alias_rules.rs in place
-//   node scripts/gen-alias-rules.ts --check  exit 1 if it is out of date
+//   node app/scripts/gen-alias-rules.ts          rewrite alias_rules.rs in place
+//   node app/scripts/gen-alias-rules.ts --check  exit 1 if it is out of date
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { DOMAIN_SUFFIXES, MIN_EMBEDDED, RESERVED_NAMES } from "../app/src/lib/alias-warning.ts";
+import { DOMAIN_SUFFIXES, MIN_EMBEDDED, RESERVED_NAMES } from "../src/lib/alias-warning.ts";
 
-const FILE = new URL("../programs/niara_wallet/src/alias_rules.rs", import.meta.url);
+const FILE = new URL("../../programs/niara_wallet/src/alias_rules.rs", import.meta.url);
 const MARKER = "// ------------------------------------------------------------------ generated\n";
 
 const sha = (s: string) => createHash("sha256").update(s).digest();
@@ -22,7 +22,7 @@ export function generated(): string {
   const lens = [...new Set(embedded.map((n) => n.length))].sort((a, b) => a - b);
   const suffixes = [...DOMAIN_SUFFIXES].sort((a, b) => b.length - a.length || a.localeCompare(b));
   return `${MARKER}// From app/src/lib/alias-warning.ts (RESERVED_NAMES, MIN_EMBEDDED, DOMAIN_SUFFIXES) by
-// scripts/gen-alias-rules.ts; do not edit by hand.
+// app/scripts/gen-alias-rules.ts; do not edit by hand.
 
 /// sha256 of every reserved name (${names.length}), sorted (binary search).
 const RESERVED: &[[u8; 32]] = &[
@@ -51,7 +51,7 @@ if (import.meta.main) {
   const next = src.slice(0, at) + generated();
   if (process.argv.includes("--check")) {
     if (next !== src) {
-      console.error("alias_rules.rs is out of date: run node scripts/gen-alias-rules.ts");
+      console.error("alias_rules.rs is out of date: run node app/scripts/gen-alias-rules.ts");
       process.exit(1);
     }
     console.log("alias_rules.rs is up to date");

@@ -9,6 +9,7 @@ import { fetchActivity, type ActivityItem } from "@/lib/activity";
 import { errorText, isRpcBusy } from "@/lib/error-text";
 import { backoffDelay } from "@/lib/rpc/backoff";
 import { pollDelay } from "@/lib/rpc/poll";
+import { aliasWarning } from "@/lib/alias-warning";
 import { formatUnits } from "@/lib/units";
 import type { AliasAccount } from "@/lib/accounts";
 import type { PublicKey } from "@solana/web3.js";
@@ -220,8 +221,15 @@ export function HomeScreen({ session }: { session: Session }) {
             ) : aliases.length > 0 ? (
               <ul className="mt-1 space-y-1">
                 {aliases.map((a) => (
-                  <li key={a.handle} className="font-mono text-lg text-text-primary" data-testid="alias">
-                    {a.handle}
+                  <li key={a.handle}>
+                    <span className="font-mono text-lg text-text-primary" data-testid="alias">
+                      {a.handle}
+                    </span>
+                    {aliasWarning(a.handle) ? (
+                      <span className="block text-xs text-warning" data-testid="alias-legacy">
+                        {t.aliasWarning.ownLegacy}
+                      </span>
+                    ) : null}
                   </li>
                 ))}
               </ul>

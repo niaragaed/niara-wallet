@@ -4,7 +4,7 @@
 //    payment keys are not domains, so "maria.sol" is not the Solana name "maria.sol";
 //  - matches a reserved name: banks and payment brands in Brazil, wallets and exchanges, Niara's own
 //    names, and support or staff words ("admin", "support", "suporte", ...).
-// This file is the source of that rule: scripts/gen-alias-rules.ts turns these lists into the
+// This file is the source of that rule: app/scripts/gen-alias-rules.ts turns these lists into the
 // program's (programs/niara_wallet/src/alias_rules.rs, reserved names as sha256 hashes) and
 // test/alias-rules.test.ts fails if the two differ. The app blocks such a handle at registration
 // and warns about one registered before the rule (it keeps working) wherever it is resolved.

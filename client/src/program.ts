@@ -72,6 +72,16 @@ export async function chargeSessionPda(wallet: PublicKey, sessionKey: Uint8Array
   return PublicKey.findProgramAddressSync([enc.encode("charge_session"), wallet.toBytes(), await sha256(sessionKey)], programId)[0];
 }
 
+/** Delegation record PDA: ["delegation", wallet, mint, delegate] (spec §4, D3). */
+export function delegationPda(wallet: PublicKey, mint: PublicKey, delegate: PublicKey, programId = PROGRAM_ID): PublicKey {
+  return PublicKey.findProgramAddressSync([enc.encode("delegation"), wallet.toBytes(), mint.toBytes(), delegate.toBytes()], programId)[0];
+}
+
+/** Device history PDA: ["device_history", wallet] (spec §7). */
+export function deviceHistoryPda(wallet: PublicKey, programId = PROGRAM_ID): PublicKey {
+  return PublicKey.findProgramAddressSync([enc.encode("device_history"), wallet.toBytes()], programId)[0];
+}
+
 export function eventAuthority(programId = PROGRAM_ID): PublicKey {
   return PublicKey.findProgramAddressSync([enc.encode("__event_authority")], programId)[0];
 }
@@ -112,6 +122,35 @@ export interface DailyAllowance {
 }
 
 export const MAX_PASSKEYS = 4;
+
+// ------------------------------------------------------------------ delegation (spec §4, D3)
+
+/** Longest delegation the program accepts (DL2, a proposal: 30 days). */
+export const MAX_DELEGATION_SEC = 30 * 86_400;
+
+/** A settlement authority a wallet may delegate tokens to. */
+export interface SettlementAuthority {
+  address: PublicKey;
+  /** Which Niara settlement program it serves. */
+  service: "exchange" | "register" | "sme";
+  name: string;
+}
+
+/**
+ * Mirrors `delegation::allowed_delegates` in programs/niara_wallet/src/delegation.rs: the only
+ * delegates the program accepts, per chain tag. Compiled into the program; a change needs an upgrade.
+ */
+export const SETTLEMENT_AUTHORITIES: Readonly<Record<string, readonly SettlementAuthority[]>> = {
+  "solana:devnet": [{ address: new PublicKey("84kn8YgJXxTVSRkBuNXLtxmeHDUiBMSSVzfgqzGmuu8U"), service: "exchange", name: "Solana Exchange (settlement vault)" }],
+};
+
+export function settlementAuthorities(chainTag: string): readonly SettlementAuthority[] {
+  return SETTLEMENT_AUTHORITIES[chainTag] ?? [];
+}
+
+export function settlementAuthority(chainTag: string, delegate: PublicKey): SettlementAuthority | null {
+  return settlementAuthorities(chainTag).find((a) => a.address.equals(delegate)) ?? null;
+}
 export const MAX_ALLOWANCE_MINTS = 4;
 /** Most assertions (distinct passkeys) one execute accepts. */
 export const MAX_ASSERTIONS = 4;
@@ -149,7 +188,9 @@ export type WalletAction =
   /** Pays `recipient`'s open charge: a token transfer for the approval rules and the daily allowance. */
   | { kind: "payCharge"; recipient: PublicKey; reference: PublicKey; mint: PublicKey; amount: bigint }
   /** `sessionKey`: 33-byte compressed P-256 key; `expiresAt` at most 12 hours away. */
-  | { kind: "openChargeSession"; sessionKey: Uint8Array; expiresAt: bigint };
+  | { kind: "openChargeSession"; sessionKey: Uint8Array; expiresAt: bigint }
+  /** SPL approve to an allowlisted settlement authority until `expiresAt` (at most 30 days away); needs the threshold. */
+  | { kind: "approveDelegation"; tokenAccount: PublicKey; delegate: PublicKey; amount: bigint; decimals: number; expiresAt: bigint };
 
 const VARIANT: Record<WalletAction["kind"], number> = {
   transferSol: 0,
@@ -168,6 +209,7 @@ const VARIANT: Record<WalletAction["kind"], number> = {
   revokeCharge: 13,
   payCharge: 14,
   openChargeSession: 15,
+  approveDelegation: 16,
 };
 
 function writeLimits(w: Writer, l: AgentLimits): void {
@@ -226,6 +268,9 @@ export function encodeAction(a: WalletAction): Uint8Array {
     case "openChargeSession":
       w.fixed(a.sessionKey, 33).i64(a.expiresAt);
       break;
+    case "approveDelegation":
+      w.pubkey(a.tokenAccount).pubkey(a.delegate).u64(a.amount).u8(a.decimals).i64(a.expiresAt);
+      break;
   }
   return w.finish();
 }
@@ -245,7 +290,7 @@ export interface ApprovalPolicy {
 }
 
 /** Actions that always need the approval threshold (mirrors WalletAction::required_approvals). */
-const PROTECTED_KINDS: readonly WalletAction["kind"][] = ["approve", "addPasskey", "removePasskey", "addAgent", "updateAgentLimits", "setPolicy"];
+const PROTECTED_KINDS: readonly WalletAction["kind"][] = ["approve", "approveDelegation", "addPasskey", "removePasskey", "addAgent", "updateAgentLimits", "setPolicy"];
 
 /** Today's single-approval allowance and what is left of it, for SOL (`mint` null) or a token. */
 export function allowanceLeft(p: ApprovalPolicy, mint: PublicKey | null, nowSec: number): { allowance: bigint; spent: bigint; left: bigint } {
@@ -370,12 +415,14 @@ export interface ActionAccounts {
   source?: PublicKey;
   /** transferToken: recipient's token account (owner must be `recipient`). */
   destination?: PublicKey;
-  /** transferToken / approve / revoke: SPL Token or Token-2022 program. */
+  /** transferToken / approve / approveDelegation / revoke: SPL Token or Token-2022 program. */
   tokenProgram?: PublicKey;
-  /** approve: mint of the token account. */
+  /** approve / approveDelegation: mint of the token account. */
   mint?: PublicKey;
-  /** releaseAlias, revokeCharge, payCharge: who paid the rent (gets it back). */
+  /** releaseAlias, revokeCharge, payCharge, revoke with a delegation record: who paid the rent (gets it back). */
   rentPayer?: PublicKey;
+  /** revoke: the delegation record of the delegate being removed (closed, rent to `rentPayer`). */
+  delegation?: PublicKey;
 }
 
 export async function actionRemainingAccounts(
@@ -401,10 +448,19 @@ export async function actionRemainingAccounts(
       ];
     case "approve":
       return [w(a.tokenAccount), r(need(acc.mint, "mint")), r(a.delegate), r(need(acc.tokenProgram, "tokenProgram"))];
+    case "approveDelegation": {
+      const mint = need(acc.mint, "mint");
+      return [w(a.tokenAccount), r(mint), r(a.delegate), r(need(acc.tokenProgram, "tokenProgram")), w(delegationPda(wallet, mint, a.delegate, programId))];
+    }
     case "revoke":
-      return [w(a.tokenAccount), r(need(acc.tokenProgram, "tokenProgram"))];
+      return [
+        w(a.tokenAccount),
+        r(need(acc.tokenProgram, "tokenProgram")),
+        ...(acc.delegation ? [w(acc.delegation), w(need(acc.rentPayer, "rentPayer"))] : []),
+      ];
     case "addPasskey":
     case "removePasskey":
+      return [w(deviceHistoryPda(wallet, programId))];
     case "setPolicy":
       return [];
     case "addAgent":
@@ -772,6 +828,23 @@ export async function closeChargeSessionIx(p: { session: PublicKey; wallet: Publ
   });
 }
 
+/** expire_delegation: anyone, once the delegation expired (or its SPL delegation is gone); rent to the record's payer. */
+export async function expireDelegationIx(p: {
+  delegation: PublicKey;
+  wallet: PublicKey;
+  tokenAccount: PublicKey;
+  rentPayer: PublicKey;
+  tokenProgram: PublicKey;
+  programId?: PublicKey;
+}): Promise<TransactionInstruction> {
+  const programId = p.programId ?? PROGRAM_ID;
+  return new TransactionInstruction({
+    programId,
+    keys: [w(p.delegation), r(p.wallet), w(p.tokenAccount), w(p.rentPayer), r(p.tokenProgram), r(eventAuthority(programId)), r(programId)],
+    data: Buffer.from(await discriminator("expire_delegation")),
+  });
+}
+
 /** Anchor discriminator of an instruction (`global:<name>`), an account (`account:<Name>`) or an event (`event:<Name>`). */
 export async function anchorDiscriminator(kind: "global" | "account" | "event", name: string): Promise<Uint8Array> {
   return (await sha256(enc.encode(`${kind}:${name}`))).subarray(0, 8);
@@ -904,4 +977,35 @@ export function decodeChargeClosedEvent(kind: "paid" | "revoked", body: Uint8Arr
     return { kind, ...head, payer: r.pubkey(), source: r.pubkey(), destination: r.pubkey(), path: r.u8(), createdAt: Number(r.i64()), paidAt: Number(r.i64()) };
   }
   return { kind, ...head, byKind: r.u8(), by: r.pubkey(), revokedAt: Number(r.i64()) };
+}
+
+/** The `Delegation` account (state.rs). */
+export interface DelegationAccount {
+  version: number;
+  wallet: PublicKey;
+  tokenAccount: PublicKey;
+  mint: PublicKey;
+  delegate: PublicKey;
+  amount: bigint;
+  expiresAt: number;
+  approvedAt: number;
+  rentPayer: PublicKey;
+  bump: number;
+}
+
+/** Decodes a `Delegation` account's data (discriminator checked by the caller). */
+export function decodeDelegationAccount(data: Uint8Array): DelegationAccount {
+  const r = new Reader(data.subarray(8));
+  return {
+    version: r.u8(),
+    wallet: r.pubkey(),
+    tokenAccount: r.pubkey(),
+    mint: r.pubkey(),
+    delegate: r.pubkey(),
+    amount: r.u64(),
+    expiresAt: Number(r.i64()),
+    approvedAt: Number(r.i64()),
+    rentPayer: r.pubkey(),
+    bump: r.u8(),
+  };
 }

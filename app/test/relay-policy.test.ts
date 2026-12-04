@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { Keypair, PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 import { planRelay, RelayRejected, type PolicyContext } from "../src/lib/server/relay-policy.ts";
 import { createAtaIdempotentIx } from "../src/lib/spl.ts";
-import { COMPUTE_BUDGET_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, USDT_MINT } from "../src/lib/config.ts";
-import { createChargeIx, createWalletIx, executeIx, revokeChargeIx, secp256r1Instruction, walletPda, type WalletAction } from "../src/lib/niara.ts";
+import { COMPUTE_BUDGET_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, USDT_MINT } from "../src/lib/config.ts";
+import { createChargeIx, createWalletIx, delegationPda, executeIx, expireDelegationIx, revokeChargeIx, secp256r1Instruction, walletPda, type WalletAction } from "../src/lib/niara.ts";
 
 const relayer = Keypair.generate().publicKey;
 const passkey = Uint8Array.from([2, ...new Uint8Array(32).fill(7)]);
@@ -32,7 +32,12 @@ async function execute(action: WalletAction, wallet = existingWallet, payer = re
     nonce: 0n,
     expiresAt: 0n,
     clientData: [{ raw: new Uint8Array(10) }],
-    accounts: { source: Keypair.generate().publicKey, destination: Keypair.generate().publicKey, tokenProgram: TOKEN_2022_PROGRAM_ID },
+    accounts: {
+      source: Keypair.generate().publicKey,
+      destination: Keypair.generate().publicKey,
+      tokenProgram: TOKEN_2022_PROGRAM_ID,
+      mint: USDT_MINT,
+    },
   });
 }
 
@@ -187,6 +192,53 @@ test("a charges session's create_charge and revoke_charge are relayed; an agent'
   const s = await planRelay([precompile(), await execute({ kind: "openChargeSession", sessionKey: passkey, expiresAt: 1n })], ctx);
   assert.equal(s.chargeRent, true);
   assert.equal(s.action, "openChargeSession");
+});
+
+test("device changes and delegations: their own rent flags", async () => {
+  const add = await planRelay([precompile(2), await execute({ kind: "addPasskey", passkey: { pubkey: passkey, credentialIdHash: new Uint8Array(32) } })], ctx);
+  assert.equal(add.deviceRent, true, "the relayer pays the device history's growth: capped per day on its own");
+  assert.equal(add.rentPaying, false);
+  const remove = await planRelay([precompile(2), await execute({ kind: "removePasskey", pubkey: passkey })], ctx);
+  assert.equal(remove.deviceRent, true);
+  const grant = await planRelay(
+    [precompile(2), await execute({ kind: "approveDelegation", tokenAccount: Keypair.generate().publicKey, delegate: Keypair.generate().publicKey, amount: 1n, decimals: 6, expiresAt: 1n })],
+    ctx,
+  );
+  assert.equal(grant.action, "approveDelegation");
+  assert.equal(grant.rentPaying, true, "a new delegation record: counted with aliases and agents");
+  assert.equal(grant.deviceRent, false);
+  assert.equal((await planRelay([precompile(), await execute(sol)], ctx)).deviceRent, false);
+});
+
+test("expire_delegation is relayed alone, with no signer but the fee payer", async () => {
+  const mint = Keypair.generate().publicKey;
+  const delegate = Keypair.generate().publicKey;
+  const crank = (o: Partial<{ wallet: PublicKey; tokenProgram: PublicKey }> = {}) =>
+    expireDelegationIx({
+      delegation: delegationPda(o.wallet ?? existingWallet, mint, delegate),
+      wallet: o.wallet ?? existingWallet,
+      tokenAccount: Keypair.generate().publicKey,
+      rentPayer: relayer,
+      tokenProgram: o.tokenProgram ?? TOKEN_PROGRAM_ID,
+    });
+  const plan = await planRelay([await crank()], ctx);
+  assert.equal(plan.kind, "expire_delegation");
+  assert.ok(plan.wallet.equals(existingWallet));
+  assert.equal(plan.rentPaying || plan.chargeRent || plan.deviceRent, false, "it pays no rent: it refunds it");
+  await rejects([await crank({ tokenProgram: Keypair.generate().publicKey })], "bad-accounts");
+  await rejects([await crank({ wallet: Keypair.generate().publicKey })], "not-a-wallet");
+  await rejects([precompile(), await crank()], "bad-expire-delegation");
+  const ata = createAtaIdempotentIx({ payer: relayer, owner: existingWallet, mint: USDT_MINT, tokenProgram: TOKEN_2022_PROGRAM_ID });
+  await rejects([await crank(), ata], "bad-expire-delegation");
+  const signed = await crank();
+  signed.keys[3] = { ...signed.keys[3]!, isSigner: true };
+  await rejects([signed], "unexpected-signer");
+  const writableWallet = await crank();
+  writableWallet.keys[1] = { ...writableWallet.keys[1]!, isWritable: true };
+  await rejects([writableWallet], "bad-accounts");
+  const extra = await crank();
+  extra.data = Buffer.concat([extra.data, Buffer.from([0])]);
+  await rejects([extra], "bad-expire-delegation");
 });
 
 test("PublicKey sanity for the shared client copy", () => {

@@ -1,18 +1,18 @@
 // The program refuses exactly the payment keys the app warns about (spec §6, A1/A2):
 //  - programs/niara_wallet/src/alias_rules.rs holds the app's reserved names (as sha256 hashes)
-//    and domain suffixes, generated from src/lib/alias-warning.ts by scripts/gen-alias-rules.ts;
+//    and domain suffixes, generated from src/lib/alias-warning.ts by scripts/gen-alias-rules.ts (in app/);
 //  - the shared cases (programs/niara_wallet/tests/fixtures/alias_cases.txt) give the same kind
 //    here as the program's LiteSVM test does on-chain.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { aliasWarning } from "../src/lib/alias-warning.ts";
-import { generated } from "../../scripts/gen-alias-rules.ts";
+import { generated } from "../scripts/gen-alias-rules.ts";
 
 const root = new URL("../../programs/niara_wallet/", import.meta.url);
 const MARKER = "// ------------------------------------------------------------------ generated\n";
 
-test("the program's reserved hashes and suffixes are generated from the app's list (node scripts/gen-alias-rules.ts)", () => {
+test("the program's reserved hashes and suffixes are generated from the app's list (node app/scripts/gen-alias-rules.ts)", () => {
   const src = readFileSync(new URL("src/alias_rules.rs", root), "utf8");
   const at = src.indexOf(MARKER);
   assert.ok(at > 0, "generated marker");

@@ -25,7 +25,7 @@ import {
   walletPda,
   type WalletAction,
 } from "../src/program.ts";
-import { requiredApprovals, validatePolicy, type ApprovalPolicy } from "../src/program.ts";
+import { deviceHistoryPda, expireDelegationIx, requiredApprovals, validatePolicy, type ApprovalPolicy } from "../src/program.ts";
 import { assertionMessage, clientDataArg, ownerInstructions, secp256r1Instruction } from "../src/webauthn.ts";
 import { Keypair, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 
@@ -333,9 +333,17 @@ test("instruction data matches Anchor's IDL coder", { skip: !existsSync(IDL_PATH
   assert.equal(hex(uc.data), hex(coder.instruction.encode("update_config", { relying_parties: idlRps, new_admin: key(2) })));
   await assert.rejects(initConfigIx({ admin: key(1), chainTag: "solana:devnet", relyingParties: [rps[0]!, rps[0]!] }));
   const ex = await executeIx({
+    payer: key(9), wallet: key(8), action: { kind: "setPolicy", threshold: 1, solDailyAllowance: 0n, allowances: [] },
+    nonce: 0n, expiresAt: 0n, clientData: [{ raw: new Uint8Array() }],
+  });
+  // addPasskey / removePasskey carry the wallet's device history (spec §7) as their one action account.
+  const exAdd = await executeIx({
     payer: key(9), wallet: key(8), action: { kind: "addPasskey", passkey: { pubkey: pk, credentialIdHash: new Uint8Array(32) } },
     nonce: 0n, expiresAt: 0n, clientData: [{ raw: new Uint8Array() }],
   });
+  assert.ok(exAdd.keys.at(-1)!.pubkey.equals(deviceHistoryPda(key(8))) && exAdd.keys.at(-1)!.isWritable);
+  const xd = await expireDelegationIx({ delegation: key(1), wallet: key(2), tokenAccount: key(3), rentPayer: key(4), tokenProgram: key(5) });
+  assert.equal(hex(xd.data), hex(coder.instruction.encode("expire_delegation", {})));
 
   const cc = await createChargeIx({ payer: key(1), signer: key(2), wallet: key(3), authority: key(4), reference: key(5), mint: key(6), amount: 7n, labelHash: new Uint8Array(32).fill(8) });
   assert.equal(hex(cc.data), hex(coder.instruction.encode("create_charge", { amount: new BN(7), label_hash: Array(32).fill(8) })));
@@ -349,16 +357,16 @@ test("instruction data matches Anchor's IDL coder", { skip: !existsSync(IDL_PATH
   const cs = await closeChargeSessionIx({ session: key(1), wallet: key(2), rentPayer: key(3) });
   assert.equal(hex(cs.data), hex(coder.instruction.encode("close_charge_session", {})));
   // Event discriminators match the IDL (Charge and ChargeSession are read unchecked, so not in its accounts).
-  for (const name of ["ChargePaid", "ChargeRevoked", "ChargeCreated", "ChargeSessionOpened"]) {
+  for (const name of ["ChargePaid", "ChargeRevoked", "ChargeCreated", "ChargeSessionOpened", "DelegationApproved", "DelegationRevoked"]) {
     const want = (idl.events as { name: string; discriminator: number[] }[]).find((x) => x.name === name)!.discriminator;
     assert.deepEqual(Array.from(await anchorDiscriminator("event", name)), want, name);
   }
 
   // Account order, signer and writable flags match the IDL for every instruction.
   type IdlAcc = { name: string; writable?: boolean; signer?: boolean; address?: string };
-  for (const [name, built] of [["agent_transfer", at], ["create_wallet", cw], ["init_config", ic], ["update_config", uc], ["execute", ex], ["create_charge", cc], ["revoke_charge", rc], ["pay_charge", pc], ["agent_pay_charge", apc], ["close_charge_session", cs]] as const) {
+  for (const [name, built] of [["agent_transfer", at], ["create_wallet", cw], ["init_config", ic], ["update_config", uc], ["execute", ex], ["create_charge", cc], ["revoke_charge", rc], ["pay_charge", pc], ["agent_pay_charge", apc], ["close_charge_session", cs], ["expire_delegation", xd]] as const) {
     const accs: IdlAcc[] = idl.instructions.find((i: { name: string }) => i.name === name).accounts;
-    assert.equal(built.keys.length, accs.length, name); // addPasskey has no remaining accounts
+    assert.equal(built.keys.length, accs.length, name); // setPolicy has no remaining accounts
     accs.forEach((acc, i) => {
       assert.equal(built.keys[i]!.isWritable, !!acc.writable, `${name}.${acc.name} writable`);
       assert.equal(built.keys[i]!.isSigner, !!acc.signer, `${name}.${acc.name} signer`);

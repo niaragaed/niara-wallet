@@ -8,7 +8,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import type { PublicKey } from "@solana/web3.js";
 import { SOL_DECIMALS, USDT_MINT, USDT_SYMBOL } from "@/lib/config";
-import { aliasesOf, fetchMint } from "@/lib/chain";
+import { aliasesOf, configInfo, fetchMint } from "@/lib/chain";
 import type { WalletAccount } from "@/lib/accounts";
 import { equalBytes, hex } from "@/lib/bytes";
 import { CosignError, decodeCosign, type CosignRequest } from "@/lib/cosign";
@@ -18,7 +18,7 @@ import { connection } from "@/lib/chain";
 import { chargeBlock, paidSignatureOf, referenceMisused, type RefState } from "@/lib/approval-gate";
 import { expectedForTransfer, verifyPayment } from "@/lib/payment-proof";
 import { formatUnits } from "@/lib/units";
-import type { WalletAction } from "@/lib/niara";
+import { settlementAuthority, type WalletAction } from "@/lib/niara";
 import type { Session } from "@/lib/session";
 import Link from "next/link";
 import { usePendingSetup } from "@/lib/setup";
@@ -39,8 +39,15 @@ export function ActionDetails({ action, wallet }: { action: WalletAction; wallet
   const { t, lang } = useI18n();
   const [decimals, setDecimals] = useState<Map<string, number>>(new Map());
   const [alias, setAlias] = useState<string | null>(null);
+  /** The cluster's chain tag, to name an allowlisted settlement authority (approveDelegation). */
+  const [chainTag, setChainTag] = useState("");
   useEffect(() => {
     let live = true;
+    if (action.kind === "approveDelegation") {
+      configInfo()
+        .then((c) => live && setChainTag(c.chainTag))
+        .catch(() => {});
+    }
     Promise.all(mintsOf(action).map(async (m) => [m.toBase58(), (await fetchMint(m)).decimals] as const))
       .then((list) => live && setDecimals(new Map(list)))
       .catch(() => {});
@@ -97,6 +104,18 @@ export function ActionDetails({ action, wallet }: { action: WalletAction; wallet
           <Row label={t.cosign.tokenAccount}><Mono className="text-xs">{a.tokenAccount.toBase58()}</Mono></Row>
           <Row label={t.cosign.delegate}><Mono className="text-xs">{a.delegate.toBase58()}</Mono></Row>
           <Row label={t.common.amount}><Mono>{a.amount.toString()} (base units)</Mono></Row>
+        </>
+      ) : null}
+      {a.kind === "approveDelegation" ? (
+        <>
+          <Row label={t.cosign.delegate}>
+            {chainTag ? <span className="block">{settlementAuthority(chainTag, a.delegate)?.name ?? t.settings.unknownAuthority}</span> : null}
+            <Mono className="text-xs" data-testid="cosign-delegate">{a.delegate.toBase58()}</Mono>
+          </Row>
+          <Row label={t.cosign.tokenAccount}><Mono className="text-xs">{a.tokenAccount.toBase58()}</Mono></Row>
+          <Row label={t.common.amount}><Mono data-testid="cosign-amount">{formatUnits(a.amount, a.decimals)}</Mono></Row>
+          <Row label={t.cosign.delegationUntil}><Mono data-testid="cosign-delegation-until">{date(a.expiresAt)}</Mono></Row>
+          <Notice kind="warning">{t.cosign.delegationOutside}</Notice>
         </>
       ) : null}
       {a.kind === "revoke" ? <Row label={t.cosign.tokenAccount}><Mono className="text-xs">{a.tokenAccount.toBase58()}</Mono></Row> : null}

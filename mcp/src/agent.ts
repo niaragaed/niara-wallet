@@ -26,6 +26,9 @@ import { formatUnits, toBaseUnits } from "../../app/src/lib/units.ts";
 import { verifyPayment } from "../../app/src/lib/payment-proof.ts";
 import { CHARGE_OLD, type PublicCharge } from "../../app/src/lib/charges.ts";
 import { chargeState, labelHash } from "../../app/src/lib/charge-chain.ts";
+import { aliasWarning, type AliasWarning } from "../../app/src/lib/alias-warning.ts";
+import { fetchDelegations, type WalletDelegation } from "../../app/src/lib/delegations.ts";
+import { DEVNET_CHAIN_TAG } from "../../client/src/index.ts";
 import {
   aliasesOf,
   assertDevnet,
@@ -55,6 +58,16 @@ const MAX_NOTE = 140;
 
 const sol = (lamports: bigint) => `${formatUnits(lamports, SOL_DECIMALS)} SOL`;
 const iso = (sec: bigint | number) => new Date(Number(sec) * 1000).toISOString();
+/**
+ * A payment key the program refuses since phase 2b (domain-like or reserved) can still exist from
+ * before: it keeps working, so the agent is told plainly. A reserved match never names the word.
+ */
+export function aliasWarningText(w: AliasWarning): string {
+  return w.kind === "domain"
+    ? `WARNING: this payment key ends in ".${w.suffix}" like a domain or a name-service name. Niara payment keys are not domains (it is NOT that name-service name), and new ones like it are refused by the program; it was registered before that rule. Confirm the full address with the user before paying.`
+    : "WARNING: this payment key looks like the name of a bank, a payment brand, Niara or a support account, and new ones like it are refused by the program; it was registered before that rule. Banks, Niara and support teams never ask to be paid a payment key. Confirm the full address with the user before paying.";
+}
+
 const short = (k: PublicKey | string) => {
   const s = typeof k === "string" ? k : k.toBase58();
   return `${s.slice(0, 4)}…${s.slice(-4)}`;
@@ -164,12 +177,13 @@ export class NiaraAgent {
     const wallet = await this.wallet();
     const c = this.connection;
     const now = Math.floor(Date.now() / 1000);
-    const [policy, aliases, walletLamports, agentLamports, usdt] = await Promise.all([
+    const [policy, aliases, walletLamports, agentLamports, usdt, delegations] = await Promise.all([
       fetchAgentPolicy(c, wallet, this.agentKey),
       aliasesOf(c, wallet).catch(() => []),
       c.getBalance(wallet),
       c.getBalance(this.agentKey),
       this.usdt(),
+      fetchDelegations(c, wallet, DEVNET_CHAIN_TAG, now).catch(() => null),
     ]);
 
     // Balances: USDT, SOL and every token the policy lists.
@@ -229,6 +243,7 @@ export class NiaraAgent {
         anyRecipient: policy.recipients.length === 0,
       };
     }
+    const delegationData = delegations === null ? null : await this.delegationLines(delegations, lines, metas);
     const lowFuel = BigInt(agentLamports) < LOW_AGENT_LAMPORTS;
     lines.push(
       `Agent key: ${this.agentKey.toBase58()} holds ${sol(BigInt(agentLamports))} for network fees${lowFuel ? " (LOW: send about 0.02 devnet SOL to this key)" : ""}`,
@@ -240,10 +255,46 @@ export class NiaraAgent {
         paymentKeys: aliases.map((a) => a.handle),
         balances,
         policy: policyData,
+        delegations: delegationData,
         agent: { publicKey: this.agentKey.toBase58(), sol: formatUnits(BigInt(agentLamports), SOL_DECIMALS), lowOnFees: lowFuel },
         network: "solana devnet (testnet, no real value)",
       },
     };
+  }
+
+  /**
+   * The wallet's token delegations to Niara settlement authorities (spec §4): they spend through the
+   * token program, outside the wallet's daily allowance and outside this agent's limits.
+   */
+  private async delegationLines(list: WalletDelegation[], lines: string[], metas: Map<string, MintMeta>): Promise<Record<string, unknown>[]> {
+    const live = list.filter((d) => d.status !== "ended");
+    if (live.length === 0) {
+      lines.push("Token delegations: none.");
+      return [];
+    }
+    lines.push("Token delegations (a settlement authority can take these tokens directly, outside the daily allowance and outside this agent's limits):");
+    const out: Record<string, unknown>[] = [];
+    for (const d of live) {
+      const mint = d.record.mint;
+      const meta = metas.get(mint.toBase58()) ?? (await fetchMintMeta(this.connection, mint).catch(() => null));
+      const amt = (v: bigint) => (meta ? formatUnits(v, meta.decimals) : v.toString());
+      const who = d.authority?.name ?? `${d.record.delegate.toBase58()} (no longer an allowlisted authority)`;
+      lines.push(
+        d.status === "active"
+          ? `  ${who}: up to ${amt(d.left)} ${this.symbol(mint)} until ${iso(d.record.expiresAt)}`
+          : `  ${who}: EXPIRED ${iso(d.record.expiresAt)}, still set on-chain until the expiry is processed`,
+      );
+      out.push({
+        delegate: d.record.delegate.toBase58(),
+        authority: d.authority?.name ?? null,
+        asset: this.symbol(mint),
+        mint: mint.toBase58(),
+        status: d.status,
+        left: amt(d.left),
+        expiresAt: iso(d.record.expiresAt),
+      });
+    }
+    return out;
   }
 
   // ------------------------------------------------------------------ pay
@@ -270,7 +321,8 @@ export class NiaraAgent {
       const alias = await resolveAliasWallet(c, intent.target.handle);
       if (!alias) throw new ConnectorError(`There is no payment key "${intent.target.handle}".`);
       recipient = alias.wallet;
-      recipientText = `${alias.handle} (${recipient.toBase58()})`;
+      const warning = aliasWarning(alias.handle);
+      recipientText = `${alias.handle} (${recipient.toBase58()})${warning ? ` [${aliasWarningText(warning)}]` : ""}`;
     } else if (intent.target.kind === "address") {
       recipient = intent.target.recipient;
       recipientText = recipient.toBase58();

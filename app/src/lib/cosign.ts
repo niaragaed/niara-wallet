@@ -102,6 +102,9 @@ export function decodeAction(bytes: Uint8Array): WalletAction {
       a = { kind: "setPolicy", threshold, solDailyAllowance, allowances: r.vec((r) => ({ mint: pk(r), amount: r.u64() })) };
       break;
     }
+    case 16:
+      a = { kind: "approveDelegation", tokenAccount: pk(r), delegate: pk(r), amount: r.u64(), decimals: r.u8(), expiresAt: r.i64() };
+      break;
     default:
       throw new CosignError("unknown action");
   }

@@ -1,8 +1,12 @@
 // Checks an owner-signed record of the app's store (contacts, agent names: lib/contacts.ts,
 // lib/agent-names.ts) against the wallet's own on-chain keys. Charges no longer need this: they
 // live on-chain (lib/charge-chain.ts).
-//  - owner: a WebAuthn assertion over sha256(message) by ONE device key listed in the wallet's
-//    on-chain account;
+//  - owner: a WebAuthn assertion over sha256(message) by ONE device key of the wallet AT THE
+//    RECORD'S TIME: on the wallet now, or listed in its on-chain device history (spec §7) as added
+//    before that time and removed after it. A record claiming a time at or after its device's
+//    removal is refused. The time is the signer's own claim: the history keeps honest records
+//    verifiable after a removal, it cannot stop a removed device from back-dating a new record
+//    (spec §7, H2);
 //  - agent: an ed25519 signature over the message by an agent whose on-chain policy for this
 //    wallet exists, is not revoked and had not expired at the write's time;
 //  - session: a P-256 signature by the owner's session key, plus the passkey's delegation to that
@@ -14,7 +18,7 @@
 import { ed25519 } from "@noble/curves/ed25519";
 import { p256 } from "@noble/curves/nist";
 import type { PublicKey } from "@solana/web3.js";
-import { decodeAgentPolicy, decodeWallet, DISC } from "./accounts.ts";
+import { decodeAgentPolicy, decodeDeviceHistory, decodeWallet, deviceAt, DISC, type DeviceHistoryEntry } from "./accounts.ts";
 import { agentStatusOf } from "./approval-gate.ts";
 import { equalBytes, fromBase64Url, fromHex, toBase64Url } from "./bytes.ts";
 import {
@@ -28,7 +32,7 @@ import {
   type SessionDelegation,
   type WriteProof,
 } from "./charges.ts";
-import { DEVNET_CHAIN_TAG, PROGRAM_ID, agentPda, base64url, compressP256, executePayloadPreimage, sha256 } from "./niara.ts";
+import { DEVNET_CHAIN_TAG, PROGRAM_ID, agentPda, base64url, compressP256, deviceHistoryPda, executePayloadPreimage, sha256 } from "./niara.ts";
 import { checkAssertion } from "./webauthn-check.ts";
 
 /** The part of web3.js `Connection` the check needs (tests pass a fake). */
@@ -110,15 +114,41 @@ export async function deviceKeys(chain: AccountReader, wallet: PublicKey): Promi
   }
 }
 
-/** A passkey assertion over sha256(message) by `passkey` (hex), a device of `wallet`. Throws ChargeError. */
+/** The wallet's on-chain device history, or null if it has none yet. Throws ChargeError if malformed. */
+export async function deviceHistory(chain: AccountReader, wallet: PublicKey): Promise<DeviceHistoryEntry[] | null> {
+  const info = await chain.getAccountInfo(deviceHistoryPda(wallet), "confirmed");
+  if (!info || !info.owner.equals(PROGRAM_ID)) return null;
+  try {
+    const h = decodeDeviceHistory(info.data);
+    if (!h.wallet.equals(wallet)) throw new Error("other wallet");
+    return h.devices;
+  } catch {
+    throw new ChargeError("the wallet's device history is malformed");
+  }
+}
+
+/** Was `pubkey` a device of `wallet` at `at` (current keys plus the on-chain history)? Throws ChargeError. */
+export async function checkDeviceAt(chain: AccountReader, wallet: PublicKey, pubkey: Uint8Array, at: number): Promise<void> {
+  const [current, history] = await Promise.all([deviceKeys(chain, wallet), deviceHistory(chain, wallet)]);
+  const why = deviceAt(current, history, pubkey, at);
+  if (why === "removed") throw new ChargeError("this record claims a time after its device was removed from the wallet", "device-removed");
+  if (why === "not-yet-added") throw new ChargeError("this record claims a time before its device was added to the wallet", "device-not-yet-added");
+  if (why) throw new ChargeError("this passkey is not a device of the wallet");
+}
+
+/**
+ * A passkey assertion over sha256(message) by `passkey` (hex), a device of `wallet` at `at` (the
+ * record's time). Throws ChargeError.
+ */
 export async function verifyPasskey(
   chain: AccountReader,
   wallet: PublicKey,
   challengeOf: Uint8Array,
   proof: { passkey: string; authenticatorData: string; clientDataJSON: string; signature: string },
+  at: number,
 ): Promise<void> {
   const pubkey = fromHex(proof.passkey);
-  if (!(await deviceKeys(chain, wallet)).some((k) => equalBytes(k, pubkey))) throw new ChargeError("this passkey is not a device of the wallet");
+  await checkDeviceAt(chain, wallet, pubkey, at);
   const problem = await checkAssertion(
     { authenticatorData: b64(proof.authenticatorData, "authenticatorData"), clientDataJSON: b64(proof.clientDataJSON, "clientDataJSON"), signature: b64(proof.signature, "signature") },
     pubkey,
@@ -131,17 +161,17 @@ export async function verifyPasskey(
  * The passkey's delegation to a session key: the message recomputed from its fields, and the
  * assertion by a device key of the wallet. Returns the device key (hex). Throws ChargeError.
  */
-export async function verifyDelegation(chain: AccountReader, wallet: PublicKey, d: SessionDelegation, chainTag: string = DEVNET_CHAIN_TAG): Promise<string> {
+export async function verifyDelegation(chain: AccountReader, wallet: PublicKey, d: SessionDelegation, at: number, chainTag: string = DEVNET_CHAIN_TAG): Promise<string> {
   if (d.v === 2) {
     // The execute that registered the session key on-chain: its payload preimage, whose sha256 the passkey signed.
     const action = { kind: "openChargeSession" as const, sessionKey: compressP256(fromHex(d.sessionKey)), expiresAt: BigInt(d.expiresAt) };
     const preimage = executePayloadPreimage(chainTag, wallet, action, BigInt(d.walletNonce), BigInt(d.txExpiresAt));
-    await verifyPasskey(chain, wallet, preimage, d.proof);
+    await verifyPasskey(chain, wallet, preimage, d.proof, at);
     return d.proof.passkey;
   }
   const expected = delegationMessage({ chainTag, wallet, sessionKey: fromHex(d.sessionKey), expiresAt: d.expiresAt, nonce: d.nonce });
   if (d.message !== toBase64Url(expected)) throw new ChargeError("the session delegation does not match what was signed");
-  await verifyPasskey(chain, wallet, expected, d.proof);
+  await verifyPasskey(chain, wallet, expected, d.proof, at);
   return d.proof.passkey;
 }
 
@@ -172,7 +202,7 @@ export async function verifyWriteProof(
   opts: { allowAgent: boolean; allowSession: boolean; activeAt: number },
 ): Promise<ChargeCreator> {
   if (proof.kind === "passkey") {
-    await verifyPasskey(chain, wallet, message, proof);
+    await verifyPasskey(chain, wallet, message, proof, opts.activeAt);
     return { kind: "owner", passkey: proof.passkey };
   }
   if (proof.kind === "session") {
@@ -180,7 +210,7 @@ export async function verifyWriteProof(
     // passkey -> delegation -> this write, with the write's time inside the delegation's validity.
     if (!withinDelegation(proof.delegation, opts.activeAt)) throw new ChargeError("the session key was not valid at this time (the 12-hour session had ended)");
     if (!(await verifySessionSignature(proof.delegation.sessionKey, message, b64(proof.signature, "signature")))) throw new ChargeError("the session key's signature is not valid");
-    const passkey = await verifyDelegation(chain, wallet, proof.delegation);
+    const passkey = await verifyDelegation(chain, wallet, proof.delegation, opts.activeAt);
     return { kind: "owner", passkey };
   }
   if (proof.kind !== "agent") throw new ChargeError("proof: unknown kind");

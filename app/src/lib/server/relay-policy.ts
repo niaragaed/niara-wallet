@@ -6,15 +6,17 @@
 //   - ComputeBudget SetComputeUnitLimit / SetComputeUnitPrice (bounded, at most one each);
 //   - exactly one secp256r1 precompile with 1..=4 inline signatures (one per
 //     approving passkey; required by, and only with, execute);
-//   - exactly one niara_wallet instruction: create_wallet, execute, or a charges session's
+//   - exactly one niara_wallet instruction: create_wallet, execute, a charges session's
 //     create_charge / revoke_charge (the relayer is payer and signer; the session key's signature is
-//     the one secp256r1 signature, which the program checks; an agent pays for itself);
+//     the one secp256r1 signature, which the program checks; an agent pays for itself), or
+//     expire_delegation (permissionless: no signer at all, the relayer only pays the fee; the
+//     program refuses it before the delegation's expiry and refunds the record's rent to its payer);
 //   - Associated Token Account CreateIdempotent whose owner is a niara_wallet
 //     wallet (an existing one, or the one created earlier in this transaction).
 // The only signer allowed anywhere is the relayer, and only in the payer slot.
 import { PublicKey, SystemProgram, SYSVAR_INSTRUCTIONS_PUBKEY, type TransactionInstruction } from "@solana/web3.js";
 import { ATA_PROGRAM_ID, COMPUTE_BUDGET_PROGRAM_ID } from "../config.ts";
-import { ACTION_KINDS, CHARGE_RENT_KINDS, DISC, RENT_PAYING_KINDS } from "../accounts.ts";
+import { ACTION_KINDS, CHARGE_RENT_KINDS, DEVICE_RENT_KINDS, DISC, RENT_PAYING_KINDS } from "../accounts.ts";
 import { equalBytes } from "../bytes.ts";
 import { associatedTokenAddress, isTokenProgram } from "../spl.ts";
 import { PROGRAM_ID, SECP256R1_PROGRAM_ID, configPda, eventAuthority, walletPda } from "../niara.ts";
@@ -35,7 +37,7 @@ export class RelayRejected extends Error {
   }
 }
 
-type PlanKind = "create_wallet" | "execute" | "create_charge" | "revoke_charge";
+type PlanKind = "create_wallet" | "execute" | "create_charge" | "revoke_charge" | "expire_delegation";
 
 export interface RelayPlan {
   kind: PlanKind;
@@ -43,8 +45,10 @@ export interface RelayPlan {
   wallet: PublicKey;
   /** execute only: WalletAction variant name. */
   action?: (typeof ACTION_KINDS)[number];
-  /** The relayer pays rent for a new alias or agent policy (daily capped). */
+  /** The relayer pays rent for a new alias, agent policy or delegation record (daily capped). */
   rentPaying: boolean;
+  /** The relayer pays for the device history's growth: add or remove a device (daily capped separately). */
+  deviceRent: boolean;
   /** The relayer pays rent for a charge or a charges session, refunded when it closes (daily capped separately). */
   chargeRent: boolean;
   instructions: TransactionInstruction[];
@@ -146,6 +150,20 @@ function checkSessionCharge(ix: TransactionInstruction, relayer: PublicKey, kind
   return wallet.pubkey;
 }
 
+/** expire_delegation: [delegation (w), wallet, token account (w), rent payer (w), token program, event authority, program]. */
+function checkExpireDelegation(ix: TransactionInstruction): PublicKey {
+  if (ix.keys.length !== 7 || ix.data.length !== 8) reject("bad-expire-delegation", "malformed expire_delegation");
+  noSigners(ix, "expire_delegation");
+  const [record, wallet, token, rentPayer, tokenProgram, authority, program] = ix.keys as [AccountMetaLike, ...AccountMetaLike[]];
+  if (!record.isWritable || !token!.isWritable || !rentPayer!.isWritable) reject("bad-accounts", "expire_delegation: record, token account and rent payer are writable");
+  if (wallet!.isWritable) reject("bad-accounts", "expire_delegation: wallet must be read-only");
+  if (!isTokenProgram(tokenProgram!.pubkey)) reject("bad-accounts", "expire_delegation: unknown token program");
+  if (!authority!.pubkey.equals(eventAuthority()) || !program!.pubkey.equals(PROGRAM_ID)) reject("bad-accounts", "expire_delegation: event authority and program");
+  return wallet!.pubkey;
+}
+
+type AccountMetaLike = { pubkey: PublicKey; isSigner: boolean; isWritable: boolean };
+
 export async function planRelay(ixs: TransactionInstruction[], ctx: PolicyContext): Promise<RelayPlan> {
   if (ixs.length === 0) reject("empty", "no instructions");
   if (ixs.length > MAX_INSTRUCTIONS) reject("too-many-instructions", `at most ${MAX_INSTRUCTIONS} instructions`);
@@ -189,8 +207,10 @@ export async function planRelay(ixs: TransactionInstruction[], ctx: PolicyContex
         niara = { index, kind: "create_charge", wallet: checkSessionCharge(ix, ctx.relayer, "create_charge") };
       } else if (equalBytes(disc, DISC.ixRevokeCharge)) {
         niara = { index, kind: "revoke_charge", wallet: checkSessionCharge(ix, ctx.relayer, "revoke_charge") };
+      } else if (equalBytes(disc, DISC.ixExpireDelegation)) {
+        niara = { index, kind: "expire_delegation", wallet: checkExpireDelegation(ix) };
       } else {
-        reject("instruction-not-allowed", "only create_wallet, execute and a charges session's create_charge or revoke_charge are relayed");
+        reject("instruction-not-allowed", "only create_wallet, execute, a charges session's create_charge or revoke_charge, and expire_delegation are relayed");
       }
     } else if (pid.equals(ATA_PROGRAM_ID)) {
       if (ix.data.length !== 1 || ix.data[0] !== 1 || ix.keys.length !== 6) {
@@ -219,6 +239,7 @@ export async function planRelay(ixs: TransactionInstruction[], ctx: PolicyContex
     reject("bad-precompile", `${plan.kind}: exactly one secp256r1 instruction with the session key's one signature`);
   }
   if (plan.kind === "revoke_charge" && atas.length > 0) reject("bad-ata", "revoke_charge creates no token account");
+  if (plan.kind === "expire_delegation" && (precompiles !== 0 || atas.length > 0)) reject("bad-expire-delegation", "expire_delegation goes alone");
 
   if (plan.kind !== "create_wallet" && !(await ctx.isNiaraWallet(plan.wallet))) {
     reject("not-a-wallet", `${plan.kind}: the wallet account is not a niara_wallet wallet`);
@@ -238,6 +259,7 @@ export async function planRelay(ixs: TransactionInstruction[], ctx: PolicyContex
     wallet: plan.wallet,
     action: variant === undefined ? undefined : ACTION_KINDS[variant],
     rentPaying: variant !== undefined && RENT_PAYING_KINDS.includes(variant),
+    deviceRent: variant !== undefined && DEVICE_RENT_KINDS.includes(variant),
     chargeRent: plan.kind === "create_charge" || (variant !== undefined && CHARGE_RENT_KINDS.includes(variant)),
     instructions: ixs,
   };

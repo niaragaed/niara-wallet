@@ -66,7 +66,7 @@ pub fn is_reserved(handle: &str) -> bool {
 
 // ------------------------------------------------------------------ generated
 // From app/src/lib/alias-warning.ts (RESERVED_NAMES, MIN_EMBEDDED, DOMAIN_SUFFIXES) by
-// scripts/gen-alias-rules.ts; do not edit by hand.
+// app/scripts/gen-alias-rules.ts; do not edit by hand.
 
 /// sha256 of every reserved name (122), sorted (binary search).
 const RESERVED: &[[u8; 32]] = &[

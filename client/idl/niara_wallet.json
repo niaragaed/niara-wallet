@@ -476,6 +476,55 @@
       ]
     },
     {
+      "name": "expire_delegation",
+      "docs": [
+        "Anyone ends a token delegation once its expiry has passed (or its SPL",
+        "delegation is already gone): revokes the delegate if it is still set",
+        "and closes the record, rent back to the record's rent payer."
+      ],
+      "discriminator": [
+        150,
+        18,
+        0,
+        178,
+        12,
+        6,
+        53,
+        140
+      ],
+      "accounts": [
+        {
+          "name": "delegation",
+          "writable": true
+        },
+        {
+          "name": "wallet",
+          "docs": [
+            "be the record's wallet. Signs the token program's revoke as the token",
+            "account's owner. Read only."
+          ]
+        },
+        {
+          "name": "token_account",
+          "writable": true
+        },
+        {
+          "name": "rent_payer",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "event_authority"
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "init_config",
       "docs": [
         "Upgrade authority only: the chain tag (fixed afterwards) and the",
@@ -867,6 +916,32 @@
       ]
     },
     {
+      "name": "DelegationApproved",
+      "discriminator": [
+        165,
+        137,
+        232,
+        232,
+        59,
+        175,
+        107,
+        147
+      ]
+    },
+    {
+      "name": "DelegationRevoked",
+      "discriminator": [
+        59,
+        158,
+        142,
+        49,
+        164,
+        116,
+        220,
+        8
+      ]
+    },
+    {
       "name": "OwnerActionExecuted",
       "discriminator": [
         105,
@@ -1249,6 +1324,51 @@
       "code": 6065,
       "name": "SessionStillValid",
       "msg": "The charges session is still valid"
+    },
+    {
+      "code": 6066,
+      "name": "ApproveNeedsExpiry",
+      "msg": "Delegations need an allowlisted delegate, an amount and an expiry: use ApproveDelegation"
+    },
+    {
+      "code": 6067,
+      "name": "DelegateNotAllowed",
+      "msg": "This delegate is not an allowlisted settlement authority on this cluster"
+    },
+    {
+      "code": 6068,
+      "name": "InvalidDelegationExpiry",
+      "msg": "Delegation expiry must be in the future and at most 30 days away"
+    },
+    {
+      "code": 6069,
+      "name": "DelegateAlreadySet",
+      "msg": "The token account already has another delegate: revoke it first"
+    },
+    {
+      "code": 6070,
+      "name": "DelegationMismatch",
+      "msg": "Delegation record does not match the wallet, token account, mint or delegate"
+    },
+    {
+      "code": 6071,
+      "name": "DelegationStillValid",
+      "msg": "The delegation has not expired and is still in place"
+    },
+    {
+      "code": 6072,
+      "name": "InvalidDeviceHistory",
+      "msg": "Device history account does not match this wallet"
+    },
+    {
+      "code": 6073,
+      "name": "DomainLikeHandle",
+      "msg": "Payment keys that end like a domain or a name-service name (.sol, .eth, .com, ...) are not accepted"
+    },
+    {
+      "code": 6074,
+      "name": "ReservedHandle",
+      "msg": "This payment key is reserved: it looks like a bank, a payment brand, Niara or a support account"
     }
   ],
   "types": [
@@ -1747,6 +1867,85 @@
           {
             "name": "amount",
             "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "DelegationApproved",
+      "docs": [
+        "The owners granted (or renewed) a token delegation to an allowlisted",
+        "settlement authority."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "delegation",
+            "type": "pubkey"
+          },
+          {
+            "name": "token_account",
+            "type": "pubkey"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "delegate",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "expires_at",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "DelegationRevoked",
+      "docs": [
+        "A delegation record was closed. `reason`: `state::delegation_end::*`."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "delegation",
+            "type": "pubkey"
+          },
+          {
+            "name": "token_account",
+            "type": "pubkey"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "delegate",
+            "type": "pubkey"
+          },
+          {
+            "name": "reason",
+            "type": "u8"
+          },
+          {
+            "name": "at",
+            "type": "i64"
           }
         ]
       }
@@ -2307,6 +2506,31 @@
                     33
                   ]
                 }
+              },
+              {
+                "name": "expires_at",
+                "type": "i64"
+              }
+            ]
+          },
+          {
+            "name": "ApproveDelegation",
+            "fields": [
+              {
+                "name": "token_account",
+                "type": "pubkey"
+              },
+              {
+                "name": "delegate",
+                "type": "pubkey"
+              },
+              {
+                "name": "amount",
+                "type": "u64"
+              },
+              {
+                "name": "decimals",
+                "type": "u8"
               },
               {
                 "name": "expires_at",

@@ -271,8 +271,9 @@ export function Onboarding() {
             </Field>
             {(() => {
               const w = aliasWarning(alias);
+              // The program refuses these handles (spec §6, A1/A2): the button stays off.
               return w ? (
-                <Notice kind="warning">
+                <Notice kind="error">
                   <span data-testid="alias-register-warning" data-kind={w.kind}>
                     {w.kind === "domain" ? t.aliasWarning.registerDomain(w.suffix) : t.aliasWarning.registerReserved}
                   </span>
@@ -280,7 +281,7 @@ export function Onboarding() {
               ) : null;
             })()}
             <div className="flex flex-wrap gap-2">
-              <Button onClick={registerAlias} busy={busy} disabled={alias.trim().length < 3} data-testid="alias-register">
+              <Button onClick={registerAlias} busy={busy} disabled={alias.trim().length < 3 || !!aliasWarning(alias)} data-testid="alias-register">
                 {busy ? t.common.signing : t.onboarding.aliasRegister}
               </Button>
               <Button variant="ghost" onClick={() => finish(pending)} disabled={busy} data-testid="alias-skip">
