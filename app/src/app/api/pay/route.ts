@@ -48,7 +48,9 @@ export function OPTIONS() {
 
 export async function GET(request: Request) {
   const origin = new URL(request.url).origin;
-  return json({ label: "Niara Wallet", icon: `${origin}/niara-mark.png` });
+  // The icon wallets show on the request sheet: square and opaque (a dark tile with the light mark).
+  // Not /niara-mark.png: white on transparent (367x308), it shows blank on a light sheet.
+  return json({ label: "Niara Wallet", icon: `${origin}/icons/apple-icon.png` });
 }
 
 export async function POST(request: Request) {

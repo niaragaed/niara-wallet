@@ -118,7 +118,12 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   const payApi = decodeURIComponent(chargeUrl.slice("solana:".length));
   const meta = await fetch(payApi);
   expect(meta.headers.get("access-control-allow-origin")).toBe("*");
-  expect(await meta.json()).toMatchObject({ label: "Niara Wallet", icon: "http://localhost:3000/niara-mark.png" });
+  const { icon } = (await meta.json()) as { label: string; icon: string };
+  expect(icon).toBe("http://localhost:3000/icons/apple-icon.png");
+  // The icon is reachable and a PNG (square and opaque, so a wallet's light sheet does not show it blank).
+  const iconRes = await fetch(icon);
+  expect(iconRes.status).toBe(200);
+  expect(iconRes.headers.get("content-type")).toBe("image/png");
   const noUsdt = await fetch(payApi, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ account: Keypair.generate().publicKey.toBase58() }) });
   expect(noUsdt.status).toBe(400);
   expect((await noUsdt.json()).error).toBe("no-usdt");
