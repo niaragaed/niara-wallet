@@ -46,6 +46,8 @@ a hardware key...) and never leaves it.
 | `Alias` | `["alias", sha256(lowercase handle)]` | wallet the handle points to, the handle, who paid the rent. |
 | `Charge` | `["charge", wallet, reference]` | an open charge: recipient wallet, mint, exact amount, reference, label hash, creation time, creator (owner, agent or session) and who paid the rent. It exists only while the charge is open. |
 | `ChargeSession` | `["charge_session", wallet, sha256(session key)]` | a P-256 key the owner registered for 12 hours at most to create and revoke charges: the key, the device that opened it, expiry, a nonce, who paid the rent. |
+| `Delegation` | `["delegation", wallet, mint, delegate]` | one token delegation to an allowlisted settlement authority: token account, mint, delegate, amount, expiry, grant time, who paid the rent. Closed on revoke or by the expiry crank. |
+| `DeviceHistory` | `["device_history", wallet]` | every device (passkey) of the wallet over time: public key, `added_at`, `removed_at` (chain clock; 0 = unknown / still on the wallet). Created by the first device change, at most 64 entries. |
 
 The wallet address never changes, even after the first passkey is removed
 (the seed is stored in the account).
@@ -85,7 +87,8 @@ checks, on-chain:
 distinct passkeys (devices) the wallet needs, 1 to the number of passkeys:
 
 - *Protected* actions always need the threshold: `AddPasskey`,
-  `RemovePasskey`, `AddAgent`, `UpdateAgentLimits`, `Approve` and `SetPolicy`.
+  `RemovePasskey`, `AddAgent`, `UpdateAgentLimits`, `ApproveDelegation` and
+  `SetPolicy`.
 - Transfers approved by fewer devices than the threshold may total, per
   asset and UTC day, at most that asset's *daily allowance* (lamports for
   SOL, base units for up to 4 mints; an asset without one has 0). The wallet
@@ -116,8 +119,10 @@ web app. `scripts/init-config.ts` sets them with the `solana:devnet` tag.
 |---|---|
 | `TransferSol` | SOL from the wallet (stays rent-exempt), optional Solana Pay reference |
 | `TransferToken` | `transfer_checked`, SPL Token or Token-2022, optional reference |
-| `Approve` / `Revoke` | `approve_checked` / `revoke` on a wallet token account |
-| `AddPasskey` / `RemovePasskey` | up to 4 passkeys; the last one can never be removed |
+| `ApproveDelegation` | let an allowlisted settlement authority take up to an amount of one token account until an expiry (at most 30 days); writes the `Delegation` record (protected) |
+| `Revoke` | `revoke` on a wallet token account (one device); with the record, closes it too |
+| `Approve` | refused since phase 2b (`ApproveNeedsExpiry`); kept so later actions keep their index |
+| `AddPasskey` / `RemovePasskey` | up to 4 passkeys; the last one can never be removed; each change is written to the `DeviceHistory` |
 | `AddAgent` / `UpdateAgentLimits` / `RevokeAgent` | manage agent policies |
 | `RegisterAlias` / `ReleaseAlias` | claim or free a payment key |
 | `SetPolicy` | approval threshold and daily single-device allowances (protected) |
@@ -156,6 +161,45 @@ fails with `ChargeNotOpen`.
   instructions; logged with `emit!` inside `execute`).
 - The `Wallet` layout did not change; the new actions and errors are appended.
 
+### Token delegation (settlement inside the Niara ecosystem)
+
+Design and the open points (DL2, DL3): docs/program-v2-spec.md §4. A delegate
+spends through the token program directly, outside the wallet's daily
+allowance and every agent's limits, so delegation is narrow:
+
+- **Allowlist compiled into the program, per cluster** (chain tag). Devnet:
+  the Solana Exchange vault authority
+  `84kn8YgJXxTVSRkBuNXLtxmeHDUiBMSSVzfgqzGmuu8U`. Other clusters: none. Only a
+  program upgrade can change it; no admin can.
+- `ApproveDelegation(token_account, delegate, amount, decimals, expires_at)`:
+  amount > 0, `expires_at` in the future and at most 30 days away, the token
+  account the wallet's, no other delegate on it. Needs the approval threshold.
+  Writes the `Delegation` record (renewed on a second grant to the same
+  delegate) and runs `approve_checked`. Event `DelegationApproved`.
+- `Revoke` needs one device; passed `[record, rent payer]` too, it closes the
+  record. Event `DelegationRevoked`.
+- `expire_delegation` (anyone, no signer but the fee payer): after
+  `expires_at`, revokes the delegate and closes the record, rent back to whoever
+  paid it; a record whose delegation is already gone is closed at any time. It
+  never revokes a different delegate, and the token program must be the token
+  account's owner.
+
+### Device history
+
+`AddPasskey` and `RemovePasskey` take the wallet's `DeviceHistory` PDA as their
+one action account and write the change with the chain clock before changing
+the wallet; the first change creates it, seeded with the devices on the wallet
+then (`added_at` 0). The payer pays its rent and growth (49 bytes per added
+device). It keeps at most 64 entries (3,182 bytes): past that, the oldest
+removed device's entry is dropped; current devices never are.
+
+Readers (the app's charge verifier) accept a record signed by device K and
+claiming time t when one of K's entries covers t: `added_at ≤ t` and (still on
+the wallet, or `t < removed_at`). So a record signed before a removal stays
+verifiable however the device was removed, and a record claiming a time after
+the removal is refused. It cannot stop a removed device from back-dating a new
+record (spec §7, H2).
+
 ### Agent path: `agent_transfer`
 
 An agent is a normal ed25519 keypair (the AI agent's own key). It signs
@@ -191,12 +235,28 @@ Handles are 3-32 characters from `[a-z0-9._-]`, lowercased before hashing
 owner path can register or release it. Releasing refunds the rent to whoever
 paid it, and the handle is free to claim again.
 
+`RegisterAlias` refuses (compiled into the program, `alias_rules.rs`):
+
+- a handle ending like a domain or a name-service name: `.sol`, `.eth`, `.bnb`,
+  `.com`, `.xyz`, `.app`, `.br`, `.com.br` and the rest of the list
+  (`DomainLikeHandle`);
+- a reserved handle (`ReservedHandle`): banks and payment brands, the
+  instant-payment scheme's name and its lookalikes, Niara's names, `admin`,
+  `support`, `suporte` and other staff words; checked on each part split at
+  `.` `_` `-` (digits dropped), on the parts joined, and, for names of 6+
+  letters, inside the handle. The names are in the source only as sha256 hashes,
+  generated from the app's list (`app/src/lib/alias-warning.ts`) by
+  `node app/scripts/gen-alias-rules.ts`; the app's tests fail if they differ.
+
+Aliases registered before these rules keep working (resolve, pay, release); the
+app warns wherever one is shown.
+
 ## Threat model
 
 | Risk | What happens |
 |---|---|
 | **All passkeys lost** | The wallet is lost. There is no admin override and no Niara recovery, by design. **The recovery path is synced passkeys** (iCloud Keychain, Google Password Manager, a password manager) **and a second device or security key** added with `AddPasskey`. Add one right after creating the wallet. |
-| **A device is stolen** | The thief also needs the device unlock / biometric (UV is required). Remove that device's passkey from another one with `RemovePasskey`. With a threshold of 2 or more, that device alone can only send up to the daily allowance per asset (many small transfers included: spending is counted per UTC day on-chain), and cannot add devices, add or change agents, delegate tokens or change the policy. It can still revoke agents and delegates, which only reduces risk. |
+| **A device is stolen** | The thief also needs the device unlock / biometric (UV is required). Remove that device's passkey from another one with `RemovePasskey` (the device history then refuses records it claims to sign after the removal). With a threshold of 2 or more, that device alone can only send up to the daily allowance per asset (many small transfers included: spending is counted per UTC day on-chain), and cannot add devices, add or change agents, delegate tokens or change the policy. It can still revoke agents and delegates, which only reduces risk. |
 | **A device is lost and the threshold equals the device count** | Protected actions and transfers above the allowance are blocked for good (no override). The app warns about this and recommends a threshold below the device count, e.g. 2 of 3: phone, laptop and a security key. |
 | **Agent key leaked** | The attacker can spend only within that agent's policy (allowed mints, per-payment max, daily cap, allowlist, expiry) until the owner sends `RevokeAgent`. Keep caps small and expiries short. |
 | **Relayer is malicious** | It can refuse to relay or pay fees, nothing else. It cannot change the signed action, recipient, amount, nonce or expiry; every one is in the challenge. Anyone else can relay instead. |
@@ -393,7 +453,8 @@ LiteSVM 0.15 with the `precompiles` feature runs the real secp256r1 precompile
 LiteSVM; no local validator is needed.
 
 Test files: `test_config_wallet`, `test_owner_auth`, `test_owner_actions`,
-`test_multi_approval`, `test_agent` and `test_alias` (run one with
+`test_multi_approval`, `test_agent`, `test_alias`, `test_alias_rules`,
+`test_charges`, `test_delegation` and `test_device_history` (run one with
 `bash scripts/test.sh <name>`, all with `bash scripts/test.sh all`), program unit
 tests in `programs/niara_wallet/src` and client tests (`npm test` in the root).
 The signed-payload hash is pinned by vectors shared by the Rust tests, the

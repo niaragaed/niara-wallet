@@ -1,9 +1,10 @@
 # niara_wallet program: phase 2 specification
 
-**Status: specification, with one part built.** On-chain charges (§15.1, designed in §15.6) are
-built in this repository's program, app and agent connector, and tested on LiteSVM and a local
-validator; the devnet program has **not** been upgraded yet (see §15.6, "Status"). Nothing else in
-this document is built. The program that runs today on
+**Status: specification, with parts built.** On-chain charges (§15.1, designed in §15.6) are
+built and on devnet since 2026-12-04 (see §15.6, "Status"). Phase 2b is built in this repository's
+program, app and agent connector and tested on LiteSVM and a local validator, **not deployed to
+devnet**: scoped token delegation (§4, D3), the device history (§7) and the on-chain alias rules
+(§6). Nothing else in this document is built. The program that runs today on
 devnet (`62hYjowYhyhzWNTxMeoNi4fzABn6LaS3qvGeCfitXYSA`) is the one described under "Current
 state", with every claim cited as `file:line` in `programs/niara_wallet/src/` (or in `app/` where
 it says so). Everything under "Design" is a proposal; everything in the open decisions table is
@@ -83,9 +84,9 @@ instruction: `execute` accepts nothing but the precompile's P-256 signatures
 (`webauthn.rs:145`). The last passkey can never be removed (`actions.rs:490`) and removal cannot go
 below the threshold (`actions.rs:491-493`).
 
-**Passkey removal leaves no trace.** `remove_passkey` deletes the entry (`actions.rs:495`). The app
-checks charge records against the wallet's current device keys (`app/src/lib/charge-verify.ts:101`),
-so a record signed by a removed device can no longer be verified.
+**Passkey removal leaves no trace** (devnet program; phase 2b adds the device history, §7).
+`remove_passkey` deletes the entry. The app checks charge records against the wallet's current
+device keys, so a record signed by a removed device can no longer be verified.
 
 **Agents.** `AgentPolicy` (`state.rs:261-273`) with `revoked: bool` (`state.rs:265`), no revocation
 time. `agent_transfer` refuses a revoked or expired agent (`instructions/agent_transfer.rs:49-50`),
@@ -100,13 +101,13 @@ stays locked.
 records its rent payer and refunds it on release (`actions.rs:731`, `actions.rs:755-757`). On
 devnet the payer is the Niara relayer. There is no repayment.
 
-**SPL delegation.** `WalletAction::Approve` (`actions.rs:41-46`) runs `approve_checked` for any
-delegate key, with an amount and no expiry (`actions.rs:391-429`, `actions.rs:415`). It needs the
-threshold (`actions.rs:115`); `Revoke` needs one approval (`actions.rs:121`). A delegate spends
-with the token program directly, outside the program's allowances and agent caps.
+**SPL delegation** (devnet program; phase 2b replaces it, §4). `WalletAction::Approve` runs
+`approve_checked` for any delegate key, with an amount and no expiry. It needs the threshold;
+`Revoke` needs one approval. A delegate spends with the token program directly, outside the
+program's allowances and agent caps.
 
-**Aliases.** 3 to 32 characters from `[a-z0-9._-]`, lowercased (`actions.rs:692-703`,
-`state.rs:16-17`). No reserved names and no suffix rule on-chain; the app warns only
+**Aliases** (devnet program; phase 2b adds the rules, §6). 3 to 32 characters from
+`[a-z0-9._-]`, lowercased. No reserved names and no suffix rule on-chain; the app warns only
 (`app/src/lib/alias-warning.ts`).
 
 **Approvals are not remembered on-chain.** The program does not record that an agent's proposal
@@ -209,25 +210,56 @@ one-signature revocation.
 allowances and agent caps do not apply to it (`actions.rs:391-429`). Today any key can be the
 delegate and there is no expiry (§1).
 
-**Design.**
-- **Allowlist.** `Approve` is accepted only if the delegate is an address controlled by an
-  allowlisted program: either a PDA of that program with documented seeds, or an account owned
-  by it. The allowlist is changed only through the timelock (§2). Compiled list vs config list:
-  same trade-off as aliases (§6); a config list behind the timelock is the recommendation.
-- **Amount and expiry.** `Approve` gains `expires_at`. The program writes a `Delegation` record
-  (wallet, token account, mint, delegate, amount, expires_at) as a PDA. SPL tokens have no expiry,
-  so expiry is enforced by a permissionless `expire_delegation` instruction: after `expires_at`,
-  anyone can call it, and the wallet PDA signs the token program's `revoke`. The record's rent is
-  refunded to whoever paid it.
-- **One-signature revocation** stays as today (`actions.rs:121`).
-- **Threshold.** Granting a delegation stays protected (threshold) (`actions.rs:115`).
-- **UI warning** (app): what the delegate program can take, how much, until when, and that this
-  spending is outside the daily allowance; shown before the passkey signs.
-- Delegations to keys outside the allowlist are refused after migration; existing devnet
-  delegations are revoked or left to expire (§13).
+**Built (phase 2b, in this repository; not on devnet).** LiteSVM tests:
+`programs/niara_wallet/tests/test_delegation.rs`.
+- **Allowlist, compiled per cluster.** `ApproveDelegation` (action 16) accepts only a delegate in
+  the list compiled into the program for the config's chain tag (`delegation.rs`,
+  `allowed_delegates`). Devnet (`solana:devnet`): the Solana Exchange vault authority
+  `84kn8YgJXxTVSRkBuNXLtxmeHDUiBMSSVzfgqzGmuu8U`; Register and SME have no entry yet. Every other
+  cluster: empty. No admin can extend it: a change is a program upgrade (later behind the multisig
+  and timelock, §2). The list holds the authority's address itself (the key that signs the token
+  program's `transfer_checked` as delegate), not a program id.
+- **Record.** PDA `["delegation", wallet, mint, delegate]` (`state.rs`, `Delegation`, 194 bytes):
+  version, wallet, token account, mint, delegate, amount, `expires_at`, `approved_at`, rent payer,
+  bump. Created with the grant (the transaction's payer pays the rent); granting again to the same
+  delegate renews it (new amount and expiry). One record per (wallet, mint, delegate): the same
+  delegate on a second token account of that mint is refused (`DelegationMismatch`).
+- **Grant rules** (`actions.rs`, `approve_delegation`): amount > 0; `now < expires_at ≤ now +
+  MAX_DELEGATION_SECS`; the token account belongs to the wallet and holds the mint; the token
+  account has no delegate or already this one (another delegate must be revoked first,
+  `DelegateAlreadySet`); then `approve_checked` signed by the wallet PDA. Needs the wallet's
+  approval threshold. Event `DelegationApproved`.
+- **The old `Approve` (action 2) is refused** (`ApproveNeedsExpiry`). It stays in the enum so the
+  later actions keep their borsh index.
+- **Revocation: one device.** `Revoke` (action 3) removes any delegate, as before. Passed the
+  record and its rent payer, it also closes the record (rent back to the payer) and emits
+  `DelegationRevoked` (reason `owner`). A record left behind is closed by the crank.
+- **Expiry crank.** `expire_delegation` (top-level, permissionless, no signer but the fee payer)
+  takes the record, the wallet, the token account, the record's rent payer and the token program.
+  After `expires_at` it revokes the delegate (the wallet PDA signs the token program's `revoke`)
+  and closes the record, the rent going back to the payer who funded it. It checks the token
+  program against the token account's real owner, so a wrong program cannot close the record and
+  leave the delegation in place. A record whose delegation is already gone (spent, replaced,
+  revoked without the record, token account closed) can be closed at any time (reason `stale`);
+  a delegate other than the record's is never revoked.
+- **UI warning** (app, Settings → Token delegations, and the /cosign page): who can take what, how
+  much, until when, and that it is outside the daily allowance and every agent's limits; shown
+  before the passkey signs. After expiry anyone (the app through the relayer) can end it.
+- Existing devnet delegations to other keys are not touched: `Revoke` still removes them (§13).
 
-**Open decisions:** initial allowlist (DL1), maximum expiry (DL2), whether the amount also counts
-against the daily allowance (DL3). The allowlist's scope was decided on 2026-12-01 (§15.3).
+**DL1 (decided by the scope in §15.3):** the devnet entry above. Mainnet: empty until the
+settlement programs exist.
+
+**DL2, proposal for review (not final): 30 days.** `MAX_DELEGATION_SECS = 30 days`, compiled.
+Long enough for a monthly settlement cycle, short enough that a forgotten delegation dies within a
+month. The app offers 1 to 30 days and proposes 7.
+
+**DL3, proposal for review (not final): delegated amounts do not count against the daily
+allowance.** Granting already needs the full approval threshold (the same bar as raising the
+allowance), and the delegate spends through the token program, where the program cannot see each
+spend to count it. Counting the granted amount at grant time instead would make a grant larger
+than one day's allowance impossible with threshold 1 and would double-count a renewal. The app
+says plainly that delegated amounts are outside the allowance.
 
 ---
 
@@ -264,59 +296,95 @@ origins (§1), so a domain loss or a config change locks users out.
 
 ## 6. On-chain alias rules
 
-**Today.** Charset and length only (`actions.rs:692-703`); the app warns about domain-like
-suffixes and reserved names but cannot refuse them (`app/src/lib/alias-warning.ts`).
+**Built (phase 2b, in this repository; not on devnet).** `register_alias` checks the normalized
+handle against rules compiled into the program (`alias_rules.rs`, `check_handle_rules`) and
+refuses:
+- a handle that ends like a domain or a name-service name (`DomainLikeHandle`): `.` plus one of
+  `.sol`, `.eth`, `.bnb`, `.crypto`, `.wallet`, `.com`, `.net`, `.io`, `.app`, `.xyz`, `.br`,
+  `.com.br` and the rest of `DOMAIN_SUFFIXES`, with at least one character before the dot;
+- a reserved handle (`ReservedHandle`): banks and payment brands in Brazil, the central bank's
+  instant-payment scheme and its lookalikes, wallets and exchanges, Niara's names, staff and
+  support words (`admin`, `support`, `suporte`, ...). Compared on each part of the handle split at
+  `.`, `_` and `-` with digits dropped (`nubank2`, `suporte.niara`), on those parts joined, and,
+  for names of 6 or more characters, anywhere inside the joined parts (`nubankoficial`,
+  `suporteniara`).
 
-**Design.** `register_alias` refuses:
-- a handle that ends like a domain or a name-service name (`.sol`, `.eth`, `.com`, `.bnb`, `.br`,
-  `.com.br` and similar): a Niara payment key is not a domain;
-- a reserved handle: banks and payment brands, Niara's names, staff words (`admin`, `support`,
-  `suporte`), and these names with digits or separators added.
+The reserved names are in the program's source only as sorted sha256 hashes (binary search); the
+suffixes are plain text. Both are generated from the app's list (`app/src/lib/alias-warning.ts`)
+by `app/scripts/gen-alias-rules.ts`; `app/test/alias-rules.test.ts` fails if the program's copy is
+out of date, and a shared case list (`programs/niara_wallet/tests/fixtures/alias_cases.txt`) is
+checked by both the program's LiteSVM test and the app's warning, so the program refuses exactly
+what the app warns about. Cost (measured in `test_alias_rules.rs`, whole `execute` including the
+passkey checks): at most 72,563 compute units for the worst 32-character handle (nothing matches,
+every window length hashed), 43,301 for a handle split into many short parts; within the default
+200,000 per instruction.
 
-The rules apply at registration only. An existing alias is never taken away by a rule change
-(recommendation, open A3).
+**Existing aliases keep working (A3, as recommended).** The rules run at registration only:
+an alias registered before them still resolves and can still be released. The app shows the
+warning wherever such an alias is resolved or paid, and to its owner on Home.
 
-**Where the list lives.**
+**Where the list lives (A1), proposal for review:** both lists compiled into the program, as
+asked. The trade-off below stands: adding a brand needs a program upgrade (later behind the
+multisig and timelock, §2); nothing can be added or removed without one.
 
-| | Compiled into the program | List in the config |
+| | Compiled into the program (built) | List in the config |
 |---|---|---|
 | Who can change it | Only a program upgrade (behind the timelock, §2) | The config admin (the multisig, behind the timelock) |
 | Speed | Slow: a full upgrade and audit cycle | A queued config change |
 | Power it gives Niara | To refuse new handles, at upgrade time, visibly in the code | To refuse any new handle it lists, which is a censorship lever over new registrations; never to seize or redirect an existing alias |
 | Size | Fixed in the binary | Bounded by the config account size |
-| Auditability | In the audited source | On-chain data, public, every change queued |
+| Auditability | In the audited source (as hashes plus the generator) | On-chain data, public, every change queued |
 
-**Recommendation:** suffix rules compiled in (they change rarely and are not a business list);
-reserved names in the config, behind the timelock, so brands can be added without an upgrade.
+**A2, the initial reserved list, proposal for review:** the app's `RESERVED_NAMES` (122 names) and
+`DOMAIN_SUFFIXES` (43). Possible hardening, not built: leetspeak folding (`n1ara`, `5uporte`) and
+looking for `niara` (5 letters) inside longer handles; the second would refuse handles such as
+`niarateste` that the app accepts today.
 
-**Open decisions:** where each list lives (A1), the initial reserved list (A2), whether a rule
-change can ever affect existing aliases (A3), a reclaim process for trademark holders (A4, legal).
+**Open decisions:** A4 (reclaim process for trademark holders, legal).
 
 ---
 
 ## 7. Device and agent removal history
 
-**Problem.** Records signed by a device (charges, agent names) are checked against the wallet's
-current keys (`app/src/lib/charge-verify.ts:101`). After `remove_passkey` deletes the entry
-(`actions.rs:495`) they cannot be verified; the app works around it by signing the open charges
-again before removal (phase 1), but a device removed any other way strands them. Agents have the
-same gap: `revoked` is a boolean with no time (`state.rs:265`).
+**Problem.** Records signed by a device (charges, agent names) were checked against the wallet's
+current keys only. After `remove_passkey` deleted the entry they could not be verified; the app
+worked around it by signing the open charges again before removal (phase 1), but a device removed
+any other way stranded them. Agents have the same gap: `revoked` is a boolean with no time.
 
-**Design.**
-- Each passkey entry gains `added_at` (unix time, from the chain clock when `AddPasskey` runs).
-- Removal moves the entry to a bounded history: `removed: [{ pubkey, added_at, removed_at }]`,
-  `removed_at` from the chain clock. A ring buffer on the wallet (fixed size) or one PDA per
-  removed key (rent, closable later) (open H1).
-- `AgentPolicy` gains `revoked_at`.
-- Reader rule: a record signed by key K at time t verifies if K is current and `added_at ≤ t`,
-  or K is in the history and `added_at ≤ t < removed_at`.
+**Built for devices (phase 2b, in this repository; not on devnet).** LiteSVM tests:
+`programs/niara_wallet/tests/test_device_history.rs`.
+- **Storage (H1): a separate PDA, not the Wallet.** `["device_history", wallet]`
+  (`state.rs`, `DeviceHistory`): version, wallet, bump and a list of
+  `{ pubkey, added_at, removed_at }` (49 bytes each; 0 = unknown / still on the wallet). The
+  Wallet layout is unchanged.
+- **Written by every device change.** `AddPasskey` and `RemovePasskey` now take the history PDA
+  (writable) as their one action account and record the change with the chain clock before
+  changing the wallet (`actions.rs`, `record_device_change`). The first change creates it, seeded
+  with the devices on the wallet at that moment (`added_at` 0: on the wallet before the history
+  existed). Each added device appends an entry, grown by realloc with the transaction's payer
+  paying the extra rent; a removal sets `removed_at` on that device's open entry. A device added
+  again gets a new entry, so the gap between removal and return stays uncovered. Since this is
+  on-chain, it holds however the device is removed (the app, the connector or any other client).
+- **Size and retention (H3): at most 64 entries (3,182 bytes, about 0.023 SOL of rent).** When an
+  append would go past 64, the oldest *removed* device's entry is dropped first; current devices
+  (at most 4) are never dropped. Records signed by a device whose entry was dropped can no longer
+  be verified. The relayer advances the growth on devnet and caps device changes at 10 per wallet
+  per day (`app/src/app/api/relay/route.ts`).
+- **Reader rule** (app `deviceAt`, `app/src/lib/accounts.ts`; same rule in the program's
+  `DeviceHistory::was_device_at`): a record signed by key K and claiming time t verifies if one
+  of K's entries has `added_at ≤ t` and (`removed_at` = 0 or `t < removed_at`); a key on the
+  wallet that the history does not list was there before it. A record claiming a time at or after
+  K's removal is refused (`device-removed`), and so is one before K was added. The charge
+  verifier (`app/src/lib/charge-verify.ts`) checks a record's passkey proof at the record's time.
 - **Limit (stated plainly).** `t` is the signer's own claim. A removed device still holds its
   private key, so whoever has it can sign a new record with an old `t`. The history makes honest
-  old records verifiable; it does not stop a back-dated forgery by a removed (for example stolen)
-  device. Closing that needs a time anchor: the registry server's write time (trusted server), or
-  an on-chain commitment of record hashes per wallet (cost per record) (open H2).
+  old records verifiable and refuses records dated after the removal; it does not stop a
+  back-dated forgery by a removed (for example stolen) device. Closing that needs a time anchor:
+  the registry server's write time (trusted server), or an on-chain commitment of record hashes
+  per wallet (cost per record) (open H2).
+- **Agents:** `AgentPolicy` has no `revoked_at` yet (not built).
 
-**Open decisions:** history storage (H1), time anchoring (H2), history size and retention (H3).
+**Open decisions:** time anchoring (H2); `revoked_at` for agents.
 
 ---
 
@@ -456,8 +524,13 @@ test assets only.
   set or the payload changes, so a signature for one version can never run in another.
 - Config v2 (timelock fields, alias list, delegate allowlist, attestation issuers) is a new
   account or a resize of the config, done once by the admin under the timelock.
-- Existing delegations to keys outside the D3 allowlist: revoke them during the upgrade window, or
-  let the app ask each owner to revoke (one signature).
+- Existing delegations to keys outside the D3 allowlist: the phase 2b upgrade leaves them in place
+  (the program cannot list them); `Revoke` (one signature) still removes them, and the app's
+  Settings shows only delegations with a record. Recommendation: revoke them during the upgrade
+  window.
+- Phase 2b needs no account migration: the Wallet layout is unchanged; the delegation records and
+  the device history are new accounts. Clients must pass the device history with
+  `AddPasskey`/`RemovePasskey` and use `ApproveDelegation` instead of `Approve` (refused).
 - Agents revoked before `revoked_at` existed get no time (records signed by them stay unverifiable).
 
 **Mainnet.** Recommendation: a fresh deploy under the multisig and timelock (§2) with an empty
@@ -483,21 +556,21 @@ one) is open (M2).
 | R2 | Wallets with no spendable SOL: block, repay in a stablecoin, or write off | §3 | open | founder |
 | R3 | Which rents count as debt (wallet, token account, agent, alias) | §3 | open | founder |
 | R4 | Creditor: treasury PDA or relayer key | §3 | open | founder + code |
-| DL1 | Initial delegate-program allowlist | §4 | open | founder |
-| DL2 | Maximum delegation expiry | §4 | open | founder |
-| DL3 | Whether delegated amounts count against the daily allowance | §4 | open | founder + code |
+| DL1 | Initial delegate allowlist: devnet, the Solana Exchange vault authority `84kn8Yg…uu8U`; Register and SME when their settlement authorities exist; compiled per cluster | §4, §15.3 | **decided** (scope) / built | founder |
+| DL2 | Maximum delegation expiry: **proposal 30 days** (compiled `MAX_DELEGATION_SECS`; the app proposes 7) | §4 | proposed, for review | founder |
+| DL3 | Whether delegated amounts count against the daily allowance: **proposal no** (granting needs the threshold; spending is outside the program) | §4 | proposed, for review | founder + code |
 | X1 | Recovery delay | §5 | open | founder |
 | X2 | External owner key mandatory before mainnet | §5 | open | founder |
 | X3 | How the external key counts toward the threshold | §5 | open | founder + code |
 | X4 | Whether a pending recovery freezes other actions | §5 | open | code |
 | X5 | Whether the config admin can ever cancel a recovery (recommendation: never) | §5 | open | founder |
-| A1 | Where the alias suffix rules and reserved list live (compiled vs config) | §6 | open | founder |
-| A2 | Initial reserved list | §6 | open | founder |
-| A3 | Whether a rule change can affect existing aliases (recommendation: never) | §6 | open | founder |
+| A1 | Where the alias suffix rules and reserved list live: both compiled into the program (reserved names as sha256 hashes), generated from the app's list | §6 | built as asked; for review | founder |
+| A2 | Initial reserved list: the app's `RESERVED_NAMES` and `DOMAIN_SUFFIXES` | §6 | proposed, for review | founder |
+| A3 | Whether a rule change can affect existing aliases: never (existing aliases keep working, the app warns) | §6 | built as recommended | founder |
 | A4 | Reclaim process for trademark holders | §6 | open | founder (legal) |
-| H1 | Removal history storage: ring buffer on the wallet or one PDA per removed key | §7 | open | code |
+| H1 | Removal history storage: one PDA per wallet `["device_history", wallet]`, grown by realloc | §7 | built | code |
 | H2 | Time anchoring of signed records against back-dating by a removed device | §7 | open | founder + code |
-| H3 | History size and retention | §7 | open | code |
+| H3 | History size and retention: 64 entries (3,182 bytes), oldest removed device dropped first | §7 | built | code |
 | K1 | KYC/KYB provider | §8 | open | founder |
 | K2 | Attestation subject: wallet PDA or owner key | §8 | open | code |
 | K3 | KYB for merchants | §8 | open | founder |
@@ -523,7 +596,7 @@ one) is open (M2).
 ## 15. Addendum, 2026-12-01: founder decisions
 
 Decided by the founder on 2026-12-01. These are decisions and designs; only on-chain charges
-(§15.1, §15.6) are built, in this repository and not yet on devnet.
+(§15.1, §15.6) are built, and on devnet since 2026-12-04.
 
 ### 15.1 On-chain charges (decided)
 
@@ -618,12 +691,12 @@ covers natively):
 
 ### 15.6 On-chain charges: design note (exact accounts, seeds, instructions, errors, events)
 
-**Status (2026-12-03): built in the repository, not deployed.** The program
+**Status (2026-12-04): built and on devnet.** The program
 (`programs/niara_wallet/src/charge.rs`, `instructions/charges.rs`, the four new actions in
 `actions.rs`), the client, the app, the agent connector and their tests implement this note. The
-devnet program has not been upgraded: the binary grew from 438,448 to 549,992 bytes, so its program
-data account must be extended before an upgrade, and the upgrade follows D1 (§2). §1 still
-describes the devnet program as deployed. Charges in the app replace the Upstash-signed records of
+devnet program was upgraded to this binary (549,992 bytes) on 2026-12-04, after extending its
+program data account (record and signatures in [devnet-deploy.md](devnet-deploy.md)); the
+phase 2b binary (607,864 bytes) is not deployed. Charges in the app replace the Upstash-signed records of
 §15.1 "Today".
 
 This is the design the program implements for §15.1. It resolves OC1, OC2 and OC3 (table in §14).
