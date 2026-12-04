@@ -250,11 +250,11 @@ delegate and there is no expiry (§1).
 **DL1 (decided by the scope in §15.3):** the devnet entry above. Mainnet: empty until the
 settlement programs exist.
 
-**DL2, proposal for review (not final): 30 days.** `MAX_DELEGATION_SECS = 30 days`, compiled.
+**DL2, decided (founder, 2026-12-04): 30 days.** `MAX_DELEGATION_SECS = 30 days`, compiled.
 Long enough for a monthly settlement cycle, short enough that a forgotten delegation dies within a
-month. The app offers 1 to 30 days and proposes 7.
+month. The app offers 1 to 30 days and proposes 7 (the default stays 7).
 
-**DL3, proposal for review (not final): delegated amounts do not count against the daily
+**DL3, decided (founder, 2026-12-04): delegated amounts do not count against the daily
 allowance.** Granting already needs the full approval threshold (the same bar as raising the
 allowance), and the delegate spends through the token program, where the program cannot see each
 spend to count it. Counting the granted amount at grant time instead would make a grant larger
@@ -557,8 +557,8 @@ one) is open (M2).
 | R3 | Which rents count as debt (wallet, token account, agent, alias) | §3 | open | founder |
 | R4 | Creditor: treasury PDA or relayer key | §3 | open | founder + code |
 | DL1 | Initial delegate allowlist: devnet, the Solana Exchange vault authority `84kn8Yg…uu8U`; Register and SME when their settlement authorities exist; compiled per cluster | §4, §15.3 | **decided** (scope) / built | founder |
-| DL2 | Maximum delegation expiry: **proposal 30 days** (compiled `MAX_DELEGATION_SECS`; the app proposes 7) | §4 | proposed, for review | founder |
-| DL3 | Whether delegated amounts count against the daily allowance: **proposal no** (granting needs the threshold; spending is outside the program) | §4 | proposed, for review | founder + code |
+| DL2 | Maximum delegation expiry: **30 days** (compiled `MAX_DELEGATION_SECS`; the app proposes 7) | §4 | decided (founder, 2026-12-04) | founder |
+| DL3 | Whether delegated amounts count against the daily allowance: **no** (granting needs the threshold; spending is outside the program) | §4 | decided (founder, 2026-12-04) | founder + code |
 | X1 | Recovery delay | §5 | open | founder |
 | X2 | External owner key mandatory before mainnet | §5 | open | founder |
 | X3 | How the external key counts toward the threshold | §5 | open | founder + code |
