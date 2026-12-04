@@ -5,6 +5,9 @@
 //   node charge-pay.ts request <payer.json> <solana: charge link> [rpc]
 //        what a Solana Pay wallet does: POST { account } to the link's /api/pay, sign, send
 //        -> {"ok":true,"sig":...} | {"ok":false,"status":409,"error":"..."}
+//   node charge-pay.ts onchain - <solana: charge link> [rpc]
+//        reads the open charge account of the link's recipient and reference (no key needed)
+//        -> {"open":true,"wallet":...,"reference":...,"amount":"<base units>","mint":...} | {"open":false}
 //   node charge-pay.ts direct <payer.json> <solana: charge link> [rpc]
 //        a hand-built pay_charge for the same charge, sent without the app
 //        -> {"ok":true,"sig":...} | {"ok":false,"logs":[...]} (the program's refusal)
@@ -22,6 +25,18 @@ const TOKEN_2022 = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 const ATA_PROGRAM = new PublicKey("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
 const ata = (owner: PublicKey) => PublicKey.findProgramAddressSync([owner.toBytes(), TOKEN_2022.toBytes(), USDT_MINT.toBytes()], ATA_PROGRAM)[0];
 const load = (p: string) => Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(p, "utf8")) as number[]));
+
+if (mode === "onchain") {
+  const api = new URL(decodeURIComponent(arg.slice("solana:".length)));
+  const info = await new Connection(rpc, "confirmed").getAccountInfo(chargePda(new PublicKey(api.searchParams.get("recipient")!), new PublicKey(api.searchParams.get("reference")!)));
+  if (!info) {
+    console.log(JSON.stringify({ open: false }));
+  } else {
+    const c = decodeChargeAccount(info.data);
+    console.log(JSON.stringify({ open: true, wallet: c.wallet.toBase58(), reference: c.reference.toBase58(), amount: c.amount.toString(), mint: c.mint.toBase58() }));
+  }
+  process.exit(0);
+}
 
 const payer = load(payerPath);
 const connection = new Connection(rpc, "confirmed");

@@ -208,7 +208,7 @@ test("removing a device keeps the open charges it created payable and ends its c
   const link = (await b.getByTestId("charge-short-link-url").textContent())!.trim();
   expect(link).toMatch(/^http:\/\/localhost:3000\/c\/[1-9A-HJ-NP-Za-km-z]{32,44}$/);
   const opens = async () => (await a.request.get(link, { maxRedirects: 0 })).status();
-  expect(await opens()).toBe(302);
+  expect(await opens()).toBe(200);
 
   // Device A removes B: nothing to sign again first.
   await a.goto("/settings");
@@ -221,7 +221,7 @@ test("removing a device keeps the open charges it created payable and ends its c
   await expect(a.getByTestId("removed-devices")).toHaveAttribute("data-count", "1", { timeout: 30_000 });
 
   // The charge is still open on-chain: /c opens Pay, it does not refuse.
-  expect(await opens()).toBe(302);
+  expect(await opens()).toBe(200);
 
   // B's session key no longer works: its device is gone, so the program refuses it.
   await b.goto("/receive");

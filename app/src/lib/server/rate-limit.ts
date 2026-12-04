@@ -10,6 +10,7 @@
 // validator (NIARA_ALLOW_LOCAL_VALIDATOR=1 with a 127.0.0.1 RPC, env.ts) use memory.
 // The daily caps that cost SOL (rent, faucet) are also enforced on-chain (markers.ts).
 import "server-only";
+import { processMap } from "./memory.ts";
 import { localValidatorAllowed } from "./env.ts";
 
 export interface Limit {
@@ -20,7 +21,7 @@ export interface Limit {
   windowSec: number;
 }
 
-const memory = new Map<string, { count: number; resetAt: number }>();
+const memory = processMap<string, { count: number; resetAt: number }>("rate-limit:memory");
 
 /** Upstash (or Vercel KV) REST credentials, if set. */
 export function redisConfig(): { url: string; token: string } | null {

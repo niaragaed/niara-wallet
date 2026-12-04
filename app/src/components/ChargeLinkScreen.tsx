@@ -80,7 +80,8 @@ export function ChargeLinkScreen({ handoff }: { handoff: ChargeLinkHandoff }) {
               </span>
             </dd>
           </div>
-          {shown.label ? (
+          {/* The label is usually the payment key itself (Receive uses it): shown once, above. */}
+          {shown.label && shown.label !== handoff.alias ? (
             <div>
               <dt className="sr-only">{c.title}</dt>
               <dd className="text-text-primary" data-testid="charge-link-label">{shown.label}</dd>

@@ -7,6 +7,7 @@
 //   niara-wallet:contacts:<wallet>    hash: id -> Contact JSON (owner-signed, lib/contacts.ts)
 // Without Upstash, this instance's memory is used (local development and tests).
 import "server-only";
+import { processMap } from "./memory.ts";
 import { randomBytes } from "node:crypto";
 import { CHARGE_NONCE_TTL_SEC, type StoredCharge } from "../charges.ts";
 import type { AgentName } from "../agent-names.ts";
@@ -18,9 +19,9 @@ const listKey = (wallet: string) => `niara-wallet:charges:${wallet}`;
 const refKey = (reference: string) => `niara-wallet:charge:${reference}`;
 const nonceKey = (nonce: string) => `niara-wallet:charge-nonce:${nonce}`;
 
-const memLists = new Map<string, Map<string, string>>();
-const memRefs = new Map<string, string>();
-const memNonces = new Map<string, { wallet: string; expiresAt: number }>();
+const memLists = processMap<string, Map<string, string>>("charges:memLists");
+const memRefs = processMap<string, string>("charges:memRefs");
+const memNonces = processMap<string, { wallet: string; expiresAt: number }>("charges:memNonces");
 
 function parse(raw: unknown): StoredCharge | null {
   if (typeof raw !== "string") return null;
@@ -109,7 +110,7 @@ export async function consumeNonce(nonce: string, wallet: string): Promise<boole
 }
 
 const namesKey = (wallet: string) => `niara-wallet:agent-names:${wallet}`;
-const memNames = new Map<string, Map<string, string>>();
+const memNames = processMap<string, Map<string, string>>("charges:memNames");
 
 /** Stores (or replaces) the owner's signed name for one agent. */
 export async function saveAgentName(n: AgentName): Promise<void> {
@@ -140,7 +141,7 @@ export async function listAgentNames(wallet: string): Promise<AgentName[]> {
 //   niara-wallet:contacts:<wallet>   hash: contact id -> Contact JSON (owner-signed; readers verify)
 
 const contactsKey = (wallet: string) => `niara-wallet:contacts:${wallet}`;
-const memContacts = new Map<string, Map<string, string>>();
+const memContacts = processMap<string, Map<string, string>>("charges:memContacts");
 
 /** Stores (or replaces) one signed contact. false when the wallet already has MAX contacts and this is a new one. */
 export async function saveContact(c: Contact, max: number): Promise<boolean> {

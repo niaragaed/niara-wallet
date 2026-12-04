@@ -8,6 +8,7 @@ Chrome (Playwright) with a virtual WebAuthn authenticator, driving the app on
 - the faucet, and its once-a-day refusal;
 - an on-chain charge → Pay by pasted link until the charge shows Paid, and Pay refusing it a second time;
 - a charge revoked with the session key (no passkey prompt), then refused by `/c`, `/api/pay` and Pay;
+- `GET /api/pay` (label and a reachable PNG icon);
 - (local validator only) a charge paid from an ordinary keypair through `/api/pay` (`charge-pay.ts`), then a second payment refused by `/api/pay` and by the program (a hand-built `pay_charge` fails with `ChargeNotOpen`), and a charge created, revoked and refused the same two ways;
 - paying by payment key;
 - an agent added, updated, paying within its limits and refused above them;
@@ -25,6 +26,21 @@ user types the daily allowance; payments with one device until the
 allowance, then one that needs both; an agent added by both devices and
 revoked by one; and a device removed while its charge stays payable and its
 charges session key stops working on-chain.
+
+`charge-link.spec.ts` (local validator only) opens a charge's link `/c/<reference>` in a browser
+with no Niara wallet: the amount and recipient read on-chain, the "pay with another wallet" link
+equal to its QR and to the owner's request and decoding to `/api/pay` with the on-chain recipient,
+amount, mint and reference; an ordinary keypair pays through `/api/pay`, the page flips to Paid and
+a reload answers 410; a revoked charge answers 410 and an unknown one 404 (in Portuguese for a
+Portuguese browser). With `E2E_STORE_URL`, it also tampers with a charge's label in the store and
+checks that the page hides it. For that, start `node fake-upstash.ts 8079` (an in-memory stand-in
+for the Upstash REST API) and the app with `UPSTASH_REDIS_REST_URL=http://127.0.0.1:8079
+UPSTASH_REDIS_REST_TOKEN=e2e`, then run `E2E_STORE_URL=http://127.0.0.1:8079 npx playwright test
+charge-link.spec.ts`. `E2E_SHOTS=<dir>` saves its screenshots.
+
+The local validator's clock can fall behind the wall clock on a loaded machine (about 12 minutes
+after a long build here); creating a charges session then fails with "Session expiry must be in the
+future and at most 12 hours away". Restart the validator (and `setup-local.ts`) right before a run.
 
 It can run against devnet or a local validator.
 

@@ -84,7 +84,7 @@ body{margin:0;min-height:100vh;background:#05070e;color:#a6b0c3;font:16px/1.5 In
 .banner{background:#f0b90b;color:#05070e;text-align:center;font-size:12px;font-weight:600;padding:4px}
 header{border-bottom:1px solid #1c2438;padding:12px 16px}
 header a{display:inline-flex;align-items:center;gap:8px;color:#f4f6fb;text-decoration:none;font-weight:600}
-main{flex:1;display:flex;justify-content:center;padding:32px 16px}
+main{flex:1;display:flex;justify-content:center;align-items:flex-start;padding:32px 16px}
 .card{width:100%;max-width:28rem;background:#0a0e1a;border:1px solid #1c2438;border-radius:12px;padding:24px;border-top:3px solid ${tone}}
 h1{color:#f4f6fb;font-size:1.25rem;margin:0 0 8px}
 p{margin:0 0 16px}

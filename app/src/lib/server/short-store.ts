@@ -3,10 +3,11 @@
 // allowed in local development and the e2e tests: in production storeConfig()
 // throws SharedStoreMissing (rate-limit.ts).
 import "server-only";
+import { processMap } from "./memory.ts";
 import { storeConfig } from "./rate-limit.ts";
 import type { ShortTarget } from "../short-link";
 
-const memory = new Map<string, { value: string; expiresAt: number }>();
+const memory = processMap<string, { value: string; expiresAt: number }>("short:memory");
 const key = (id: string) => `niara-wallet:short:${id}`;
 
 async function redis(cfg: { url: string; token: string }, command: string[]): Promise<unknown> {
@@ -58,7 +59,7 @@ export async function getShort(id: string): Promise<ShortTarget | null> {
 /** How long "this reference was paid" is remembered (a cache: the chain stays the source of truth). */
 export const PAID_MARKER_TTL_SEC = 24 * 60 * 60;
 const paidKey = (reference: string) => `niara-wallet:paid:${reference}`;
-const paidMemory = new Map<string, { signature: string; expiresAt: number }>();
+const paidMemory = processMap<string, { signature: string; expiresAt: number }>("short:paidMemory");
 
 /**
  * Remembers that `reference` has a successful payment (`signature`). Only call this after checking

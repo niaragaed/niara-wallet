@@ -3,10 +3,11 @@
 // script). Memory is used only where storeConfig() allows it (development, local-validator tests);
 // in production without Upstash kv() throws SharedStoreMissing (rate-limit.ts).
 import "server-only";
+import { processMap } from "./memory.ts";
 import { randomBytes } from "node:crypto";
 import { kv } from "./kv.ts";
 
-const memory = new Map<string, { token: string; expiresAt: number }>();
+const memory = processMap<string, { token: string; expiresAt: number }>("lock:memory");
 const lockKey = (name: string, key: string) => `niara-wallet:lock:${name}:${key}`;
 const RELEASE = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
 
