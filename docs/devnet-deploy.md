@@ -187,3 +187,61 @@ fees (the rent came back).
 
 - create: `4xQGktSXZmouiesw9Z5VcbUaJaVBdyEZoS6xMn82x9hhZfrzVvU2gEpwHJhh6e6uo4zNd7djhCC91i3hRkeCWbmi`
 - revoke: `2v62kHqmmVQ979GXAPYgbLEtvJW9qqWDrHoMQ6VeYk3Qa7jhTDRpWwKRL8x3Suj5TsjkBx3SrP4x8o5KTfB3dytL`
+
+## Upgrade: phase 2b (binary of 2026-12-04, commit 8e03794)
+
+Done on 2026-12-04 from commit `8e037947837848df38916ac2c071174513c0b13d`
+(`main`, not yet pushed), built with Agave 4.1.2 (`scripts/build.sh`,
+`SKIP_IDL=1`). It adds scoped token delegation, the device history and the
+on-chain alias rules with lookalike folding (A2); the production app already
+used them, so device add/remove and delegation grants failed on devnet until
+this upgrade. No account layout changed (the IDL is identical to the committed
+`client/idl/niara_wallet.json`).
+
+| Item | Value |
+|---|---|
+| Binary | 610,512 bytes, sha256 `843920a21d48fc92f315f5c5f66934e0aeb5ebc3d2f5248938d5ce3130024504` |
+| ProgramData before / after | 549,992 / 610,512 bytes (extended by 60,520) |
+| Extend cost | 155,839,000 lamports (ProgramData rent 1.416674875 -> 1.572513875 SOL, locked) |
+| Write buffer | 1.572493275 SOL while it existed, refunded by the upgrade; no leftover buffers |
+| Extend transaction | `26EzLKLHLBfxdhUkXx4ZyQ74CMbDf4fzDMGb7tGzjVniHSKHobR7wHVtYhAwTBsPhM7w4MLT5rEdk68sqESpLaow` (slot 529476047) |
+| Upgrade transaction | `2YfzkcKKoT7GFtvpbtFLvb22S5fh8e419bQLzBC7Vshk8sSBJMkdDJUXPFB65ou7kqAEGEX5xzz88DwCwh8Rjd3R` |
+| Last deployed slot | 529476129 |
+| Upgrade authority | `J4MbfMByFjuKFShksbAAonro6s1cSZsJRYPtXY3HyD8K` (unchanged) |
+| Deployer balance | 7.321758045 before, 7.162879045 after the upgrade, 7.159636645 after the smoke tests |
+
+```bash
+solana program extend $P 60520 --url devnet -k $D
+solana program deploy target/deploy/niara_wallet.so --program-id $P \
+  --keypair $D --upgrade-authority $D --url devnet
+```
+
+Verified: `solana program dump` gives 610,512 bytes and its sha256 equals the
+local `.so`.
+
+Smoke tests (each simulated first; throwaway P-256 keys kept outside the
+repository under `~/.config/niara-wallet/devnet/smoke-2b/`; the deployer paid
+fees and rent). Throwaway wallet `Dq2WYyrNojQz5JT7uswos1PBcSu1tRYDtgbiPW8MAEeA`:
+
+- created: `24EtHhG69nDs75zqytHCTp5jmWCzdZVjXdaSYB1zHCuzbqo2pnHFrZGNd4uFpHvR8bxYyuRDPxZytjCVvJ1DvjQZ`
+- charges still work: a 0.000001 USDT charge (`BYztuWdFyPwW4UGdwCar1Bj8sZ8nfW1LDAecf4mKX87i`)
+  created `BBPZz7ZRioSq4zgBdagBCwKsHAyGKVqfZFVN12HiyFQFAk3APdVcmkj9pNnYZKuEScJT6gES68aKEs3qLtwL3Wv`,
+  revoked `2wLsw5Ef8j77D9r8yiYJWF35e4DaUEYhrXfwPFt3YoHMndpRLgKYfwjo1YE38K9rt5XREEr8uDMUdkPZVLUoLKv7`, account closed.
+- device added `3CwvSZT4bLTrxRGgiBwJEV9G3nDcKq9tPwESiJBmCxtcpcJc54qNbJKERLerp6KopcZTSGjAbCj1rB6iq5TQQRQr`,
+  removed `38XkayzCDnZ5ndKZfYa2fZx3cFVvW2zvg7Nha5snFEMSNWMkAq6tXngr3MxwpuFJDW5G6E76mD8HaeS3WsUjRvs7`.
+  Device history `AbLkVVCD8zCQCk62LeHDuvnV61uspGHCYwfUAmYqhHBq`: the first key with
+  added_at 0 and removed_at 0 (on the wallet before the history existed, still on it); the
+  second key with added_at 1796409490 (2026-12-04T18:38:10Z) and removed_at 1796409492
+  (2026-12-04T18:38:12Z).
+- delegation: token account `H9r6gfZdXNz5E4HWz65viK1FJvumkSkctPwtAWsjrzN6` created
+  `67gvTpUV7kcncp3Pcs5RshNKYzzTZMVwahVHkseJ3vsEATQJQm4teoMkF9Cu7uStmMtu5jiRmTvyXBmt9ZcWhwa7`;
+  1 base unit to `84kn8YgJXxTVSRkBuNXLtxmeHDUiBMSSVzfgqzGmuu8U` for 7 days granted
+  `5VXVAsZ4mPrq6eJf7CXPnGAbcA8rhSkjJQpJivbo4aBp6xuHHkRxaie3kiR6kSPkQtyTNAadhdeXt9yQbEr4VS5i`
+  (record `nGfEnzMHVfFBLZo3H7YqntLH9QhU9dSRzTBZ2me5xrM`, 194 bytes, 829,150 lamports; token
+  account delegate set, delegated amount 1; expires 2026-12-11T18:37:15Z), revoked with one
+  device `4FCM8eywbdgGwBjpjDfe7nq8T6KtTkt3iugztgdb8coya3FfmoJjT7BbnWES63TzGKknh3BWUV43C4gy6SbefjSv`
+  (record closed, token account delegate cleared, 829,150 lamports back to the rent payer).
+- alias `n1ara`, simulated only: refused with `ReservedHandle` (6074).
+- wallets `6h5vR4TLKRkeWGrMPGFvouGjq26jhCMDs9z4eeLJ3gzw` and
+  `Cto6dFekTgxT6ha5mZYJxnanX4LzJEbKp774Gjn8L73N` decode as before; their data hashes are
+  identical before and after the upgrade (534 bytes each).

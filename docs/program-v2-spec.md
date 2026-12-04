@@ -2,8 +2,8 @@
 
 **Status: specification, with parts built.** On-chain charges (§15.1, designed in §15.6) are
 built and on devnet since 2026-12-04 (see §15.6, "Status"). Phase 2b is built in this repository's
-program, app and agent connector and tested on LiteSVM and a local validator, **not deployed to
-devnet**: scoped token delegation (§4, D3), the device history (§7) and the on-chain alias rules
+program, app and agent connector, tested on LiteSVM and a local validator, and **on devnet since
+2026-12-04** ([devnet-deploy.md](devnet-deploy.md)): scoped token delegation (§4, D3), the device history (§7) and the on-chain alias rules
 (§6). Nothing else in this document is built. The program that runs today on
 devnet (`62hYjowYhyhzWNTxMeoNi4fzABn6LaS3qvGeCfitXYSA`) is the one described under "Current
 state", with every claim cited as `file:line` in `programs/niara_wallet/src/` (or in `app/` where
@@ -210,7 +210,7 @@ one-signature revocation.
 allowances and agent caps do not apply to it (`actions.rs:391-429`). Today any key can be the
 delegate and there is no expiry (§1).
 
-**Built (phase 2b, in this repository; not on devnet).** LiteSVM tests:
+**Built (phase 2b; on devnet since 2026-12-04).** LiteSVM tests:
 `programs/niara_wallet/tests/test_delegation.rs`.
 - **Allowlist, compiled per cluster.** `ApproveDelegation` (action 16) accepts only a delegate in
   the list compiled into the program for the config's chain tag (`delegation.rs`,
@@ -296,7 +296,7 @@ origins (§1), so a domain loss or a config change locks users out.
 
 ## 6. On-chain alias rules
 
-**Built (phase 2b, in this repository; not on devnet).** `register_alias` checks the normalized
+**Built (phase 2b; on devnet since 2026-12-04).** `register_alias` checks the normalized
 handle against rules compiled into the program (`alias_rules.rs`, `check_handle_rules`) and
 refuses:
 - a handle that ends like a domain or a name-service name (`DomainLikeHandle`): `.` plus one of
@@ -361,7 +361,7 @@ current keys only. After `remove_passkey` deleted the entry they could not be ve
 worked around it by signing the open charges again before removal (phase 1), but a device removed
 any other way stranded them. Agents have the same gap: `revoked` is a boolean with no time.
 
-**Built for devices (phase 2b, in this repository; not on devnet).** LiteSVM tests:
+**Built for devices (phase 2b; on devnet since 2026-12-04).** LiteSVM tests:
 `programs/niara_wallet/tests/test_device_history.rs`.
 - **Storage (H1): a separate PDA, not the Wallet.** `["device_history", wallet]`
   (`state.rs`, `DeviceHistory`): version, wallet, bump and a list of
@@ -706,7 +706,7 @@ covers natively):
 `actions.rs`), the client, the app, the agent connector and their tests implement this note. The
 devnet program was upgraded to this binary (549,992 bytes) on 2026-12-04, after extending its
 program data account (record and signatures in [devnet-deploy.md](devnet-deploy.md)); the
-phase 2b binary (607,864 bytes) is not deployed. Charges in the app replace the Upstash-signed records of
+phase 2b binary (610,512 bytes) replaced it later the same day. Charges in the app replace the Upstash-signed records of
 §15.1 "Today".
 
 This is the design the program implements for §15.1. It resolves OC1, OC2 and OC3 (table in §14).
