@@ -32,7 +32,8 @@ test("the shared cases: the app's warning kind is the program's refusal", () => 
 
 test("the instant-payment scheme's name and its variants are reserved (built here, never written out)", () => {
   const w = ["p", "i", "x"].join("");
-  for (const h of [w, `${w}2`, `${w}.oficial`, `chave${w}`, `meu-${w}`, `suporte_${w}`, `${w}brasil`, `${w}bacen`, w.toUpperCase()]) {
+  const lookalike = ["p", "1", "x"].join("");
+  for (const h of [w, lookalike, `${lookalike}.oficial`, `${w}2`, `${w}.oficial`, `chave${w}`, `meu-${w}`, `suporte_${w}`, `${w}brasil`, `${w}bacen`, w.toUpperCase()]) {
     assert.equal(aliasWarning(h)?.kind, "reserved", h);
   }
 });

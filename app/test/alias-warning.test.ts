@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { RESERVED_NAMES, aliasWarning } from "../src/lib/alias-warning.ts";
+import { RESERVED_NAMES, aliasWarning, fold } from "../src/lib/alias-warning.ts";
 
 test("a handle that ends like a domain or a name-service name is flagged", () => {
   for (const [h, suffix] of [["maria.sol", "sol"], ["vitalik.eth", "eth"], ["loja.com", "com"], ["cz.bnb", "bnb"], ["joao.com.br", "com.br"], ["@Maria.SOL", "sol"]] as const) {
@@ -26,6 +26,15 @@ test("banks, payment brands, Niara names and support words are flagged, also ins
   ] as const) {
     assert.deepEqual(aliasWarning(h), { kind: "reserved", name }, h);
   }
+});
+
+test("every reserved name is flagged as listed, and its digit lookalike as a whole handle only (A2)", () => {
+  for (const n of RESERVED_NAMES) assert.deepEqual(aliasWarning(n), { kind: "reserved", name: n }, n);
+  for (const [h, name] of [["n1ara", "niara"], ["5uporte", "suporte"], ["n14r4", "niara"], ["c6bank", "c6bank"], ["ltau", "itau"]] as const) {
+    assert.deepEqual(aliasWarning(h), { kind: "reserved", name }, h);
+  }
+  for (const h of ["niarateste", "niara123teste", "n1ara2", "n1ara.maria"]) assert.equal(aliasWarning(h), null, h);
+  assert.equal(fold("n14r4.5upp0rt_l37"), "niara.support_iet");
 });
 
 test("ordinary payment keys are not flagged", () => {

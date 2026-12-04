@@ -52,8 +52,11 @@ fn cases() -> Vec<(&'static str, &'static str)> {
 /// The instant-payment scheme's name and its lookalikes: built here, never written out.
 fn scheme_cases() -> Vec<String> {
     let w = ["p", "i", "x"].concat();
+    let lookalike = ["p", "1", "x"].concat();
     vec![
         w.clone(),
+        format!("{lookalike}.oficial"),
+        lookalike,
         format!("{w}2"),
         format!("{w}.oficial"),
         format!("chave{w}"),

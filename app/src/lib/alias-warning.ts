@@ -8,7 +8,10 @@
 // program's (programs/niara_wallet/src/alias_rules.rs, reserved names as sha256 hashes) and
 // test/alias-rules.test.ts fails if the two differ. The app blocks such a handle at registration
 // and warns about one registered before the rule (it keeps working) wherever it is resolved.
-// Matching is on the normalized handle (lowercase).
+// Matching is on the normalized handle (lowercase), after `fold` (A2): digits that look like
+// letters become those letters and the lookalike letters become one ("n1ara", "5uporte" and
+// "n14r4" match "niara" and "suporte"). Folded digits count only for the whole handle; the parts
+// of a handle still compare with digits dropped, so "niara123teste" stays an ordinary key.
 
 /** Suffixes that make a handle look like a domain or a name-service name. */
 export const DOMAIN_SUFFIXES: readonly string[] = [
@@ -46,6 +49,17 @@ export const RESERVED_NAMES: readonly string[] = [
 /** Reserved names long enough to be looked for inside a longer handle ("nubankoficial", "suporteniara"). */
 export const MIN_EMBEDDED = 6;
 
+/** One lookalike map, the program's too (alias_rules.rs `fold`): 0 o, 1 i l, 3 e, 4 a, 5 s, 7 t, 8 b. */
+const FOLD: Readonly<Record<string, string>> = { "0": "o", "1": "i", l: "i", "3": "e", "4": "a", "5": "s", "7": "t", "8": "b" };
+
+/** `s` with every lookalike character replaced by its letter; other characters (and its length) unchanged. */
+export function fold(s: string): string {
+  return s.replace(/[0134578l]/g, (c) => FOLD[c]!);
+}
+
+/** Folded reserved name -> the name as listed. */
+const FOLDED_RESERVED: ReadonlyMap<string, string> = new Map(RESERVED_NAMES.map((n) => [fold(n), n]));
+
 export type AliasWarning = { kind: "domain"; suffix: string } | { kind: "reserved"; name: string };
 
 /** Why `handle` deserves a warning, or null. `handle` is a payment key as typed or stored (any case, optional @). */
@@ -54,13 +68,19 @@ export function aliasWarning(handle: string): AliasWarning | null {
   if (!h) return null;
   const suffix = [...DOMAIN_SUFFIXES].sort((a, b) => b.length - a.length).find((s) => h.endsWith(`.${s}`) && h.length > s.length + 1);
   if (suffix) return { kind: "domain", suffix };
-  const reserved = new Set(RESERVED_NAMES);
+  const reserved = (folded: string) => FOLDED_RESERVED.get(folded);
+  // The whole handle, digits folded: "n1ara", "5uporte", "c6bank".
+  const whole = reserved(fold(h));
+  if (whole) return { kind: "reserved", name: whole };
   // Tokens split on . _ - and with digits dropped: "nubank2", "suporte.niara", "itau-oficial".
-  const tokens = h.split(/[._-]+/).map((t) => t.replace(/\d+/g, "")).filter(Boolean);
-  const token = tokens.find((t) => reserved.has(t));
-  if (token) return { kind: "reserved", name: token };
+  const tokens = h.split(/[._-]+/).map((t) => fold(t.replace(/\d+/g, ""))).filter(Boolean);
+  for (const t of tokens) {
+    const name = reserved(t);
+    if (name) return { kind: "reserved", name };
+  }
   const compact = tokens.join("");
-  if (reserved.has(compact)) return { kind: "reserved", name: compact };
-  const embedded = RESERVED_NAMES.find((n) => n.length >= MIN_EMBEDDED && compact.includes(n));
+  const joined = reserved(compact);
+  if (joined) return { kind: "reserved", name: joined };
+  const embedded = RESERVED_NAMES.find((n) => n.length >= MIN_EMBEDDED && compact.includes(fold(n)));
   return embedded ? { kind: "reserved", name: embedded } : null;
 }

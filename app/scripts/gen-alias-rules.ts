@@ -1,5 +1,5 @@
 // Regenerates the generated part of programs/niara_wallet/src/alias_rules.rs from the app's list
-// (app/src/lib/alias-warning.ts): the reserved names as sorted sha256 hashes, the lengths of the
+// (app/src/lib/alias-warning.ts): the reserved names, folded (A2), as sorted sha256 hashes, the lengths of the
 // names looked for inside a handle, and the domain suffixes. The program and the app then refuse
 // and warn about exactly the same handles (app/test/alias-rules.test.ts checks it).
 //
@@ -7,7 +7,7 @@
 //   node app/scripts/gen-alias-rules.ts --check  exit 1 if it is out of date
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { DOMAIN_SUFFIXES, MIN_EMBEDDED, RESERVED_NAMES } from "../src/lib/alias-warning.ts";
+import { DOMAIN_SUFFIXES, MIN_EMBEDDED, RESERVED_NAMES, fold } from "../src/lib/alias-warning.ts";
 
 const FILE = new URL("../../programs/niara_wallet/src/alias_rules.rs", import.meta.url);
 const MARKER = "// ------------------------------------------------------------------ generated\n";
@@ -17,19 +17,19 @@ const lit = (b: Buffer) => `    [${[...b].map((x) => `0x${x.toString(16).padStar
 const sorted = (xs: readonly string[]) => xs.map(sha).sort(Buffer.compare).map(lit).join("\n");
 
 export function generated(): string {
-  const names = [...new Set(RESERVED_NAMES)];
+  const names = [...new Set(RESERVED_NAMES.map(fold))];
   const embedded = names.filter((n) => n.length >= MIN_EMBEDDED);
   const lens = [...new Set(embedded.map((n) => n.length))].sort((a, b) => a - b);
   const suffixes = [...DOMAIN_SUFFIXES].sort((a, b) => b.length - a.length || a.localeCompare(b));
   return `${MARKER}// From app/src/lib/alias-warning.ts (RESERVED_NAMES, MIN_EMBEDDED, DOMAIN_SUFFIXES) by
 // app/scripts/gen-alias-rules.ts; do not edit by hand.
 
-/// sha256 of every reserved name (${names.length}), sorted (binary search).
+/// sha256 of every reserved name, folded (${names.length}), sorted (binary search).
 const RESERVED: &[[u8; 32]] = &[
 ${sorted(names)}
 ];
 
-/// sha256 of the reserved names also looked for inside a handle (${embedded.length}), sorted.
+/// sha256 of the reserved names, folded, also looked for inside a handle (${embedded.length}), sorted.
 const EMBEDDED: &[[u8; 32]] = &[
 ${sorted(embedded)}
 ];
