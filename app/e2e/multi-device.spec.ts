@@ -216,6 +216,9 @@ test("removing a device keeps the open charges it created payable and ends its c
   await a.getByTestId("device-remove-2").click();
   await expect(a.getByTestId("settings-done")).toBeVisible({ timeout: 60_000 });
   await expect(a.getByTestId("devices")).toHaveAttribute("data-count", "1", { timeout: 30_000 });
+  // The removal is on-chain in the device history (spec §7): Settings lists it.
+  await a.reload();
+  await expect(a.getByTestId("removed-devices")).toHaveAttribute("data-count", "1", { timeout: 30_000 });
 
   // The charge is still open on-chain: /c opens Pay, it does not refuse.
   expect(await opens()).toBe(302);
@@ -225,6 +228,18 @@ test("removing a device keeps the open charges it created payable and ends its c
   await b.getByTestId("charge-amount").fill("1");
   await b.getByTestId("charge-create").click();
   await expect(b.getByText(/device that opened this session is no longer on the wallet|not on-chain any more|SessionDeviceRemoved|not registered on this wallet/i)).toBeVisible({ timeout: 60_000 });
+
+  // A token delegation to the allowlisted settlement authority (spec §4): granted with the
+  // warning, listed, then revoked with one device (the record closes).
+  await a.goto("/settings");
+  await expect(a.getByTestId("delegations-empty")).toBeVisible({ timeout: 30_000 });
+  await a.getByTestId("delegation-amount").fill("2");
+  await expect(a.getByTestId("delegation-warning")).toBeVisible();
+  await a.getByTestId("delegation-grant").click();
+  await expect(a.getByTestId("delegation-done")).toBeVisible({ timeout: 60_000 });
+  await expect(a.getByTestId("delegation")).toHaveAttribute("data-status", "active", { timeout: 30_000 });
+  await a.getByTestId("delegation-revoke").click();
+  await expect(a.getByTestId("delegations-empty")).toBeVisible({ timeout: 60_000 });
 
   await Promise.all([ctxA.close(), ctxB.close()]);
 });
