@@ -17,6 +17,18 @@ export function Card({ title, children, className = "" }: { title?: ReactNode; c
 
 type Variant = "primary" | "secondary" | "danger" | "ghost";
 
+const VARIANTS: Record<Variant, string> = {
+  primary: "bg-gradient-primary text-text-primary hover:opacity-90",
+  secondary: "border border-border bg-bg-elevated text-text-primary hover:border-accent-blue/60",
+  danger: "border border-negative/50 bg-negative/10 text-negative hover:bg-negative/20",
+  ghost: "text-text-secondary hover:text-text-primary",
+};
+
+/** The classes of a Button, for links that look like one. */
+export function buttonClass(variant: Variant = "primary"): string {
+  return `inline-flex items-center justify-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${VARIANTS[variant]}`;
+}
+
 export function Button({
   variant = "primary",
   busy = false,
@@ -24,18 +36,8 @@ export function Button({
   className = "",
   ...rest
 }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; busy?: boolean }) {
-  const styles: Record<Variant, string> = {
-    primary: "bg-gradient-primary text-text-primary hover:opacity-90",
-    secondary: "border border-border bg-bg-elevated text-text-primary hover:border-accent-blue/60",
-    danger: "border border-negative/50 bg-negative/10 text-negative hover:bg-negative/20",
-    ghost: "text-text-secondary hover:text-text-primary",
-  };
   return (
-    <button
-      {...rest}
-      disabled={rest.disabled || busy}
-      className={`inline-flex items-center justify-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${styles[variant]} ${className}`}
-    >
+    <button {...rest} disabled={rest.disabled || busy} className={`${buttonClass(variant)} ${className}`}>
       {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : null}
       {children}
     </button>
