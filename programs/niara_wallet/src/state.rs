@@ -7,6 +7,7 @@ pub const ALIAS_SEED: &[u8] = b"alias";
 pub const CHARGE_SEED: &[u8] = b"charge";
 pub const CHARGE_SESSION_SEED: &[u8] = b"charge_session";
 pub const DELEGATION_SEED: &[u8] = b"delegation";
+pub const DEVICE_HISTORY_SEED: &[u8] = b"device_history";
 
 pub const MAX_PASSKEYS: usize = 4;
 pub const MAX_RELYING_PARTIES: usize = 4;
@@ -23,6 +24,12 @@ pub const SECONDS_PER_DAY: i64 = 86_400;
 pub const MAX_CHARGE_SESSION_SECS: i64 = 12 * 60 * 60;
 pub const CHARGE_VERSION: u8 = 1;
 pub const DELEGATION_VERSION: u8 = 1;
+pub const DEVICE_HISTORY_VERSION: u8 = 1;
+/// Most entries a device history keeps (H3). When an append would go past it,
+/// the oldest REMOVED device's entry is dropped first (current devices, at most
+/// `MAX_PASSKEYS`, are never dropped): records signed by that device can no
+/// longer be verified. 64 entries = 3,182 bytes.
+pub const MAX_DEVICE_HISTORY: usize = 64;
 /// Longest token delegation the owners can grant (DL2, a proposal for the
 /// founder's review: spec §4).
 pub const MAX_DELEGATION_SECS: i64 = 30 * SECONDS_PER_DAY;
@@ -388,6 +395,49 @@ pub struct Delegation {
     pub approved_at: i64,
     pub rent_payer: Pubkey,
     pub bump: u8,
+}
+
+/// One device (passkey) of a wallet over time. `added_at` / `removed_at` are
+/// chain clock times; `added_at` 0 = on the wallet before the history existed
+/// (its time is unknown), `removed_at` 0 = still on the wallet.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, InitSpace, Debug)]
+pub struct DeviceRecord {
+    pub pubkey: [u8; P256_COMPRESSED_LEN],
+    pub added_at: i64,
+    pub removed_at: i64,
+}
+
+/// DeviceHistory PDA: ["device_history", wallet] (spec §7). Appended by every
+/// `AddPasskey` and `RemovePasskey`, so a record signed by a device stays
+/// verifiable after the device is removed, however it was removed. Created by
+/// the first add or removal after phase 2b, seeded with the devices on the
+/// wallet at that moment (`added_at` 0). Grows by one entry per change (the
+/// payer adds the rent) up to `MAX_DEVICE_HISTORY` entries.
+#[account]
+pub struct DeviceHistory {
+    /// Layout version (`DEVICE_HISTORY_VERSION`).
+    pub version: u8,
+    pub wallet: Pubkey,
+    pub bump: u8,
+    /// In the order the changes happened.
+    pub devices: Vec<DeviceRecord>,
+}
+
+impl DeviceHistory {
+    /// Account size holding `n` entries.
+    pub const fn space(n: usize) -> usize {
+        8 + 1 + 32 + 1 + 4 + n * DeviceRecord::INIT_SPACE
+    }
+
+    /// The reader rule (spec §7): a record signed by `pubkey` at time `at`
+    /// verifies if one of the key's entries covers it: `added_at <= at` and
+    /// (still on the wallet, or `at < removed_at`). A record claiming a time
+    /// at or after the removal is refused.
+    pub fn was_device_at(&self, pubkey: &[u8; P256_COMPRESSED_LEN], at: i64) -> bool {
+        self.devices
+            .iter()
+            .any(|d| &d.pubkey == pubkey && d.added_at <= at && (d.removed_at == 0 || at < d.removed_at))
+    }
 }
 
 pub fn day_index(unix_ts: i64) -> i64 {

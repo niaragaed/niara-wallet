@@ -261,7 +261,10 @@ fn add_passkey_checks() {
         WalletError::TooManyPasskeys,
     );
     assert_wallet_err(
-        f.exec(WalletAction::AddPasskey { passkey: fifth.record() }, vec![w(Pubkey::new_unique())]),
+        f.exec(
+            WalletAction::AddPasskey { passkey: fifth.record() },
+            vec![w(device_history_pda(&f.wallet)), w(Pubkey::new_unique())],
+        ),
         WalletError::UnexpectedAccounts,
     );
 }

@@ -58,9 +58,12 @@ pub enum WalletAction {
     /// Accounts: [token account (w), token program, (delegation record (w),
     /// rent payer (w))?]
     Revoke { token_account: Pubkey },
-    /// Accounts: none
+    /// Records the device in the wallet's device history (created on first
+    /// use, the payer paying its rent and growth).
+    /// Accounts: [device history PDA (w)]
     AddPasskey { passkey: Passkey },
-    /// Accounts: none
+    /// Records the removal time in the wallet's device history.
+    /// Accounts: [device history PDA (w)]
     RemovePasskey { pubkey: [u8; P256_COMPRESSED_LEN] },
     /// Accounts: [agent policy PDA (w)]
     AddAgent { agent: Pubkey, limits: AgentLimits },
@@ -643,7 +646,7 @@ pub fn validate_passkey(pubkey: &[u8; P256_COMPRESSED_LEN]) -> Result<()> {
 }
 
 fn add_passkey(ctx: &mut ActionCtx, passkey: Passkey) -> Result<()> {
-    ctx.expect_len(0)?;
+    ctx.expect_len(1)?;
     validate_passkey(&passkey.pubkey)?;
     require!(
         !ctx.wallet.has_passkey(&passkey.pubkey),
@@ -653,12 +656,13 @@ fn add_passkey(ctx: &mut ActionCtx, passkey: Passkey) -> Result<()> {
         ctx.wallet.passkeys.len() < MAX_PASSKEYS,
         WalletError::TooManyPasskeys
     );
+    record_device_change(ctx, DeviceChange::Added(passkey.pubkey))?;
     ctx.wallet.passkeys.push(passkey);
     Ok(())
 }
 
 fn remove_passkey(ctx: &mut ActionCtx, pubkey: [u8; P256_COMPRESSED_LEN]) -> Result<()> {
-    ctx.expect_len(0)?;
+    ctx.expect_len(1)?;
     let i = ctx
         .wallet
         .passkeys
@@ -670,8 +674,101 @@ fn remove_passkey(ctx: &mut ActionCtx, pubkey: [u8; P256_COMPRESSED_LEN]) -> Res
         ctx.wallet.passkeys.len() - 1 >= ctx.wallet.threshold() as usize,
         WalletError::BelowThreshold
     );
+    record_device_change(ctx, DeviceChange::Removed(pubkey))?;
     ctx.wallet.passkeys.remove(i);
     Ok(())
+}
+
+enum DeviceChange {
+    Added([u8; P256_COMPRESSED_LEN]),
+    Removed([u8; P256_COMPRESSED_LEN]),
+}
+
+/// Appends one change to the wallet's device history (account 0), creating it
+/// on first use with the devices on the wallet now (before this change). The
+/// payer adds the rent of every new entry.
+fn record_device_change(ctx: &mut ActionCtx, change: DeviceChange) -> Result<()> {
+    let info = ctx.account(0)?;
+    let wallet_key = ctx.wallet_info.key();
+    let (pda, bump) =
+        Pubkey::find_program_address(&[DEVICE_HISTORY_SEED, wallet_key.as_ref()], &crate::ID);
+    require!(
+        info.key() == pda && info.is_writable,
+        WalletError::InvalidActionAccount
+    );
+    let now = Clock::get()?.unix_timestamp;
+    let exists = info.owner == &crate::ID && !info.data_is_empty();
+    let mut history = if exists {
+        let h = {
+            let data = info.try_borrow_data()?;
+            DeviceHistory::try_deserialize(&mut &data[..])
+                .map_err(|_| error!(WalletError::InvalidDeviceHistory))?
+        };
+        require!(h.wallet == wallet_key, WalletError::InvalidDeviceHistory);
+        h
+    } else {
+        DeviceHistory {
+            version: DEVICE_HISTORY_VERSION,
+            wallet: wallet_key,
+            bump,
+            devices: ctx
+                .wallet
+                .passkeys
+                .iter()
+                .map(|p| DeviceRecord { pubkey: p.pubkey, added_at: 0, removed_at: 0 })
+                .collect(),
+        }
+    };
+    match change {
+        DeviceChange::Added(pubkey) => history.devices.push(DeviceRecord {
+            pubkey,
+            added_at: now,
+            removed_at: 0,
+        }),
+        DeviceChange::Removed(pubkey) => {
+            match history
+                .devices
+                .iter_mut()
+                .find(|d| d.pubkey == pubkey && d.removed_at == 0)
+            {
+                Some(d) => d.removed_at = now,
+                None => history.devices.push(DeviceRecord { pubkey, added_at: 0, removed_at: now }),
+            }
+        }
+    }
+    // Bounded: drop the oldest removed devices first.
+    while history.devices.len() > MAX_DEVICE_HISTORY {
+        match history.devices.iter().position(|d| d.removed_at != 0) {
+            Some(i) => {
+                history.devices.remove(i);
+            }
+            None => break,
+        }
+    }
+
+    let space = DeviceHistory::space(history.devices.len());
+    if !exists {
+        create_pda(
+            ctx.payer,
+            info,
+            ctx.system_program,
+            space,
+            &[DEVICE_HISTORY_SEED, wallet_key.as_ref(), &[bump]],
+        )?;
+    } else if space > info.data_len() {
+        let missing = Rent::get()?
+            .minimum_balance(space)
+            .saturating_sub(info.lamports());
+        if missing > 0 {
+            invoke_signed(
+                &system_instruction::transfer(ctx.payer.key, info.key, missing),
+                &[ctx.payer.clone(), info.clone(), ctx.system_program.clone()],
+                &[],
+            )?;
+        }
+        info.resize(space)?;
+    }
+    write_account(info, &history)
 }
 
 // ---------------------------------------------------------------- policy

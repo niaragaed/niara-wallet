@@ -147,4 +147,6 @@ pub enum WalletError {
     DelegationMismatch,
     #[msg("The delegation has not expired and is still in place")]
     DelegationStillValid,
+    #[msg("Device history account does not match this wallet")]
+    InvalidDeviceHistory,
 }

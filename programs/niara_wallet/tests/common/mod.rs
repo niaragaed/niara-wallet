@@ -93,6 +93,10 @@ pub fn delegation_pda(wallet: &Pubkey, mint: &Pubkey, delegate: &Pubkey) -> Pubk
     .0
 }
 
+pub fn device_history_pda(wallet: &Pubkey) -> Pubkey {
+    Pubkey::find_program_address(&[niara_wallet::DEVICE_HISTORY_SEED, wallet.as_ref()], &program_id()).0
+}
+
 pub fn event_authority() -> Pubkey {
     Pubkey::find_program_address(&[b"__event_authority"], &program_id()).0
 }
@@ -550,6 +554,12 @@ impl Env {
             system_program: system_program::ID,
         }
         .to_account_metas(None);
+        // AddPasskey / RemovePasskey always take the wallet's device history: filled in when a
+        // test passes no accounts (tests of the account checks pass their own).
+        let device_change = matches!(action, WalletAction::AddPasskey { .. } | WalletAction::RemovePasskey { .. });
+        if device_change && remaining.is_empty() {
+            metas.push(AccountMeta::new(device_history_pda(wallet), false));
+        }
         metas.extend(remaining);
         Instruction::new_with_bytes(
             program_id(),
