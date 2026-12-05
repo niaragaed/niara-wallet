@@ -6,9 +6,8 @@
 // only signs (Trezor, Ledger over USB, a wallet without signAndSend) gets the
 // /api/pay transaction on chain. No simulateTransaction, no requestAirdrop,
 // no batches. Pure: easy to test.
-import { Transaction } from "@solana/web3.js";
 import { PROGRAM_ID } from "../niara.ts";
-import { payChargeShape } from "../pay-shape.ts";
+import { inspectPaySend, type PaySend } from "./send-policy.ts";
 
 /** Largest request body the proxy reads, in bytes. */
 export const MAX_RPC_BODY_BYTES = 4096;
@@ -21,20 +20,10 @@ type Check = (params: unknown[]) => string | null;
 const MAX_SIGNATURES = 25;
 const MAX_MULTIPLE_ACCOUNTS = 8;
 
-/** Null when `base64` is a charge payment shaped exactly like /api/pay's (pay-shape.ts), with one signer, its fee payer, validly signed. */
+/** Null when `base64` is a charge payment this proxy may send (send-policy.ts lists every check). */
 export function checkPayChargeSend(base64: unknown): string | null {
-  if (typeof base64 !== "string" || base64.length === 0) return "sendTransaction takes a base64 transaction";
-  let tx: Transaction;
-  try {
-    tx = Transaction.from(Buffer.from(base64, "base64"));
-  } catch {
-    return "sendTransaction takes a legacy transaction";
-  }
-  const why = payChargeShape(tx);
-  if (why) return why;
-  if (tx.signatures.length !== 1 || !tx.signatures[0]!.publicKey.equals(tx.feePayer!)) return "only the payer signs a charge payment";
-  if (!tx.verifySignatures(true)) return "the charge payment is not signed by its payer";
-  return null;
+  const r = inspectPaySend(base64);
+  return r.ok ? null : r.why;
 }
 
 /** method -> parameter check (null = fine, string = why not). */
@@ -76,7 +65,7 @@ export interface RpcRequest {
 }
 
 export type RpcCheck =
-  | { ok: true; request: RpcRequest }
+  | { ok: true; request: RpcRequest; /** For sendTransaction: what the payment names (rate limits and the chain check use it). */ send?: PaySend }
   | { ok: false; status: 400 | 403 | 413; code: "too-large" | "bad-request" | "batch" | "method-not-allowed" | "bad-params"; message: string };
 
 /** Validates a raw request body. The returned request is rebuilt from known fields only. */
@@ -108,5 +97,10 @@ export function checkRpcBody(text: string): RpcCheck {
   const list = (params as unknown[] | undefined) ?? [];
   const why = ALLOWED_METHODS[method]!(list);
   if (why) return { ok: false, status: 400, code: "bad-params", message: why };
-  return { ok: true, request: { jsonrpc: "2.0", id: id as number | string | null, method, params: list } };
+  const request: RpcRequest = { jsonrpc: "2.0", id: id as number | string | null, method, params: list };
+  if (method === "sendTransaction") {
+    const inspected = inspectPaySend(list[0]);
+    if (inspected.ok) return { ok: true, request, send: inspected.send };
+  }
+  return { ok: true, request };
 }

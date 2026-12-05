@@ -13,7 +13,7 @@ export const PAY_CHARGE_DISCRIMINATOR = Uint8Array.from([11, 130, 192, 210, 245,
 const NOT_A_PAYMENT = "only a charge payment can be sent";
 
 /** Null when `tx` is a charge payment by its fee payer; otherwise why not. */
-export function payChargeShape(tx: Transaction): string | null {
+export function payChargeShape(tx: Pick<Transaction, "feePayer" | "instructions">): string | null {
   if (!tx.feePayer) return "a charge payment names its payer";
   const [ata, pay, ...rest] = tx.instructions;
   if (!ata || !pay || rest.length > 0) return NOT_A_PAYMENT;

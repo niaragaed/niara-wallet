@@ -1,0 +1,192 @@
+// The send path of /api/rpc: every check of send-policy.ts, the on-chain check, and the send limits.
+import { test, mock } from "node:test";
+import assert from "node:assert/strict";
+import { ComputeBudgetProgram, Keypair, PublicKey, Transaction } from "@solana/web3.js";
+import { MAX_COMPUTE_UNIT_LIMIT, MAX_COMPUTE_UNIT_PRICE, MAX_SEND_TX_BYTES, checkChargeOnChain, inspectPaySend } from "../src/lib/rpc/send-policy.ts";
+import { checkRpcBody } from "../src/lib/rpc/allowlist.ts";
+import { SEND_PER_IP, SEND_PER_PAYER, checkSendOnChain, limitSend } from "../src/lib/server/rpc-send.ts";
+import { TOKEN_2022_PROGRAM_ID, USDT_MINT } from "../src/lib/config.ts";
+import { DISC } from "../src/lib/accounts.ts";
+import { chargePda } from "../src/lib/niara.ts";
+import { STORE_MISSING_MESSAGE } from "../src/lib/server/rate-limit.ts";
+import { payTx } from "./helpers/pay-tx.ts";
+
+delete process.env.UPSTASH_REDIS_REST_URL;
+delete process.env.KV_REST_API_URL;
+
+const recipient = Keypair.generate().publicKey;
+const reference = Keypair.generate().publicKey;
+
+/** A signed charge payment; `edit` may change its instructions before signing. */
+async function signed(edit?: (tx: Transaction) => void, payer = Keypair.generate()) {
+  const tx = await payTx({ payer: payer.publicKey, recipient, reference, amount: 5_000_000n });
+  edit?.(tx);
+  tx.sign(payer);
+  return { tx, payer, b64: tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64") };
+}
+const why = (b64: string) => {
+  const r = inspectPaySend(b64);
+  assert.equal(r.ok, false);
+  return (r as { why: string }).why;
+};
+const limit = (units: number) => ComputeBudgetProgram.setComputeUnitLimit({ units });
+const price = (microLamports: bigint) => ComputeBudgetProgram.setComputeUnitPrice({ microLamports });
+
+test("a charge payment passes and names what it pays", async () => {
+  const s = await signed();
+  const r = inspectPaySend(s.b64);
+  assert.equal(r.ok, true);
+  const send = (r as Extract<typeof r, { ok: true }>).send;
+  assert.equal(send.payer.toBase58(), s.payer.publicKey.toBase58());
+  assert.equal(send.wallet.toBase58(), recipient.toBase58());
+  assert.equal(send.amount, 5_000_000n);
+  assert.equal(send.charge.toBase58(), chargePda(recipient, reference).toBase58());
+});
+
+test("ComputeBudget: a unit limit and a price are accepted within the caps, and only once each, first", async () => {
+  const withBudget = async (...ixs: ReturnType<typeof limit>[]) => (await signed((tx) => tx.instructions.unshift(...ixs))).b64;
+  assert.equal(inspectPaySend(await withBudget(limit(200_000), price(100_000n))).ok, true);
+  assert.equal(inspectPaySend(await withBudget(price(MAX_COMPUTE_UNIT_PRICE))).ok, true);
+  assert.equal(inspectPaySend(await withBudget(limit(MAX_COMPUTE_UNIT_LIMIT))).ok, true);
+  assert.match(why(await withBudget(limit(MAX_COMPUTE_UNIT_LIMIT + 1))), /compute unit limit is capped/);
+  assert.match(why(await withBudget(price(MAX_COMPUTE_UNIT_PRICE + 1n))), /priority fee is capped/);
+  assert.match(why(await withBudget(limit(1), limit(2))), /once each/);
+  assert.match(why(await withBudget(ComputeBudgetProgram.requestHeapFrame({ bytes: 32 * 1024 }))), /once each/);
+  // Not after the payment, and not between its two instructions.
+  assert.match(why((await signed((tx) => tx.add(limit(1)))).b64), /only a charge payment/);
+  assert.match(why((await signed((tx) => tx.instructions.splice(1, 0, limit(1)))).b64), /only a charge payment/);
+});
+
+test("refuses: size, trailing bytes, non-canonical base64, extra signers, unsigned", async () => {
+  const s = await signed();
+  assert.match(why(Buffer.alloc(MAX_SEND_TX_BYTES + 1).toString("base64")), /at most 1232 bytes/);
+  assert.match(why(Buffer.concat([s.tx.serialize(), Buffer.from([0])]).toString("base64")), /not part of it/);
+  assert.match(why(s.b64.replace(/=+$/, "")), /canonical base64/);
+  const two = await signed((tx) => (tx.instructions[1]!.keys[2]!.isSigner = true));
+  assert.match(why(two.b64), /only the payer signs|not signed/);
+  const unsigned = await payTx({ payer: s.payer.publicKey, recipient, reference, amount: 1n });
+  assert.match(why(unsigned.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64")), /not signed/);
+});
+
+test("refuses a payment whose accounts are not this charge's (mint, token accounts, PDA, programs)", async () => {
+  const other = Keypair.generate().publicKey;
+  const cases: [string, (tx: Transaction) => void][] = [
+    ["mint of pay_charge", (tx) => (tx.instructions[1]!.keys[3]!.pubkey = other)],
+    ["mint of the create", (tx) => (tx.instructions[0]!.keys[3]!.pubkey = other)],
+    ["charge PDA", (tx) => (tx.instructions[1]!.keys[1]!.pubkey = other)],
+    ["destination", (tx) => (tx.instructions[1]!.keys[5]!.pubkey = other)],
+    ["source", (tx) => (tx.instructions[1]!.keys[4]!.pubkey = other)],
+    ["created account", (tx) => (tx.instructions[0]!.keys[1]!.pubkey = other)],
+    ["token program", (tx) => (tx.instructions[1]!.keys[7]!.pubkey = other)],
+    ["event authority", (tx) => (tx.instructions[1]!.keys[8]!.pubkey = other)],
+    ["program account", (tx) => (tx.instructions[1]!.keys[9]!.pubkey = other)],
+    ["payer of the create", (tx) => (tx.instructions[0]!.keys[0]!.pubkey = other)],
+    ["recipient (charge PDA no longer matches)", (tx) => (tx.instructions[0]!.keys[2]!.pubkey = other)],
+  ];
+  for (const [name, edit] of cases) assert.match(why((await signed(edit)).b64), /accounts are not those|not a token program|only a charge payment|only the payer signs/, name);
+  // Token-2022 is a token program too, but its ATAs differ: a mix is refused.
+  assert.match(why((await signed((tx) => (tx.instructions[0]!.keys[5]!.pubkey = TOKEN_2022_PROGRAM_ID))).b64), /accounts are not those/);
+  assert.notEqual(USDT_MINT.toBase58(), other.toBase58());
+});
+
+test("checkRpcBody hands the validated payment to the route; reads carry none", async () => {
+  const s = await signed();
+  const send = checkRpcBody(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "sendTransaction", params: [s.b64, { encoding: "base64" }] }));
+  assert.equal(send.ok && send.send?.payer.toBase58(), s.payer.publicKey.toBase58());
+  const read = checkRpcBody(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getBlockHeight", params: [] }));
+  assert.equal(read.ok && read.send, undefined);
+});
+
+// ---- the chain check
+
+const chargeData = (o: { amount: bigint; mint?: PublicKey; rentPayer: PublicKey }) =>
+  Buffer.concat([
+    DISC.charge, Buffer.from([1]), recipient.toBuffer(), (o.mint ?? USDT_MINT).toBuffer(),
+    Buffer.from(new BigUint64Array([o.amount]).buffer), reference.toBuffer(), Buffer.alloc(32),
+    Buffer.alloc(8), Buffer.from([2]), Keypair.generate().publicKey.toBuffer(), o.rentPayer.toBuffer(), Buffer.from([254]),
+  ]);
+async function chainFor(data: Buffer | null) {
+  const { PROGRAM_ID } = await import("../src/lib/niara.ts");
+  return { async getAccountInfo() { return data ? { owner: PROGRAM_ID, data, lamports: 1, executable: false } : null; } };
+}
+const sendOf = async () => {
+  const s = await signed();
+  const r = inspectPaySend(s.b64) as Extract<ReturnType<typeof inspectPaySend>, { ok: true }>;
+  return r.send;
+};
+
+test("the charge must exist and be open on chain, with the transaction's mint, amount and rent payer", async () => {
+  const send = await sendOf();
+  const good = chargeData({ amount: 5_000_000n, rentPayer: send.rentPayer });
+  assert.deepEqual(await checkChargeOnChain(await chainFor(good), send), { ok: true });
+  const closed = await checkChargeOnChain(await chainFor(null), send);
+  assert.equal(closed.ok === false && closed.status, 409);
+  const amount = await checkChargeOnChain(await chainFor(chargeData({ amount: 4_000_000n, rentPayer: send.rentPayer })), send);
+  assert.equal(amount.ok === false && amount.status, 400);
+  const mint = await checkChargeOnChain(await chainFor(chargeData({ amount: 5_000_000n, mint: Keypair.generate().publicKey, rentPayer: send.rentPayer })), send);
+  assert.equal(mint.ok === false && mint.status, 400);
+  const rent = await checkChargeOnChain(await chainFor(chargeData({ amount: 5_000_000n, rentPayer: Keypair.generate().publicKey })), send);
+  assert.equal(rent.ok === false && rent.status, 400);
+});
+
+test("an RPC failure on the chain check answers 503 and nothing is forwarded", async () => {
+  const send = await sendOf();
+  const log = mock.method(console, "error", () => {});
+  try {
+    const refused = await checkSendOnChain({ getAccountInfo: async () => { throw new Error("rpc down"); } }, send);
+    assert.equal(refused?.status, 503);
+    assert.equal(await checkSendOnChain(await chainFor(chargeData({ amount: 5_000_000n, rentPayer: send.rentPayer })), send), null);
+  } finally {
+    log.mock.restore();
+  }
+});
+
+// ---- the send limits
+
+const env = process.env as Record<string, string | undefined>;
+async function withEnv(vars: Record<string, string | undefined>, fn: () => Promise<void>) {
+  const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, env[k]]));
+  for (const [k, v] of Object.entries(vars)) if (v === undefined) delete env[k]; else env[k] = v;
+  try { await fn(); } finally { for (const [k, v] of Object.entries(saved)) if (v === undefined) delete env[k]; else env[k] = v; }
+}
+const payerSend = async (p = Keypair.generate()) => {
+  const s = await signed(undefined, p);
+  return (inspectPaySend(s.b64) as Extract<ReturnType<typeof inspectPaySend>, { ok: true }>).send;
+};
+
+test("10 sends per IP per 10 minutes: the 11th is refused with 429", async () => {
+  assert.equal(SEND_PER_IP, 10);
+  for (let i = 0; i < 10; i++) assert.equal(await limitSend(await payerSend(), "9.9.9.9"), null, `send ${i + 1}`);
+  const refused = await limitSend(await payerSend(), "9.9.9.9");
+  assert.equal(refused?.status, 429);
+  assert.equal(refused?.headers?.["Retry-After"], "60");
+  assert.equal(await limitSend(await payerSend(), "9.9.9.10"), null, "another IP has its own budget");
+});
+
+test("5 sends per payer per 10 minutes, from any IP: the 6th is refused with 429", async () => {
+  assert.equal(SEND_PER_PAYER, 5);
+  const payer = Keypair.generate();
+  for (let i = 0; i < 5; i++) assert.equal(await limitSend(await payerSend(payer), `8.8.8.${i}`), null, `send ${i + 1}`);
+  assert.equal((await limitSend(await payerSend(payer), "8.8.8.99"))?.status, 429);
+  assert.equal(await limitSend(await payerSend(), "8.8.8.100"), null, "another payer has its own budget");
+});
+
+test("without the shared store the send path answers 503 (production), and so does a store error", async () => {
+  const send = await payerSend();
+  await withEnv({ NODE_ENV: "production", NIARA_ALLOW_LOCAL_VALIDATOR: undefined, SOLANA_RPC_URL: undefined }, async () => {
+    const refused = await limitSend(send, "7.7.7.7");
+    assert.equal(refused?.status, 503);
+    assert.equal(refused?.message, STORE_MISSING_MESSAGE);
+  });
+  const log = mock.method(console, "error", () => {});
+  const fetchMock = mock.method(globalThis, "fetch", async () => new Response("boom", { status: 500 }));
+  try {
+    await withEnv({ NODE_ENV: "production", UPSTASH_REDIS_REST_URL: "https://example.upstash.io", UPSTASH_REDIS_REST_TOKEN: "t" }, async () => {
+      assert.equal((await limitSend(send, "7.7.7.8"))?.status, 503, "a store that fails closes the path");
+    });
+  } finally {
+    fetchMock.mock.restore();
+    log.mock.restore();
+  }
+});
+

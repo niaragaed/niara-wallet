@@ -2,11 +2,14 @@
 // forwards to the server's private RPC (SOLANA_RPC_URL), so the browser never
 // talks to the public devnet endpoint and the private URL never leaves the
 // server. Only the read methods in lib/rpc/allowlist.ts pass, one request per
-// call (no batches), with a per-IP rate limit and a body size limit.
+// call (no batches), with a per-IP rate limit and a body size limit. The one send
+// (a charge payment of /api/pay's shape) has its own limits and an on-chain check
+// (lib/rpc/send-policy.ts, lib/server/rpc-send.ts).
 import { NextResponse } from "next/server";
 import { checkRpcBody, MAX_RPC_BODY_BYTES, RPC_LIMIT_PER_MINUTE } from "@/lib/rpc/allowlist";
 import { RpcBusyError, retryingFetch } from "@/lib/rpc/backoff";
-import { clientIp, ensureDevnet, serverRpcUrl } from "@/lib/server/env";
+import { checkSendOnChain, limitSend } from "@/lib/server/rpc-send";
+import { clientIp, ensureDevnet, serverConnection, serverRpcUrl } from "@/lib/server/env";
 import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
 import { STORE_MISSING_MESSAGE, hit, sharedStoreMissing } from "@/lib/server/rate-limit";
 
@@ -33,8 +36,18 @@ export async function POST(request: Request) {
   const checked = checkRpcBody(await request.text());
   if (!checked.ok) return rpcError(checked.status, -32600, checked.message);
 
+  // The send path: its own limits (10 per IP, 5 per payer, per 10 minutes), then the chain check.
+  if (checked.send) {
+    const refused = await limitSend(checked.send, clientIp(request.headers));
+    if (refused) return rpcError(refused.status, refused.code, refused.message, refused.headers);
+  }
+
   try {
     await ensureDevnet();
+    if (checked.send) {
+      const refused = await checkSendOnChain(serverConnection(), checked.send);
+      if (refused) return rpcError(refused.status, refused.code, refused.message, refused.headers);
+    }
     const res = await upstream(serverRpcUrl(), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
