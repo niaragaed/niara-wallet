@@ -193,6 +193,7 @@ export function ReceiveScreen({ session }: { session: Session }) {
                   <div className="w-full space-y-2 rounded-md border border-accent-blue/40 bg-accent-blue/5 p-3">
                     <p className="text-sm font-medium text-text-primary">{t.receive.shortLink}</p>
                     <ShareLink url={`${window.location.origin}/c/${charge.reference.toBase58()}`} message={t.receive.shareText} qr={false} testId="charge-short-link" />
+                    <p className="mt-2 text-xs text-text-muted" data-testid="charge-who-can-pay">{t.receive.whoCanPay}</p>
                   </div>
                   {/* Secondary: the raw solana: request, for QR readers and apps that open it; never a Send-field value. */}
                   <div className="w-full text-center" data-testid="charge-request-copy">

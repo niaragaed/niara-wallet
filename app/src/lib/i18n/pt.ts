@@ -219,6 +219,7 @@ export const pt: Dictionary = {
     waiting: "Aguardando pagamento…",
     privacyHint: "Não coloque documentos pessoais (CPF, endereço) na mensagem: qualquer pessoa com o link pode ler.",
     shortLink: "Link da cobrança (não expira): funciona na Niara Wallet e em qualquer carteira Solana Pay",
+    whoCanPay: "Quem pode pagar: no computador, as extensões Phantom, Solflare, Backpack, MetaMask, OKX, Coinbase, Binance e Trust Wallet, a Ledger (Chrome, Edge, Opera) e o Trezor; no celular ou tablet, Phantom, Solflare, Backpack e outras carteiras Solana (abrindo o link no app ou escaneando o QR), e Tangem e Kraken Wallet pelo WalletConnect. Consoles e TVs: escaneie o QR com o celular. A MetaMask funciona só na mainnet, não nesta rede de teste.",
     shareText: "Pedido de pagamento (Niara Wallet, USDT de teste):",
     paid: "Pago",
     paidText: (amount: string) => `${amount} recebido.`,

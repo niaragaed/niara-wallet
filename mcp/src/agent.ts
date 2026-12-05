@@ -673,7 +673,7 @@ export class NiaraAgent {
       text: [
         `Charge created on-chain: ${amount} USDT to ${wallet.toBase58()}${note ? ` (${note})` : ""}.`,
         `Charge link to share (never expires; it closes on-chain when paid or revoked): ${chargeLink}`,
-        "The charge link is a page the payer opens in a browser: it works with the Niara Wallet and with any Solana Pay wallet (Phantom, Solflare...), with a pay button and the QR. Give this link to the payer.",
+        "The charge link is a page the payer opens in a browser; give this link to the payer. Who can pay it: on a computer, the Phantom, Solflare, Backpack, MetaMask, OKX, Coinbase, Binance and Trust Wallet extensions, Ledger (Chrome, Edge, Opera over USB) and Trezor; on a phone or tablet, Phantom, Solflare, Backpack and other Solana wallets (opening the link in the wallet app, or scanning the QR), Tangem and Kraken Wallet through WalletConnect, and the Niara Wallet. Game consoles and TVs pay by scanning the QR with a phone. MetaMask works on mainnet only, not on devnet.",
         `Solana Pay request (the QR's content, for wallets' QR readers; it is not an address, do not paste it in a wallet's Send field): ${url}`,
         `Reference: ${reference.toBase58()}`,
         "It can be paid exactly once. Use check_payment with this reference to see whether it was paid.",
