@@ -26,7 +26,7 @@ export interface PlatformInput {
   wallets?: number;
   /** navigator.hid exists (WebHID). */
   webHid?: boolean;
-  /** navigator.maxTouchPoints: an iPad with a desktop user agent reports > 1. */
+  /** navigator.maxTouchPoints: an iPad with a desktop user agent reports touch points; a Mac has none. */
   maxTouchPoints?: number;
 }
 
@@ -71,7 +71,7 @@ export function looksLikeTor(ua: string): boolean {
 
 export function isIos(input: PlatformInput): boolean {
   const ua = input.userAgent;
-  return has(ua, /iPhone|iPad|iPod/) || (has(ua, /Macintosh/) && (input.maxTouchPoints ?? 0) > 1);
+  return has(ua, /iPhone|iPad|iPod/) || (has(ua, /Macintosh/) && (input.maxTouchPoints ?? 0) > 0);
 }
 
 export function isAndroid(ua: string): boolean {

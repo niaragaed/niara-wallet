@@ -52,6 +52,7 @@ export default function WalletPay({ open, requestUrl, amountText, alias, niaraFi
   const [platform, setPlatform] = useState<Platform | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [error, setError] = useState<PayErrorCode | null>(null);
+  const [detail, setDetail] = useState("");
 
   const target: PayTarget = useMemo(
     () => ({ endpoint: endpointOf(requestUrl), amount: BigInt(open.amount), reference: new PublicKey(open.reference) }),
@@ -83,6 +84,7 @@ export default function WalletPay({ open, requestUrl, amountText, alias, niaraFi
 
   const fail = (e: unknown) => {
     setError(e instanceof PayError ? e.code : "failed");
+    setDetail(e instanceof Error ? e.message.slice(0, 200) : "");
     setPhase((p) => (p.kind === "paying" ? { kind: "connected", signer: p.signer } : { kind: "idle" }));
   };
 
@@ -127,7 +129,7 @@ export default function WalletPay({ open, requestUrl, amountText, alias, niaraFi
 
   const errorNotice = error ? (
     <Notice kind={error === "rejected" ? "warning" : "error"}>
-      <span data-testid="charge-link-pay-error" data-code={error}>
+      <span data-testid="charge-link-pay-error" data-code={error} data-detail={detail}>
         {c.errors[error]}
       </span>
     </Notice>

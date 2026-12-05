@@ -9,6 +9,8 @@ export function NoScriptPay({ qr, lang, reference }: { qr: ServerQr; lang: "en" 
   const c = (lang === "pt" ? pt : en).chargeLink;
   return (
     <noscript>
+      {/* Lines that only JavaScript completes (the browser's chain check) are hidden here. */}
+      <style>{"[data-js-only]{display:none!important}"}</style>
       <div className="rounded-lg border border-border bg-bg-surface p-4 text-center" data-testid="charge-link-nojs">
         <p className="mb-3 text-sm text-text-secondary">{c.noJs}</p>
         <div

@@ -122,7 +122,7 @@ export function ChargeLinkScreen({ handoff, children }: { handoff: ChargeLinkHan
           <span data-testid="charge-link-check-failed">{c.checkFailed}</span>
         </Notice>
       ) : !open || !requestUrl ? (
-        <p className="flex items-center gap-2 text-sm text-text-secondary" data-testid="charge-link-checking">
+        <p className="flex items-center gap-2 text-sm text-text-secondary" data-testid="charge-link-checking" data-js-only>
           <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
           {c.checking}
         </p>

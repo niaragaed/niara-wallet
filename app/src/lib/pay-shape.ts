@@ -23,9 +23,13 @@ export function payChargeShape(tx: Transaction): string | null {
   return null;
 }
 
-/** The amount (base units) a pay_charge instruction pays. Call after payChargeShape. */
+/**
+ * The amount (base units) a pay_charge instruction pays. Call after payChargeShape. DataView, not
+ * Buffer.readBigUInt64LE: the browser's Buffer polyfill does not have it.
+ */
 export function payChargeAmount(tx: Transaction): bigint {
-  return Buffer.from(tx.instructions[1]!.data).readBigUInt64LE(8);
+  const d = tx.instructions[1]!.data;
+  return new DataView(d.buffer, d.byteOffset, d.byteLength).getBigUint64(8, true);
 }
 
 /** Null when /api/pay's unsigned answer pays exactly this charge from `account`; otherwise why not. */
