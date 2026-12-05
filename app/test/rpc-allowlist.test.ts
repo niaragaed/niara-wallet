@@ -4,6 +4,7 @@ import { Connection, Keypair } from "@solana/web3.js";
 import { ALLOWED_METHODS, MAX_RPC_BODY_BYTES, checkRpcBody } from "../src/lib/rpc/allowlist.ts";
 import { PROGRAM_ID } from "../src/lib/niara.ts";
 import { TOKEN_2022_PROGRAM_ID } from "../src/lib/config.ts";
+import { payTx } from "./helpers/pay-tx.ts";
 
 const body = (method: string, params: unknown[] = [], id: unknown = 1) => JSON.stringify({ jsonrpc: "2.0", id, method, params });
 const refused = (text: string) => {
@@ -13,7 +14,7 @@ const refused = (text: string) => {
 };
 
 test("rejects methods that are not listed", () => {
-  for (const m of ["sendTransaction", "simulateTransaction", "requestAirdrop", "getBlock", "getTokenLargestAccounts", "getVoteAccounts", "__proto__", "constructor", "toString"]) {
+  for (const m of ["simulateTransaction", "requestAirdrop", "getBlock", "getTokenLargestAccounts", "getVoteAccounts", "__proto__", "constructor", "toString"]) {
     const r = refused(body(m, ["x"]));
     assert.equal(r.status, 403, m);
     assert.equal(r.code, "method-not-allowed", m);
@@ -69,6 +70,11 @@ test("accepts every request the app's web3.js calls actually send", async () => 
     }) as typeof fetch,
   });
   const k = Keypair.generate().publicKey;
+  // A charge payment signed by its payer (the hardware and sign-only wallet path).
+  const payer = Keypair.generate();
+  const pay = await payTx({ payer: payer.publicKey, recipient: k, reference: Keypair.generate().publicKey, amount: 1n });
+  pay.sign(payer);
+  const signedPayment = pay.serialize();
   const calls = [
     () => conn.getAccountInfo(k),
     () => conn.getMultipleAccountsInfo([k, k]),
@@ -78,6 +84,7 @@ test("accepts every request the app's web3.js calls actually send", async () => 
     () => conn.getTransaction("5".repeat(88), { maxSupportedTransactionVersion: 0, commitment: "confirmed" }),
     () => conn.getSignatureStatuses(["5".repeat(88)], { searchTransactionHistory: true }),
     () => conn.getBlockHeight(),
+    () => conn.sendRawTransaction(signedPayment, { preflightCommitment: "confirmed" }),
   ];
   for (const call of calls) await call().catch(() => {});
   assert.equal(sent.length, calls.length);

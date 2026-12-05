@@ -11,7 +11,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
-import { Keypair } from "@solana/web3.js";
+import { Connection, Keypair, Transaction } from "@solana/web3.js";
+import { SHOT_PLATFORMS } from "./platforms.ts";
 
 const RPC = process.env.E2E_RPC_URL ?? "http://127.0.0.1:8899";
 const STORE = process.env.E2E_STORE_URL ?? null;
@@ -87,7 +88,9 @@ test("charge link: any Solana Pay wallet, no Niara wallet in the browser", async
   await expect(payer.getByTestId("charge-link-message")).toHaveText("Coffee");
   const other = payer.getByTestId("charge-link-pay-other");
   await expect(other).toBeVisible();
-  await expect(other).toHaveAttribute("data-primary", "true");
+  // Desktop Chrome with no wallet: "connect" leads, every way to pay is listed.
+  await expect(payer.getByTestId("charge-link-options")).toHaveAttribute("data-order", /^connect,/);
+  await expect(payer.getByTestId("charge-link-opt-walletconnect")).toBeVisible();
   await expect(payer.getByTestId("charge-link-pay-niara")).toHaveAttribute("href", `/pay?charge=${c1.reference}`);
   await expect(payer.getByTestId("charge-link-phone-hint")).toBeVisible();
   const href = (await other.getAttribute("href"))!;
@@ -114,8 +117,7 @@ test("charge link: any Solana Pay wallet, no Niara wallet in the browser", async
 
   // The owner's own browser has a Niara wallet: Pay with Niara Wallet is the primary button there.
   await owner.goto(c1.link);
-  await expect(owner.getByTestId("charge-link-pay-niara")).toHaveAttribute("data-primary", "true");
-  await expect(owner.getByTestId("charge-link-pay-other")).toHaveAttribute("data-primary", "false");
+  await expect(owner.getByTestId("charge-link-options")).toHaveAttribute("data-order", /^niara,/);
 
   // 3. A plain keypair pays through /api/pay; the page flips to Paid; a reload answers 410.
   const kp = Keypair.generate();
@@ -181,5 +183,153 @@ test("charge link: any Solana Pay wallet, no Niara wallet in the browser", async
 
   await ptCtx.close();
   await payerCtx.close();
+  await ownerCtx.close();
+});
+
+/**
+ * A Wallet Standard test wallet, injected before the page loads, backed by a local keypair: it
+ * registers like an extension and signs and sends through Node (window.__e2eWalletSend).
+ * window.__e2eWalletReject = true makes it decline like a user would.
+ */
+function testWalletScript(publicKey: number[], address: string) {
+  return `(() => {
+    const account = { address: ${JSON.stringify(address)}, publicKey: new Uint8Array(${JSON.stringify(publicKey)}), chains: ["solana:devnet"], features: ["solana:signAndSendTransaction"] };
+    const wallet = {
+      version: "1.0.0", name: "E2E Wallet", icon: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=",
+      chains: ["solana:devnet"], accounts: [account],
+      features: {
+        "standard:connect": { version: "1.0.0", connect: async () => ({ accounts: [account] }) },
+        "standard:events": { version: "1.0.0", on: () => () => {} },
+        "solana:signAndSendTransaction": { version: "1.0.0", supportedTransactionVersions: ["legacy", 0],
+          signAndSendTransaction: async ({ transaction }) => {
+            if (window.__e2eWalletReject) { const e = new Error("User rejected the request."); e.code = 4001; throw e; }
+            let s = ""; for (const b of transaction) s += String.fromCharCode(b);
+            const sig = await window.__e2eWalletSend(btoa(s));
+            return [{ signature: new Uint8Array(sig) }];
+          } },
+      },
+    };
+    const cb = ({ register }) => register(wallet);
+    try { window.dispatchEvent(new CustomEvent("wallet-standard:register-wallet", { detail: cb })); } catch {}
+    window.addEventListener("wallet-standard:app-ready", ({ detail }) => cb(detail));
+  })();`;
+}
+
+test("charge link: a Wallet Standard wallet connects and pays; reject, retry refused, no-JS, screenshots", async ({ browser }, testInfo) => {
+  test.skip(!/^http:\/\/(127\.0\.0\.1|localhost):/.test(RPC), "local validator only");
+  test.setTimeout(10 * 60_000);
+  const mintAuthority = `${process.env.HOME}/niara-logs/e2e-local/local-mint-authority.json`;
+  expect(existsSync(mintAuthority), mintAuthority).toBe(true);
+
+  const ownerCtx = await browser.newContext();
+  const owner = await ownerCtx.newPage();
+  await withAuthenticator(ownerCtx, owner);
+  await owner.goto("/");
+  await owner.getByTestId("start-create").click();
+  await owner.getByTestId("create-wallet").click();
+  await owner.getByTestId("alias-input").fill(`${alias}w`);
+  await owner.getByTestId("alias-register").click();
+  await owner.getByTestId("go-home").click();
+  const c = await createCharge(owner, "1.5", "Tea");
+
+  // The payer's keypair (an extension's account), funded with test USDT on the local validator.
+  const kp = Keypair.generate();
+  const kpFile = testInfo.outputPath("wallet-payer.json");
+  writeFileSync(kpFile, JSON.stringify(Array.from(kp.secretKey)));
+  expect(JSON.parse(node(["charge-pay.ts", "fund", kpFile, mintAuthority, "10", RPC])).ok).toBe(true);
+  const conn = new Connection(RPC, "confirmed");
+  const sent: string[] = [];
+  const newPayer = async () => {
+    const ctx = await browser.newContext();
+    await ctx.exposeFunction("__e2eWalletSend", async (b64: string) => {
+      const tx = Transaction.from(Buffer.from(b64, "base64"));
+      sent.push(b64);
+      tx.partialSign(kp);
+      const sig = await conn.sendRawTransaction(tx.serialize(), { preflightCommitment: "confirmed" });
+      await conn.confirmTransaction(sig, "confirmed");
+      return Array.from(tx.signatures[0]!.signature!);
+    });
+    await ctx.addInitScript(testWalletScript(Array.from(kp.publicKey.toBytes()), kp.publicKey.toBase58()));
+    return { ctx, page: await ctx.newPage() };
+  };
+
+  // 1. Connect: the chain-read amount and recipient next to the wallet's account.
+  const a = await newPayer();
+  await a.page.goto(c.link);
+  const connect = a.page.locator('[data-testid="charge-link-connect"][data-wallet="E2E Wallet"]');
+  await expect(connect).toBeVisible();
+  await expect(a.page.locator('[data-primary="true"]').getByTestId("charge-link-opt-connect")).toBeVisible();
+  await connect.click();
+  await expect(a.page.getByTestId("charge-link-confirm-amount")).toHaveText("1.5 USDT");
+  await expect(a.page.getByTestId("charge-link-confirm-account")).toContainText("E2E Wallet");
+  await shot(a.page, "w3b-connected");
+
+  // 2. The wallet declines: a clear message; the charge is still open.
+  await a.page.evaluate(() => ((window as unknown as { __e2eWalletReject: boolean }).__e2eWalletReject = true));
+  await a.page.getByTestId("charge-link-sign").click();
+  await expect(a.page.getByTestId("charge-link-pay-error")).toBeVisible();
+  const detail = await a.page.getByTestId("charge-link-pay-error").getAttribute("data-detail");
+  await expect(a.page.getByTestId("charge-link-pay-error"), detail ?? "").toHaveAttribute("data-code", "rejected");
+  await expect(a.page.getByTestId("charge-link-pay-error")).toContainText("You declined in the wallet");
+  expect(JSON.parse(node(["charge-pay.ts", "onchain", "-", c.request, RPC])).open).toBe(true);
+
+  // A second browser already on the confirm step, for the retry below.
+  const b = await newPayer();
+  await b.page.goto(c.link);
+  await b.page.locator('[data-testid="charge-link-connect"][data-wallet="E2E Wallet"]').click();
+  await expect(b.page.getByTestId("charge-link-sign")).toBeVisible();
+
+  // 3. Approve: the wallet signs /api/pay's exact transaction; the page flips to Paid; reload 410.
+  await a.page.evaluate(() => ((window as unknown as { __e2eWalletReject: boolean }).__e2eWalletReject = false));
+  await a.page.getByTestId("charge-link-sign").click();
+  await expect(a.page.getByTestId("charge-link-paid")).toBeVisible({ timeout: 60_000 });
+  expect(sent).toHaveLength(1);
+  const paidTx = Transaction.from(Buffer.from(sent[0]!, "base64"));
+  expect(paidTx.feePayer!.equals(kp.publicKey)).toBe(true);
+  expect(paidTx.instructions).toHaveLength(2);
+  await shot(a.page, "w3b-paid-live");
+  const again = await a.page.goto(c.link);
+  expect(again!.status()).toBe(410);
+
+  // 4. A second attempt is refused: the second browser, left on the sign step, flips to Paid by
+  //    itself (no sign button), and /api/pay itself answers 409 for the same account; nothing
+  //    more reaches the wallet.
+  await expect(b.page.getByTestId("charge-link-paid")).toBeVisible({ timeout: 60_000 });
+  await expect(b.page.getByTestId("charge-link-sign")).toHaveCount(0);
+  const endpoint = decodeURIComponent(c.request.slice("solana:".length));
+  const retry = await b.page.request.post(endpoint, { data: { account: kp.publicKey.toBase58() } });
+  expect(retry.status()).toBe(409);
+  expect(sent).toHaveLength(1);
+
+  // 5. No JavaScript (Tor at Safest): the server's QR and a "Check payment" link that reloads.
+  const c2 = await createCharge(owner, "2", "");
+  const nojsCtx = await browser.newContext({ javaScriptEnabled: false });
+  const nojs = await nojsCtx.newPage();
+  expect((await nojs.goto(c2.link))!.status()).toBe(200);
+  await expect(nojs.getByTestId("charge-link-amount")).toHaveText("2 USDT");
+  await expect(nojs.getByTestId("charge-link-nojs-qr")).toHaveAttribute("data-value", c2.request);
+  await expect(nojs.getByTestId("charge-link-nojs-qr").locator("svg")).toHaveCount(1);
+  await expect(nojs.getByTestId("charge-link-check")).toHaveAttribute("href", `/c/${c2.reference}`);
+  await expect(nojs.getByTestId("charge-link-checking")).toBeHidden();
+  await nojsCtx.close();
+
+  // 6. Screenshots per platform, JavaScript on and off, primary option marked (Chromium with each
+  //    platform's user agent and viewport: the layout is chosen from those; real engines differ).
+  if (SHOTS) {
+    for (const p of SHOT_PLATFORMS) {
+      for (const js of [true, false]) {
+        if (!js && !p.nojs) continue;
+        const ctx = await browser.newContext({ userAgent: p.ua, viewport: p.viewport, isMobile: p.mobile, hasTouch: p.mobile, javaScriptEnabled: js, deviceScaleFactor: 1 });
+        const page = await ctx.newPage();
+        await page.goto(c2.link);
+        if (js) await expect(page.getByTestId("charge-link-options")).toHaveAttribute("data-order", new RegExp(`^${p.primary},`));
+        await shot(page, `w3b-${p.id}-${js ? "js" : "nojs"}`);
+        await ctx.close();
+      }
+    }
+  }
+
+  await a.ctx.close();
+  await b.ctx.close();
   await ownerCtx.close();
 });

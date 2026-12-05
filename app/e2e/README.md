@@ -38,6 +38,18 @@ for the Upstash REST API) and the app with `UPSTASH_REDIS_REST_URL=http://127.0.
 UPSTASH_REDIS_REST_TOKEN=e2e`, then run `E2E_STORE_URL=http://127.0.0.1:8079 npx playwright test
 charge-link.spec.ts`. `E2E_SHOTS=<dir>` saves its screenshots.
 
+Its second test (W3b) injects a Wallet Standard test wallet backed by a local keypair (it registers
+like a browser extension; Node signs and sends): connect, the chain-read amount and recipient next to
+the account, a declined signature (clear message, charge still open), the payment (/api/pay's exact
+transaction), Paid, 410 on reload, a second browser refused (it flips to Paid; /api/pay answers 409),
+the no-JavaScript render (server QR and "Check payment"), and, with `E2E_SHOTS`, screenshots of /c/
+with JavaScript on and off for the platforms in `platforms.ts` (Chromium with each platform's user
+agent and viewport). WalletConnect, MWA, Trezor and Ledger are unit-tested with mocks
+(`test/wallet-pay.test.ts`); only a real device proves them.
+
+Wallet creation is rate-limited per IP in the app's memory: running every spec against one
+`next start` can hit "Too many requests". Restart `next start` between long runs.
+
 The local validator's clock can fall behind the wall clock on a loaded machine (about 12 minutes
 after a long build here); creating a charges session then fails with "Session expiry must be in the
 future and at most 12 hours away". Restart the validator (and `setup-local.ts`) right before a run.
