@@ -1,8 +1,14 @@
-// What the same-origin /api/rpc proxy accepts. The browser only reads chain
-// state (the relayer sends transactions), so only the read methods the app
-// really calls are listed: no sendTransaction, no simulateTransaction, no
-// requestAirdrop, no batches. Pure: easy to test.
+// What the same-origin /api/rpc proxy accepts. The browser reads chain state
+// (the relayer sends Niara transactions), so the read methods the app really
+// calls are listed, plus one narrow send: sendTransaction of a charge payment
+// exactly as /api/pay builds it (create the recipient's token account, then
+// pay_charge), fully signed by its fee payer. That is how a payer whose wallet
+// only signs (Trezor, Ledger over USB, a wallet without signAndSend) gets the
+// /api/pay transaction on chain. No simulateTransaction, no requestAirdrop,
+// no batches. Pure: easy to test.
+import { Transaction } from "@solana/web3.js";
 import { PROGRAM_ID } from "../niara.ts";
+import { payChargeShape } from "../pay-shape.ts";
 
 /** Largest request body the proxy reads, in bytes. */
 export const MAX_RPC_BODY_BYTES = 4096;
@@ -14,6 +20,22 @@ type Check = (params: unknown[]) => string | null;
 
 const MAX_SIGNATURES = 25;
 const MAX_MULTIPLE_ACCOUNTS = 8;
+
+/** Null when `base64` is a charge payment shaped exactly like /api/pay's (pay-shape.ts), with one signer, its fee payer, validly signed. */
+export function checkPayChargeSend(base64: unknown): string | null {
+  if (typeof base64 !== "string" || base64.length === 0) return "sendTransaction takes a base64 transaction";
+  let tx: Transaction;
+  try {
+    tx = Transaction.from(Buffer.from(base64, "base64"));
+  } catch {
+    return "sendTransaction takes a legacy transaction";
+  }
+  const why = payChargeShape(tx);
+  if (why) return why;
+  if (tx.signatures.length !== 1 || !tx.signatures[0]!.publicKey.equals(tx.feePayer!)) return "only the payer signs a charge payment";
+  if (!tx.verifySignatures(true)) return "the charge payment is not signed by its payer";
+  return null;
+}
 
 /** method -> parameter check (null = fine, string = why not). */
 export const ALLOWED_METHODS: Readonly<Record<string, Check>> = {
@@ -38,6 +60,12 @@ export const ALLOWED_METHODS: Readonly<Record<string, Check>> = {
   getSignatureStatuses: (p) =>
     Array.isArray(p[0]) && p[0].length > 0 && p[0].length <= 4 ? null : "getSignatureStatuses takes 1 to 4 signatures",
   getBlockHeight: () => null,
+  // Base64 only, with preflight (a failing payment is refused by the RPC, not landed).
+  sendTransaction: (p) => {
+    const opts = p[1] as { encoding?: unknown; skipPreflight?: unknown } | undefined;
+    if (opts?.encoding !== "base64" || opts.skipPreflight === true) return "sendTransaction needs base64 encoding and preflight";
+    return checkPayChargeSend(p[0]);
+  },
 };
 
 export interface RpcRequest {

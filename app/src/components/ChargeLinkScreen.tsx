@@ -1,12 +1,14 @@
 "use client";
 
 // The payer's side of a charge link /c/<reference> (src/app/c/[reference]/page.tsx). No Niara
-// session needed: a payer with Phantom, Solflare or any Solana Pay wallet pays through the
-// transaction request (/api/pay -> pay_charge); a Niara payer opens /pay?charge=<reference>.
-// The pay buttons appear only after this browser has read the charge on the chain itself and found
-// the same payment the server read. Status is polled from the chain (no WebSocket).
-import { useEffect, useMemo, useState } from "react";
-import Link from "next/link";
+// session needed: every Solana wallet pays through the transaction request (/api/pay -> pay_charge),
+// reached by connecting it here, opening the page in its app, WalletConnect, the QR, Ledger or
+// Trezor (components/charge-link/WalletPay.tsx, loaded only here); a Niara payer opens
+// /pay?charge=<reference>. The ways to pay appear only after this browser has read the charge on
+// the chain itself and found the same payment the server read. Status is polled from the chain
+// (no WebSocket). `children` is the server's no-JavaScript block (<noscript>).
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import dynamic from "next/dynamic";
 import { CheckCircle2, Loader2, XCircle } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { connection } from "@/lib/chain";
@@ -17,12 +19,13 @@ import { PAY_ORIGIN } from "@/lib/pay-request";
 import { startPolling } from "@/lib/rpc/poll";
 import { formatUnits } from "@/lib/units";
 import { useI18n, useSession } from "./providers";
-import { QrCode } from "./qr";
-import { Card, Mono, Notice, buttonClass, short } from "./ui";
+import { Card, Mono, Notice, short } from "./ui";
+
+const WalletPay = dynamic(() => import("./charge-link/WalletPay"), { ssr: false });
 
 type Checked = { kind: "checking" } | { kind: "failed" } | { kind: "view"; view: ChargeLinkView };
 
-export function ChargeLinkScreen({ handoff }: { handoff: ChargeLinkHandoff }) {
+export function ChargeLinkScreen({ handoff, children }: { handoff: ChargeLinkHandoff; children?: ReactNode }) {
   const { t } = useI18n();
   const c = t.chargeLink;
   const { ready, session } = useSession();
@@ -124,26 +127,15 @@ export function ChargeLinkScreen({ handoff }: { handoff: ChargeLinkHandoff }) {
           {c.checking}
         </p>
       ) : (
-        <Card>
-          <p className="mb-4 flex items-center gap-2 text-sm text-text-secondary" data-testid="charge-link-open">
+        <>
+          <p className="flex items-center gap-2 text-sm text-text-secondary" data-testid="charge-link-open">
             <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
             {c.open}
           </p>
-          <div className={`flex gap-3 ${niaraFirst ? "flex-col-reverse" : "flex-col"}`}>
-            <a href={requestUrl} className={buttonClass(niaraFirst ? "secondary" : "primary")} data-testid="charge-link-pay-other" data-primary={!niaraFirst}>
-              {c.payOther}
-            </a>
-            <Link href={`/pay?charge=${encodeURIComponent(server.reference)}`} className={buttonClass(niaraFirst ? "primary" : "secondary")} data-testid="charge-link-pay-niara" data-primary={niaraFirst}>
-              {c.payNiara}
-            </Link>
-          </div>
-          <div className="mt-6 flex flex-col items-center gap-2 text-center">
-            <QrCode value={requestUrl} label={c.scan} ecl={requestUrl.length > 300 ? "L" : "M"} />
-            <p className="text-sm text-text-secondary">{c.scan}</p>
-            <p className="text-xs text-text-muted" data-testid="charge-link-phone-hint">{c.phoneHint}</p>
-          </div>
-        </Card>
+          <WalletPay open={open} requestUrl={requestUrl} amountText={amount} alias={handoff.alias} niaraFirst={niaraFirst} />
+        </>
       )}
+      {children}
       <p className="flex items-start gap-2 text-xs text-text-muted">
         {closed === "paid" ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> : closed ? <XCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> : null}
         {c.once}

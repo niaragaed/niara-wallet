@@ -16,14 +16,16 @@ const CONNECT = connectOrigins();
 export async function proxy(request: NextRequest) {
   const nonce = btoa(crypto.randomUUID());
   const dev = process.env.NODE_ENV === "development";
-  const csp = buildCsp({ nonce, dev, connect: CONNECT, upgradeInsecure: !dev && request.nextUrl.hostname !== "localhost" });
+  const link = /^\/c\/([^/]+)\/?$/.exec(request.nextUrl.pathname);
+  // WalletConnect's origins on the charge page only, and only when WalletConnect is set up.
+  const walletConnect = link !== null && (process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID ?? "").trim() !== "";
+  const csp = buildCsp({ nonce, dev, connect: CONNECT, walletConnect, upgradeInsecure: !dev && request.nextUrl.hostname !== "localhost" });
 
   const requestHeaders = new Headers(request.headers);
   requestHeaders.delete(CHARGE_LINK_HEADER);
   requestHeaders.set("x-nonce", nonce);
   requestHeaders.set("Content-Security-Policy", csp);
 
-  const link = /^\/c\/([^/]+)\/?$/.exec(request.nextUrl.pathname);
   if (link) {
     const r = await resolveChargeLink(request, decodeURIComponent(link[1]!));
     if (r.kind !== "open") {
