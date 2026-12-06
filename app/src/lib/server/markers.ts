@@ -6,8 +6,10 @@
 // is used once a successful transaction touched it.
 import { PublicKey, SystemProgram, type Connection, type TransactionInstruction } from "@solana/web3.js";
 import { sha256 } from "../niara.ts";
+import type { CurrencyCode } from "../currencies.ts";
 
-export type MarkerPurpose = "rent" | "faucet" | "charge-rent" | "device-rent";
+/** "faucet" is the test USDT's (as before W4); each other test token has its own "faucet:<code>". */
+export type MarkerPurpose = "rent" | "faucet" | `faucet:${Exclude<CurrencyCode, "USDT">}` | "charge-rent" | "device-rent";
 
 export function utcDay(nowMs = Date.now()): number {
   return Math.floor(nowMs / 86_400_000);

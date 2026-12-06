@@ -10,7 +10,7 @@ Built for the Solana Brasil + Dev3pack hackathon (Nov 27-29, 2026).
 
 - Web app: https://wallet.niaraglobal.com
 - Program ID: [`62hYjowYhyhzWNTxMeoNi4fzABn6LaS3qvGeCfitXYSA`](https://explorer.solana.com/address/62hYjowYhyhzWNTxMeoNi4fzABn6LaS3qvGeCfitXYSA?cluster=devnet)
-- Tokens: the charge currencies of devnet, test tokens with no value, from the one allowlist per cluster (`app/src/lib/currencies.ts`): a **test USDT** (Token-2022, 6 decimals, mint [`8iWQ7VxYrkUv471vEoZ664eLwDzWinPiCJpRvcTUA24y`](https://explorer.solana.com/address/8iWQ7VxYrkUv471vEoZ664eLwDzWinPiCJpRvcTUA24y?cluster=devnet)).
+- Tokens: the charge currencies of devnet, test tokens with no value, from the one allowlist per cluster (`app/src/lib/currencies.ts`): a **test USDT** (Token-2022, 6 decimals, mint [`8iWQ7VxYrkUv471vEoZ664eLwDzWinPiCJpRvcTUA24y`](https://explorer.solana.com/address/8iWQ7VxYrkUv471vEoZ664eLwDzWinPiCJpRvcTUA24y?cluster=devnet)) and four classic SPL Token mints named "Niara test USDC", "Niara test EURC", "Niara test EURCV" and "Niara test BRS", with the real tokens' decimals ([`5f6Sex…9opmx`](https://explorer.solana.com/address/5f6SexDbXjjU27W2ybYhzbp5gZe3tUSntvS8jhu9opmx?cluster=devnet), [`8oqifg…kim2i`](https://explorer.solana.com/address/8oqifgS9dT8iXEG595jHTUuszVSx5kWDyTQkqJVkim2i?cluster=devnet), [`EPAVUH…CiT`](https://explorer.solana.com/address/EPAVUH15hz1Sk8pcFNiHuABZPPsQvSyMKGbwdKH8LCiT?cluster=devnet), [`3H1zXg…T9xy`](https://explorer.solana.com/address/3H1zXgUGagnDW34hpyQhwZPrYmN1SKN13W5RDQ92T9xy?cluster=devnet); see [docs/devnet-deploy.md](docs/devnet-deploy.md#w4-test-mints-2026-12-05)). The faucet hands out 100 of any of them, once per wallet per token per day.
 
 Three devnet transactions, each fetched with `getTransaction` on 2026-11-28 and confirmed successful:
 
@@ -190,7 +190,7 @@ programs/niara_wallet/   Anchor 1.2.2 program (webauthn.rs, actions.rs, instruct
 client/                  TypeScript helpers: PDAs, action encoding, instruction builders, passkey signing
 app/                     Next.js web app and relayer (devnet), see app/README.md
 mcp/                     MCP server niara-agent, see mcp/README.md
-scripts/                 build and test wrappers, init-config.ts, fund-faucet.ts, payload_vectors.py
+scripts/                 build and test wrappers, init-config.ts, fund-faucet.ts, create-test-mints.ts, payload_vectors.py
 docs/                    technical-reference.md (program, threat model, connector), devnet-deploy.md
 ```
 

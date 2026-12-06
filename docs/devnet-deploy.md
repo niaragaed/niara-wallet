@@ -245,3 +245,69 @@ fees and rent). Throwaway wallet `Dq2WYyrNojQz5JT7uswos1PBcSu1tRYDtgbiPW8MAEeA`:
 - wallets `6h5vR4TLKRkeWGrMPGFvouGjq26jhCMDs9z4eeLJ3gzw` and
   `Cto6dFekTgxT6ha5mZYJxnanX4LzJEbKp774Gjn8L73N` decode as before; their data hashes are
   identical before and after the upgrade (534 bytes each).
+
+## W4 test mints (2026-12-05)
+
+The charge currencies other than USDT (docs/program-v2-spec.md §15.7) need devnet tokens
+to test with. These four are **test tokens with no value**: classic SPL Token
+(`TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`) mints with the real tokens' decimals
+(read from the mainnet mint accounts the same day) and Metaplex metadata names that cannot
+pass for the real tokens. No program change; the program accepts any mint.
+
+Created by `scripts/create-test-mints.ts` after the devnet genesis hash
+`EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG` was confirmed. Every transaction was
+simulated first (a dry run of all four creations, then each send simulated again just
+before it went out). Each mint's own keypair was generated in memory, signed its
+creation, and was dropped: no new key exists anywhere, in the repository or outside it.
+
+**Mint authority: the devnet deployer** `J4MbfMByFjuKFShksbAAonro6s1cSZsJRYPtXY3HyD8K`
+(also the metadata update authority; no freeze authority). Why the deployer: it is an
+existing key that never leaves this machine, and it already holds the program's upgrade
+authority, so test tokens add no new key to guard. The faucet key was not used: it lives
+in Vercel's environment, and a server-side key that can mint would let a compromise of
+the app print unlimited test tokens. The faucet only ever holds a balance.
+
+| Code | On-chain name / symbol | Decimals | Mint | Created |
+| --- | --- | --- | --- | --- |
+| USDC | Niara test USDC / NTUSDC | 6 | `5f6SexDbXjjU27W2ybYhzbp5gZe3tUSntvS8jhu9opmx` | `51RVjq7foNVj2CfkVpApC9GoFxMgudeJxvncRmuSzN22ZVRDhkSrQ9utdTGvfi1B856HxACHL3cBhUbWg5SDQVH8` |
+| EURC | Niara test EURC / NTEURC | 6 | `8oqifgS9dT8iXEG595jHTUuszVSx5kWDyTQkqJVkim2i` | `3UwQbjvKNYPCR7jrxb9jf2Pskk7v3Yq5LRdZpVnQgVV8P2iDGrYdfa9SHtaDjxzj6ToJbfycWawE3YX9NxLzpccn` |
+| EURCV | Niara test EURCV / NTEURCV | 2 | `EPAVUH15hz1Sk8pcFNiHuABZPPsQvSyMKGbwdKH8LCiT` | `3XjWT18DfNNre5UZieT3B9XfD7oJGgkTtabK38QbhdbmS7fdjZ88nBn4p4RAbnUMeBp5yPQCk5UcbBBRKjQBK7br` |
+| BRS | Niara test BRS / NTBRS | 6 | `3H1zXgUGagnDW34hpyQhwZPrYmN1SKN13W5RDQ92T9xy` | `X9QDkz3bVrHCDSedMVCTzL4QLqmDSHNXNB73rZ9xCmxr5VY4dmZuBgGogLf6g8fsDwGT5YH2XDdZTEkFs6psLE7` |
+
+The real EURCV (`DghpMkatCiUsofbTmid3M3kAbDTPqDwKiYHnudXeGG52`) is a **Token-2022** mint;
+its test mint is classic SPL Token, so devnet covers both token programs either way (the
+test USDT is Token-2022).
+
+Supply: 1,000,000 of each was minted to the app's faucet
+`Gm7SMw1rRJcozGB72T7842etA3JhjtUBnxre5BzgdwhN` (its token account created in the same
+transaction):
+
+| Code | Faucet token account | Supply transaction |
+| --- | --- | --- |
+| USDC | `ASCvL8T7uvTWTLhH2YtmJc5Agu71QaoBWnbJ3p6sotzp` | `2pyu5wj3dhB5MejZA82EqXSNBpKq4HEoT7pQrQR13QP8AtGXM8S4f1YbZMqqJKgQ4ctqGCLuVqJbQkpwFVaoaU3f` |
+| EURC | `7n8NQ7kV1qfXGAihge8X6cn9jQzQpuUXxw26J2es7DKY` | `5sfPmzj5Cs1dqPPCzjgEHW9N6KWVWJjqi3DukGDDZqwo3KuWF7EW1917Kz66yth56ibxLVHyWgPqhiWdhZQHtgAo` |
+| EURCV | `HLzmRt1dYEXe8NyLq56kaqVAa1Z5aubgQhpixjKcJD1P` | `AiF9bGo4CgTqJZavpBvJrxhntn1qYpyBn4mUETBjwpmybQFxsvh1Ut5c8GBwJoqwh7aCyU14TP7PJcMdT2VbimS` |
+| BRS | `5T4kVPiLUXZjSTe4ySTXDbDHrDUWAXJdsFpzVckAvSrH` | `2rTKYAomayKHtNLK3heFkU4rVrtr1NuFjNhkqnPX7fC575b3KZu5b3QN5FCoBFTHEoFUUffbsyDdBPYisQeK8qYm` |
+
+Read back afterwards: each mint is owned by SPL Token, has the decimals above, the
+deployer as mint authority, no freeze authority, its metadata name, and the faucet's
+account holds 1,000,000.
+
+Deployer balance: 7,159,636,645 lamports before, 7,106,825,245 after (0.052811400 SOL:
+four mint accounts, four metadata accounts, fees; the faucet's four token accounts were
+paid by the deployer too).
+
+```bash
+D=~/.config/niara-wallet/devnet/deployer.json
+F=Gm7SMw1rRJcozGB72T7842etA3JhjtUBnxre5BzgdwhN
+node scripts/create-test-mints.ts $D --faucet $F          # simulation only
+node scripts/create-test-mints.ts $D --faucet $F --send   # what ran
+# later top-ups, any token (the deployer mints the four test tokens):
+node scripts/fund-faucet.ts $D --faucet $F --token EURC --amount 100000 --mint
+```
+
+The faucet route (`POST /api/faucet { wallet, currency }`) hands out 100 of any of the
+five test tokens, once per wallet per token per UTC day, under the same per-IP limit
+(5 per hour, shared by all tokens). Each first claim of a token creates the wallet's
+token account at the faucet's expense (about 0.00204 SOL of rent): the faucet held
+0.19999 SOL after this step, so it needs SOL before many new wallets claim every token.

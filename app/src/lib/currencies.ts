@@ -46,9 +46,18 @@ const FIAT: Record<CurrencyCode, Fiat> = { USDT: "USD", USDC: "USD", EURC: "EUR"
 const entry = (code: CurrencyCode, mint: string, name: string, source: string | null): Currency =>
   Object.freeze({ code, fiat: FIAT[code], mint: new PublicKey(mint), name, primary: code === "USDT" || code === "USDC", source });
 
-/** Devnet: test tokens with no value. USDT is the Exchange's mock USDT (Token-2022). */
+/**
+ * Devnet: test tokens with no value. USDT is the Exchange's mock USDT (Token-2022). The other four
+ * are classic SPL Token mints created 2026-12-05 by scripts/create-test-mints.ts, with the real
+ * tokens' decimals and on-chain names "Niara test USDC", "Niara test EURC", "Niara test EURCV" and
+ * "Niara test BRS"; mint authority: the devnet deployer (docs/devnet-deploy.md, "W4 test mints").
+ */
 const DEVNET: readonly Currency[] = Object.freeze([
   entry("USDT", "8iWQ7VxYrkUv471vEoZ664eLwDzWinPiCJpRvcTUA24y", "USDT (test)", null),
+  entry("USDC", "5f6SexDbXjjU27W2ybYhzbp5gZe3tUSntvS8jhu9opmx", "USDC (test)", null),
+  entry("EURC", "8oqifgS9dT8iXEG595jHTUuszVSx5kWDyTQkqJVkim2i", "EURC (test)", null),
+  entry("EURCV", "EPAVUH15hz1Sk8pcFNiHuABZPPsQvSyMKGbwdKH8LCiT", "EURCV (test)", null),
+  entry("BRS", "3H1zXgUGagnDW34hpyQhwZPrYmN1SKN13W5RDQ92T9xy", "BRS (test)", null),
 ]);
 
 /**

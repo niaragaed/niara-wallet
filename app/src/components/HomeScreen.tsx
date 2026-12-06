@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowDownLeft, ArrowUpRight, Bot, Droplets, RefreshCw, Sparkles } from "lucide-react";
 import { SOL_DECIMALS, explorerAddress } from "@/lib/config";
-import { currencyOfMint, formatAmount, formatMoney } from "@/lib/currencies";
+import { chargeCurrencies, currencyOfMint, defaultCurrency, formatAmount, formatMoney, type CurrencyCode } from "@/lib/currencies";
 import { aliasesOf, fetchBalances, invalidateChainCache, requestFaucet, type Balances } from "@/lib/chain";
 import { fetchActivity, type ActivityItem } from "@/lib/activity";
 import { errorText, isRpcBusy } from "@/lib/error-text";
@@ -90,6 +90,7 @@ export function HomeScreen({ session }: { session: Session }) {
   const [activity, setActivity] = useState<ActivityItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [faucetBusy, setFaucetBusy] = useState(false);
+  const [faucetCode, setFaucetCode] = useState<CurrencyCode>(defaultCurrency().code);
   const [faucetMsg, setFaucetMsg] = useState<{ kind: "success" | "error"; text: string; sig?: string } | null>(null);
 
   const fetchHome = useCallback(async () => {
@@ -151,8 +152,8 @@ export function HomeScreen({ session }: { session: Session }) {
     setFaucetBusy(true);
     setFaucetMsg(null);
     try {
-      const sig = await requestFaucet(session.wallet);
-      setFaucetMsg({ kind: "success", text: t.home.faucetDone, sig });
+      const sig = await requestFaucet(session.wallet, faucetCode);
+      setFaucetMsg({ kind: "success", text: t.home.faucetDone(faucetCode), sig });
       await load();
     } catch (e) {
       setFaucetMsg({ kind: "error", text: errorText(e, t) });
@@ -204,10 +205,29 @@ export function HomeScreen({ session }: { session: Session }) {
             </div>
           </dl>
           <div className="mt-5 space-y-2">
-            <Button variant="secondary" onClick={faucet} busy={faucetBusy} data-testid="faucet">
-              <Droplets className="h-4 w-4" aria-hidden="true" />
-              {faucetBusy ? t.home.faucetSending : t.home.faucet}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="sr-only" htmlFor="faucet-currency">
+                {t.home.faucetCurrency}
+              </label>
+              <select
+                id="faucet-currency"
+                value={faucetCode}
+                onChange={(e) => setFaucetCode(e.target.value as CurrencyCode)}
+                disabled={faucetBusy}
+                className="rounded-md border border-border bg-bg-base px-3 py-2.5 text-text-primary"
+                data-testid="faucet-currency"
+              >
+                {chargeCurrencies().map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.code}
+                  </option>
+                ))}
+              </select>
+              <Button variant="secondary" onClick={faucet} busy={faucetBusy} data-testid="faucet">
+                <Droplets className="h-4 w-4" aria-hidden="true" />
+                {faucetBusy ? t.home.faucetSending(faucetCode) : t.home.faucet(faucetCode)}
+              </Button>
+            </div>
             <p className="text-xs text-text-muted">{t.home.faucetNote}</p>
             {faucetMsg ? (
               <Notice kind={faucetMsg.kind}>

@@ -20,7 +20,7 @@ The production URL is https://wallet.niaraglobal.com. Locally it runs on http://
 | `/a/<id>` | A short link (8 characters) for an `/approve` or `/cosign` link: redirects to the full link while it is valid (at most 30 minutes), else says it expired. |
 | `POST /api/relay` | Fee relayer (see below). |
 | `GET/POST /api/pay` | Solana Pay transaction request for an on-chain test-USDT charge: builds `pay_charge` (see below). |
-| `POST /api/faucet` | 100 test USDT per wallet per UTC day. |
+| `POST /api/faucet` | `{ wallet, currency? }`: 100 of one devnet test token of the charge allowlist (USDT by default; USDC, EURC, EURCV, BRS), once per wallet per token per UTC day; 5 requests per IP per hour across all tokens. |
 
 ## Payment keys: anti-phishing warnings
 
@@ -40,7 +40,7 @@ The program accepts any payment key of 3 to 32 characters from `a-z 0-9 . _ -`; 
 - Every transaction is simulated first; the relayer's own spend (fee plus rent) is bounded before sending.
 - Rate limits are per IP and per wallet, in Upstash (shared by every instance; required in production). New wallets are capped per IP per day. Relayed requests: 30 per IP and 20 per wallet per 10 minutes; a charges session's `create_charge` and `revoke_charge` count in separate buckets (60 per IP, 30 per wallet), so creating charges does not use up the wallet's own actions; at most 120 relay requests per IP per 10 minutes in all.
 - One rent-paying request per wallet at a time, across instances: a lock in Upstash (`SET NX EX 60`, released by its holder).
-- Rent-paying owner actions (payment key, agent, delegation record) are capped at 3 per wallet per UTC day. Device additions and removals, which grow the device history (49 bytes each, up to 64 entries), are capped separately at 10 per wallet per UTC day. New charges and charges sessions whose rent the relayer advances (refunded when they close) are capped separately at 20 per wallet per UTC day. These caps, and the faucet's once-per-day limit, live on-chain as 0-lamport "marker" transfers, so they survive restarts.
+- Rent-paying owner actions (payment key, agent, delegation record) are capped at 3 per wallet per UTC day. Device additions and removals, which grow the device history (49 bytes each, up to 64 entries), are capped separately at 10 per wallet per UTC day. New charges and charges sessions whose rent the relayer advances (refunded when they close) are capped separately at 20 per wallet per UTC day. These caps, and the faucet's once-per-day-per-token limit, live on-chain as 0-lamport "marker" transfers, so they survive restarts.
 - A charges session's `create_charge` and `revoke_charge` are relayed (the relayer pays and signs; the only other signature is the session key's, in the secp256r1 precompile, checked by the program). An agent's charge instructions are never relayed: the agent pays for itself.
 
 The relayer can't move funds. Every owner action is a passkey signature that the program checks. That signature commits to the chain tag, program, wallet, action, nonce and expiry, so the relayer can't change any of them.
@@ -54,12 +54,12 @@ What `/approve` shows is read back from the bytes the passkey will sign (`src/li
 A charge is an account of the Niara program, `["charge", wallet, reference]` (docs/program-v2-spec.md §15.6). It exists while the charge is open and holds the exact amount and mint. It is paid only through a [transaction request](https://docs.solanapay.com/spec#specification-transaction-request) or the Niara app, and both build `pay_charge`:
 
 ```
-solana:<url-encoded https://wallet.niaraglobal.com/api/pay?recipient=<wallet>&amount=<decimal>&spl-token=<test USDT>&reference=<key>&label=&message=>
+solana:<url-encoded https://wallet.niaraglobal.com/api/pay?recipient=<wallet>&amount=<decimal>&spl-token=<mint of a charge currency>&reference=<key>&label=&message=>
 ```
 
 - `GET` returns `{ label, icon }`. `POST { account }` returns `{ transaction, message }`: an unsigned legacy transaction whose fee payer and only signer is `account`. It holds an Associated Token Account `CreateIdempotent` for the recipient wallet, then niara_wallet `pay_charge`: the program checks that the charge account exists and that the amount, the mint and the destination's owner match exactly, runs `transfer_checked` from the payer's token account to the wallet's, and closes the charge (rent back to whoever created it), in one instruction. The reference is a read-only account of it, so `getSignaturesForAddress(reference)` finds the payment. There is no memo; the response `message` reads "Paying <amount> <currency> to Niara Wallet" (for example "Paying 12.5 USDC to Niara Wallet"), followed by the charge message or label if there is one.
 - Nothing is built unless the link names an open on-chain charge whose amount and token match: a paid charge answers `409` ("This charge has already been paid."), a revoked one `410` ("Charge cancelled"), a link that does not match the charge `409`, a charge from before charges moved on-chain `409` ("Old charge: create it again"), an unknown reference `404`. If the RPC cannot answer it answers `503` and builds nothing (fail closed).
-- Every parameter is checked by the server: the recipient must be an existing niara_wallet Wallet PDA, the mint the test USDT, the amount above 0 and at most 10,000 with 6 decimals, exactly one valid reference; `account` must be an on-curve key holding enough test USDT.
+- Every parameter is checked by the server: the recipient must be an existing niara_wallet Wallet PDA, the mint one of the cluster's charge currencies (`src/lib/currencies.ts`), the amount above 0, within the mint's decimals (read from the mint account) and at most its currency's limit (USD 10,000, EUR 9,000, BRL 50,000 by default), exactly one valid reference; `account` must be an on-curve key holding enough of that token. The token program is the mint account's owner (SPL Token or Token-2022).
 - Stateless apart from the chain, open CORS (`GET`, `POST`, `OPTIONS`), rate limited per IP and per recipient. The relayer never pays: the payer pays the fee (and the recipient token account's rent if it does not exist yet).
 
 ### Duplicate payments
@@ -105,7 +105,7 @@ The browser never calls an RPC node: its chain reads go to the same-origin `POST
 | Name | Kind | Required | Notes |
 |---|---|---|---|
 | `RELAYER_SECRET_KEY` | **secret** | yes | Fee payer key, as a JSON array or base58. Devnet only. Keep about 1 devnet SOL on it. |
-| `FAUCET_SECRET_KEY` | **secret** | for the faucet | Holds test USDT and a little SOL. Never a mint authority. Fill it with `scripts/fund-faucet.ts`. |
+| `FAUCET_SECRET_KEY` | **secret** | for the faucet | Holds the devnet test tokens (USDT, USDC, EURC, EURCV, BRS) and some SOL for the token accounts it opens. Never a mint authority. Fill it with `scripts/fund-faucet.ts`. |
 | `SOLANA_RPC_URL` | **secret** | **yes in production** | The only RPC URL of the app: relayer, faucet, `/api/pay` and the `/api/rpc` proxy the browser uses. A private endpoint (it may include an API key). Never `NEXT_PUBLIC_*`. Only when it is missing does the server fall back to `https://api.devnet.solana.com`, whose per-method rate limit returns 429. 429/5xx are retried with exponential backoff and jitter. |
 | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | **secret** | **yes in production** | Shared rate-limit counters, the short-link and charge stores, and the relayer's per-wallet lock. Vercel's Upstash integration sets `KV_REST_API_URL` and `KV_REST_API_TOKEN`, which work too. In production (`NODE_ENV=production`) without them every rate-limited route (`/api/relay`, `/api/faucet`, `/api/pay`, `/api/rpc`, `/api/short`, `/api/short/used`, `/api/charges/*`) and `/c`, `/a` answer 503: nothing falls back to one instance's memory. Only `next dev` and the local-validator e2e setup (`NIARA_ALLOW_LOCAL_VALIDATOR=1` with a 127.0.0.1 RPC) use memory. |
 | `NEXT_PUBLIC_USDT_MINT` | public | no | Default `8iWQ7VxYrkUv471vEoZ664eLwDzWinPiCJpRvcTUA24y`, the Exchange's mock USDT (Token-2022, 6 decimals). |
@@ -131,10 +131,10 @@ npm run lint && npm run typecheck
 
 End-to-end tests run in Chrome with a virtual WebAuthn authenticator. See [e2e/README.md](e2e/README.md); they can run against a local validator.
 
-To fill the faucet, run this locally with a key that holds test USDT or is the mint authority:
+To fill the faucet, run this locally with a key that holds the test token or is its mint authority (the devnet deployer is the mint authority of the four "Niara test" tokens; see [docs/devnet-deploy.md](../docs/devnet-deploy.md#w4-test-mints-2026-12-05)):
 
 ```bash
-node scripts/fund-faucet.ts <source-keypair.json> --faucet <FAUCET public key> --usdt 1000 --sol 0.2 [--mint] --dry-run
+node scripts/fund-faucet.ts <source-keypair.json> --faucet <FAUCET public key> --token USDC --amount 1000 --sol 0.2 [--mint] --dry-run
 ```
 
-Drop `--dry-run` to send.
+`--token` is USDT (default), USDC, EURC, EURCV or BRS. The transaction is always simulated; drop `--dry-run` to send.

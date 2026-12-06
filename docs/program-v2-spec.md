@@ -896,7 +896,13 @@ chargeable, payable as a charge, or shown as a charge currency.
   | BRS | BRL | `BRSxQRUaGswjLs7ewcH7uXj3r7SgmfKSSLLXyCKHZtUo` | Nora Finance, https://www.nora.finance/brs |
 
 - **Devnet entries** are test tokens with no value: USDT is the Exchange's mock USDT
-  (Token-2022).
+  (Token-2022, 6 decimals); USDC, EURC, EURCV and BRS are classic SPL Token mints created
+  2026-12-05 with the real tokens' decimals (6, 6, 2, 6) and the on-chain names "Niara test
+  USDC", "Niara test EURC", "Niara test EURCV" and "Niara test BRS", so none can pass for the
+  real one. Their mint authority is the devnet deployer; the faucet holds a balance only. Mints
+  and signatures: [devnet-deploy.md, "W4 test mints"](devnet-deploy.md#w4-test-mints-2026-12-05).
+  Devnet therefore exercises both token programs. (The real EURCV is Token-2022; its test mint
+  is not.)
 - **Both token programs.** The token program is read from the mint account's owner (SPL Token or
   Token-2022) at every use, never assumed. The send policy checks that the token program a
   transaction names is the mint's owner; the payment proof checks the token program of the

@@ -4,7 +4,7 @@ import {
   PublicKey,
   type TransactionInstruction,
 } from "@solana/web3.js";
-import { chargeCurrencies, readMintMeta, type Currency } from "./currencies.ts";
+import { chargeCurrencies, readMintMeta, type Currency, type CurrencyCode } from "./currencies.ts";
 import { retryingFetch } from "./rpc/backoff.ts";
 import { dedupingFetch } from "./rpc/dedupe-fetch.ts";
 import { createMemo } from "./rpc/memo.ts";
@@ -262,6 +262,7 @@ export function relay(instructions: TransactionInstruction[]): Promise<string> {
   return post("/api/relay", { instructions: instructions.map(toWire) });
 }
 
-export function requestFaucet(wallet: PublicKey): Promise<string> {
-  return post("/api/faucet", { wallet: wallet.toBase58() });
+/** 100 units of one devnet test token of the charge allowlist (`code`: USDT, USDC, EURC, EURCV or BRS). */
+export function requestFaucet(wallet: PublicKey, code: CurrencyCode): Promise<string> {
+  return post("/api/faucet", { wallet: wallet.toBase58(), currency: code });
 }
