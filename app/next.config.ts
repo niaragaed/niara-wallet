@@ -48,7 +48,19 @@ const nextConfig: NextConfig = {
     },
   },
   async headers() {
-    return [{ source: "/:path*", headers: securityHeaders }];
+    return [
+      { source: "/:path*", headers: securityHeaders },
+      // /sign is opened by https://niaraglobal.com with window.open and answers it with
+      // postMessage, so it must keep its opener: Cross-Origin-Opener-Policy unsafe-none (the
+      // default, stated here so nobody "hardens" it to same-origin, which would sever the opener).
+      // MDN, Cross-Origin-Opener-Policy, "Opening with Window.open()": "If the new document has COOP
+      // set to `unsafe-none` and the opener document has COOP set to either
+      // `same-origin-allow-popups` or `noopener-allow-popups` => open the new document in the same
+      // BCG", and with unsafe-none on both sides the opener is kept as well.
+      // https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Cross-Origin-Opener-Policy
+      // Framing stays refused (X-Frame-Options above, frame-ancestors 'none' in the CSP).
+      { source: "/sign", headers: [{ key: "Cross-Origin-Opener-Policy", value: "unsafe-none" }] },
+    ];
   },
 };
 

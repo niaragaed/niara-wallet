@@ -58,6 +58,17 @@ charge's amount, in its currency and carrying its reference, which is a deposit:
 open on-chain, on `/c/` (checked in Portuguese) and in the owner's list, and is then paid through
 `/api/pay`. The injected wallets are in `test-wallet.ts`.
 
+`sign.spec.ts` (E4b task A) plays the Niara Exchange site: Playwright serves a page at
+`https://niaraglobal.com` (`route.fulfill`) that opens `/sign` as a popup and talks to it by
+`postMessage`; the popup gets its own virtual authenticator holding a copy of the wallet's credential.
+It checks `/sign`'s headers (COOP `unsafe-none`, `X-Frame-Options: DENY`, `frame-ancestors 'none'`);
+an order intent shown (side, price per lot, total, the exact text, the missing-allowance warning) and
+signed, the result received by the site with exactly the five wire members, and the signature
+verified in Node over the spec's challenge with the `localhost` rpId and UV; a cancellation rejected
+(`cancelled`); a text for another program refused without a prompt (`invalid_text`); a page on an
+origin off the allowlist ignored; the redirect form answered in the return URL's fragment; and a
+return URL off the allowlist given nothing.
+
 Wallet creation is rate-limited per IP in the app's memory: running every spec against one
 `next start` can hit "Too many requests". Restart `next start` between long runs.
 
