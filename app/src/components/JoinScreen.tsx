@@ -1,26 +1,25 @@
 "use client";
 
-// /join#w=<wallet>: run on a NEW device. Creates a passkey here, stores it as
+// /join#w=<wallet>&rp=<rpId>: run on a NEW device. `rp` is the inviting device's rpId (T1: a wallet
+// made before T1 keeps "niaraglobal.com"; a link without it is from before T1). Creates a passkey here, stores it as
 // this browser's session and shows a /cosign link asking a device already on
 // the wallet to approve AddPasskey. Waits until the key appears on-chain.
 import Link from "next/link";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
 import { KeyRound } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
-import { rpIdForHost } from "@/lib/config";
-import { fetchWallet } from "@/lib/chain";
+import { acceptedRpIds, rpIdForJoin } from "@/lib/config";
+import { configInfo, fetchWallet } from "@/lib/chain";
 import { pollDelay } from "@/lib/rpc/poll";
 import { hex } from "@/lib/bytes";
 import { cosignUrl, type CosignRequest } from "@/lib/cosign";
 import { errorText } from "@/lib/error-text";
-import { MAX_PASSKEYS } from "@/lib/niara";
+import { MAX_PASSKEYS, sha256 } from "@/lib/niara";
 import { proposeAction } from "@/lib/owner";
 import { createPasskey } from "@/lib/passkey";
 import { useI18n, useSession } from "./providers";
 import { ShareLink } from "./share";
 import { Button, Card, Mono, Notice, PageTitle } from "./ui";
-
-const noSubscribe = () => () => {};
 
 function walletFrom(fragment: string): PublicKey | null {
   const w = new URLSearchParams(fragment).get("w");
@@ -36,7 +35,6 @@ function walletFrom(fragment: string): PublicKey | null {
 export function JoinScreen({ fragment }: { fragment: string }) {
   const { t } = useI18n();
   const { ready, session, setSession } = useSession();
-  const hostname = useSyncExternalStore(noSubscribe, () => window.location.hostname, () => "");
   const wallet = walletFrom(fragment);
   const [state, setState] = useState<"loading" | "missing" | "full" | "new" | "waiting" | "ready">("loading");
   const [request, setRequest] = useState<CosignRequest | null>(null);
@@ -78,7 +76,11 @@ export function JoinScreen({ fragment }: { fragment: string }) {
 
   async function create() {
     if (!wallet) return;
-    const rpId = rpIdForHost(hostname);
+    const origin = window.location.origin;
+    const accepted = await configInfo()
+      .then((c) => acceptedRpIds(origin, c.relyingParties, sha256))
+      .catch(() => acceptedRpIds(origin, null, sha256));
+    const rpId = rpIdForJoin(new URLSearchParams(fragment).get("rp"), accepted);
     if (!rpId) return setError(t.host.unsupportedTitle);
     setBusy(true);
     setError(null);

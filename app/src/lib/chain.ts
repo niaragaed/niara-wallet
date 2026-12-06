@@ -22,6 +22,7 @@ import {
 import { Reader, base58Encode, equalBytes } from "./bytes.ts";
 import { associatedTokenAddress, decodeTokenAccount } from "./spl.ts";
 import { PROGRAM_ID, aliasPda, configPda, normalizeHandle } from "./niara.ts";
+import type { ConfigRelyingParty } from "./config.ts";
 import { toWire, type RelayResponse } from "./wire.ts";
 
 /** Same-origin proxy to the server's private RPC. The browser never talks to an RPC node directly. */
@@ -57,9 +58,9 @@ export async function fetchWallet(wallet: PublicKey): Promise<WalletAccount | nu
   }
 }
 
-let config: Promise<{ chainTag: string; origins: string[] }> | null = null;
-/** The program's config: the chain tag every owner challenge commits to, and the relying party origins. */
-export function configInfo(): Promise<{ chainTag: string; origins: string[] }> {
+let config: Promise<{ chainTag: string; origins: string[]; relyingParties: ConfigRelyingParty[] }> | null = null;
+/** The program's config: the chain tag every owner challenge commits to, and the relying parties (in on-chain order). */
+export function configInfo(): Promise<{ chainTag: string; origins: string[]; relyingParties: ConfigRelyingParty[] }> {
   config ??= connection()
     .getAccountInfo(configPda())
     .then((info) => {
@@ -67,11 +68,11 @@ export function configInfo(): Promise<{ chainTag: string; origins: string[] }> {
       const r = new Reader(info.data);
       r.bytes(8 + 32); // discriminator, admin
       const chainTag = r.string();
-      const origins = r.vec((r) => {
-        r.bytes(32);
-        return r.string();
+      const relyingParties = r.vec((r) => {
+        const rpIdHash = Uint8Array.from(r.bytes(32));
+        return { rpIdHash, origin: r.string() };
       });
-      return { chainTag, origins };
+      return { chainTag, origins: relyingParties.map((p) => p.origin), relyingParties };
     })
     .catch((e) => {
       config = null;

@@ -103,7 +103,8 @@ export function SetupScreen({ session }: { session: Session }) {
   }
 
   const have = wallet.passkeys.length;
-  const joinUrl = `${window.location.origin}/join#w=${session.wallet.toBase58()}`;
+  // rp: this device's rpId, so the new device's passkey matches the wallet's (T1).
+  const joinUrl = `${window.location.origin}/join#w=${session.wallet.toBase58()}&rp=${encodeURIComponent(session.rpId)}`;
   const enough = have >= pending;
 
   return (

@@ -1,15 +1,15 @@
 "use client";
 
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Fingerprint, KeyRound, ShieldCheck } from "lucide-react";
-import { CONFIGURED_ORIGINS, rpIdForHost } from "@/lib/config";
+import { CONFIGURED_ORIGINS, acceptedRpIds, rpIdForHost } from "@/lib/config";
 import { defaultCurrency } from "@/lib/currencies";
-import { fetchMint, fetchWallet, relay, relayerPubkey, resolveAlias } from "@/lib/chain";
+import { configInfo, fetchMint, fetchWallet, relay, relayerPubkey, resolveAlias } from "@/lib/chain";
 import { aliasWarning } from "@/lib/alias-warning";
 import { equalBytes } from "@/lib/bytes";
 import { errorText } from "@/lib/error-text";
-import { createWalletIx, normalizeHandle, walletPda } from "@/lib/niara";
-import { createPasskey, getAssertion, recoverPasskeyCandidates } from "@/lib/passkey";
+import { createWalletIx, normalizeHandle, sha256, walletPda } from "@/lib/niara";
+import { PasskeyError, createPasskey, getAssertion, recoverPasskeyCandidates } from "@/lib/passkey";
 import { runOwnerAction } from "@/lib/owner";
 import type { Session } from "@/lib/session";
 import { createAtaIdempotentIx } from "@/lib/spl";
@@ -22,17 +22,31 @@ type Step = "intro" | "passkey" | "wallet" | "alias" | "done";
 
 const noSubscribe = () => () => {};
 
-/** The page's origin and the WebAuthn rpId it maps to ("" on the server). */
-function useHost(): { rpId: string | null; origin: string; supported: boolean } {
+/**
+ * The page's origin and its WebAuthn rpIds ("" on the server). `rpIds`: those the program config
+ * accepts on this origin, T1's ("wallet.niaraglobal.com") first: a new wallet's passkey takes the
+ * first, a sign-in tries each. Until the config is read, or if it cannot be, the legacy rpId.
+ */
+function useHost(): { rpId: string | null; rpIds: string[]; origin: string; supported: boolean } {
   const origin = useSyncExternalStore(noSubscribe, () => window.location.origin, () => "");
-  return useMemo(() => {
-    if (!origin) return { rpId: null, origin, supported: true };
-    return {
-      rpId: rpIdForHost(new URL(origin).hostname),
-      origin,
-      supported: (CONFIGURED_ORIGINS as readonly string[]).includes(origin),
+  const [accepted, setAccepted] = useState<{ origin: string; rpIds: string[] } | null>(null);
+  useEffect(() => {
+    if (!origin) return;
+    let live = true;
+    configInfo()
+      .then((c) => acceptedRpIds(origin, c.relyingParties, sha256))
+      .catch(() => acceptedRpIds(origin, null, sha256))
+      .then((rpIds) => live && setAccepted({ origin, rpIds }));
+    return () => {
+      live = false;
     };
   }, [origin]);
+  return useMemo(() => {
+    if (!origin) return { rpId: null, rpIds: [], origin, supported: true };
+    const legacy = rpIdForHost(new URL(origin).hostname);
+    const rpIds = accepted && accepted.origin === origin ? accepted.rpIds : legacy ? [legacy] : [];
+    return { rpId: rpIds[0] ?? null, rpIds, origin, supported: (CONFIGURED_ORIGINS as readonly string[]).includes(origin) };
+  }, [origin, accepted]);
 }
 
 export function HostWarning() {
@@ -129,13 +143,23 @@ export function Onboarding() {
     setBusy(true);
     setError(null);
     try {
-      const assertion = await getAssertion(host.rpId, crypto.getRandomValues(new Uint8Array(32)));
-      for (const candidate of await recoverPasskeyCandidates(assertion)) {
-        const wallet = await walletPda(candidate);
-        const account = await fetchWallet(wallet);
-        if (account?.passkeys.some((p) => equalBytes(p.pubkey, candidate))) {
-          setSession({ wallet, passkeyPubkey: candidate, credentialId: assertion.credentialId, rpId: host.rpId });
-          return;
+      // Each accepted rpId in turn (T1's first): a passkey of a wallet made before T1 answers only
+      // to "niaraglobal.com". The device keeps the rpId its passkey answered to.
+      for (const [i, rpId] of host.rpIds.entries()) {
+        let assertion;
+        try {
+          assertion = await getAssertion(rpId, crypto.getRandomValues(new Uint8Array(32)));
+        } catch (e) {
+          if (e instanceof PasskeyError && e.code === "cancelled" && i < host.rpIds.length - 1) continue;
+          throw e;
+        }
+        for (const candidate of await recoverPasskeyCandidates(assertion)) {
+          const wallet = await walletPda(candidate);
+          const account = await fetchWallet(wallet);
+          if (account?.passkeys.some((p) => equalBytes(p.pubkey, candidate))) {
+            setSession({ wallet, passkeyPubkey: candidate, credentialId: assertion.credentialId, rpId });
+            return;
+          }
         }
       }
       setError(t.onboarding.signInNotFound);

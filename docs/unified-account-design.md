@@ -334,6 +334,14 @@ by not sharing the passkey with the other apps (§5.2):
   `(sha256("wallet.niaraglobal.com"), "https://wallet.niaraglobal.com")`. The config holds up to 4
   pairs, so this needs a config change and no program change; the app's `rpIdForHost` returns the
   new rpId for new passkeys.
+  **Correction (2026-12-06, E4b):** this does need a program change. The program keeps one rpId per
+  origin: `validate_relying_parties` refuses a second pair with the same origin
+  (`InvalidRelyingParties`, 6001) and `Config::relying_party` looks a pair up by origin alone.
+  `scripts/t1-config-update.ts` reads the devnet config (2 pairs: `localhost` on
+  `http://localhost:3000`, `niaraglobal.com` on `https://wallet.niaraglobal.com`) and simulates
+  adding the T1 pair: refused with 6001. Nothing was sent. The app is ready for either fix: a new
+  passkey takes `wallet.niaraglobal.com` only once the config accepts it on the page's origin
+  (`acceptedRpIds` in `app/src/lib/config.ts`), and every device keeps its own rpId.
 - Mainnet starts fresh (M1, recommended) with only the `wallet.niaraglobal.com` pair.
 - Related Origin Requests are **not** used. They are for other domains, and Firefox is "still
   considering the feature" ([web.dev](https://web.dev/articles/passkey-related-origin-requests)).

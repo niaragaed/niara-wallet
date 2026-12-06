@@ -4,16 +4,21 @@
 // authenticatorData || sha256(clientDataJSON). Used by /cosign (browser) and by the charges
 // routes (server), which read the device public keys from the wallet's on-chain account.
 import { p256 } from "@noble/curves/nist";
-import { CONFIGURED_ORIGINS } from "./config.ts";
+import { CONFIGURED_ORIGINS, candidateRpIds } from "./config.ts";
 import { concat, equalBytes } from "./bytes.ts";
 import { derToCompactLowS, sha256, type RawAssertion } from "./niara.ts";
 
 export type AssertionProblem = "malformed" | "other-request" | "other-site" | "not-verified" | "bad-signature";
 
-/** rpId for an accepted origin (the app's hosts: localhost or niaraglobal.com). */
-export function rpIdOf(origin: string): string {
+/**
+ * The rpIds an assertion made on `origin` may carry: on https://wallet.niaraglobal.com both the
+ * legacy "niaraglobal.com" (wallets made before T1) and "wallet.niaraglobal.com" (T1); the
+ * program's config decides which one it accepts on-chain.
+ */
+export function rpIdsOf(origin: string): string[] {
   const host = new URL(origin).hostname;
-  return host === "localhost" ? "localhost" : host.endsWith("niaraglobal.com") ? "niaraglobal.com" : host;
+  const ids = candidateRpIds(host);
+  return ids.length ? ids : [host];
 }
 
 /** null when the assertion is valid for `challenge` (base64url), else what is wrong. */
@@ -34,8 +39,9 @@ export async function checkAssertion(
   if (client.crossOrigin === true || client.topOrigin !== undefined) return "other-site";
   const auth = a.authenticatorData;
   if (auth.length < 37 || (auth[32]! & 0x05) !== 0x05) return "not-verified";
-  const rpIdHash = await sha256(new TextEncoder().encode(rpIdOf(client.origin)));
-  if (!equalBytes(auth.subarray(0, 32), rpIdHash)) return "other-site";
+  let rpOk = false;
+  for (const id of rpIdsOf(client.origin)) if (equalBytes(auth.subarray(0, 32), await sha256(new TextEncoder().encode(id)))) rpOk = true;
+  if (!rpOk) return "other-site";
   try {
     const digest = await sha256(concat(auth, await sha256(a.clientDataJSON)));
     return p256.verify(derToCompactLowS(a.signature), digest, pubkey, { prehash: false, lowS: false }) ? null : "bad-signature";

@@ -100,7 +100,8 @@ export function SettingsScreen({ session }: { session: Session }) {
 
   if (!wallet) return <p className="text-sm">{error ?? t.common.loading}</p>;
   const removed = (history ?? []).filter((d) => d.removedAt > 0).sort((a, b) => b.removedAt - a.removedAt);
-  const joinUrl = `${window.location.origin}/join#w=${session.wallet.toBase58()}`;
+  // rp: this device's rpId, so the new device's passkey matches the wallet's (T1).
+  const joinUrl = `${window.location.origin}/join#w=${session.wallet.toBase58()}&rp=${encodeURIComponent(session.rpId)}`;
 
   return (
     <div className="mx-auto max-w-2xl space-y-6">

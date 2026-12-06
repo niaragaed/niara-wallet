@@ -99,7 +99,7 @@ test("1 device by default; 2 devices chosen at creation; daily single-device all
   await a.getByTestId("setup-continue").click();
   await expect(a.getByTestId("setup-devices")).toHaveAttribute("data-have", "1");
   const joinUrl = (await a.getByTestId("join-link-url").textContent())!.trim();
-  expect(joinUrl).toBe(`http://localhost:3000/join#w=${wallet.toBase58()}`);
+  expect(joinUrl).toBe(`http://localhost:3000/join#w=${wallet.toBase58()}&rp=localhost`);
   await expect(a.getByTestId("join-link-whatsapp")).toHaveAttribute("href", /^https:\/\/wa\.me\/\?text=/);
 
   // The second device joins: it creates its passkey and shows an approval link...
