@@ -1,6 +1,6 @@
 # Niara KYC and KYB: design (2026-12-06)
 
-Status: **design only. Nothing in this document is built.** No code, dependency or configuration
+Status: **design only. Nothing in this document is built.** Revised 2026-12-06 (K0b) to record the founder decisions D1 to D5 and F1 to F13 of §1.4, which are **under legal review**. No code, dependency or configuration
 changes with it. Niara Wallet is a **testnet-only** project and is not audited; nothing here changes
 that. Where this document says "will" or "would", it is a plan.
 
@@ -18,18 +18,18 @@ Related: [unified-account-design.md](unified-account-design.md) (T0; §5.5 KYC a
 
 **Naming.** The founder's decisions of 2026-12-06 are **K1 to K10** (§1.2). program-v2-spec already
 uses K1 to K3 for its open KYC items; this document calls those **spec-K1 to spec-K3**. The phases of
-the implementation plan (§12) are **KP1 to KP12**, so they cannot be confused with the decisions.
+the implementation plan (§12) are **KP1 to KP16**, so they cannot be confused with the decisions.
 Unified-account decisions keep their names (T1, T21, T22, ...).
 
 **What this changes in earlier documents.** unified-account-design §5.5 step 2 and T21 assumed a KYC
 provider that keeps the data. **K1 replaces that:** Niara runs its own KYC/KYB and keeps the data in
 its own vault (§6). spec-K1 (the provider) is answered by K1. spec-K2 (attestation subject) stays as
 T22: the Solana wallet PDA. spec-K3 (KYB for merchants) is answered by K7. The earlier documents are
-not edited by this change, except for one link from the unified-account plan.
+not edited by this change, except for one link from the unified-account plan. **The decisions of §1.4 contradict several passages there** (gate A, EURCV); they are listed in §13.3 (C7) and need their own edit.
 
 ## Contents
 
-1. [Scope, goals, non-goals](#1-scope-goals-non-goals)
+1. [Scope, goals, non-goals](#1-scope-goals-non-goals) (§1.4: [founder decisions of 2026-12-06](#14-founder-decisions-of-2026-12-06-under-legal-review))
 2. [Regulatory map](#2-regulatory-map)
 3. [Threat model](#3-threat-model)
 4. [Flows](#4-flows)
@@ -52,7 +52,7 @@ not edited by this change, except for one link from the unified-account plan.
 ### 1.1 Scope
 
 Identity verification of **natural persons (KYC)** and **legal entities (KYB)** for every Niara product:
-Niara Wallet, Exchange (niara-site), Register and SME (niara-PMEs). It covers capture (web and native),
+Niara Wallet (**no KYC/KYB**, D1), Exchange (niara-site), Register and SME (niara-PMEs). It covers capture (web and native),
 document authenticity, liveness and face match, sanctions and PEP screening, verification levels, the
 on-chain SAS attestation, the server-side vault, review and appeal, and the native apps on the Apple
 App Store, Google Play and the Solana dApp Store.
@@ -62,7 +62,7 @@ App Store, Google Play and the Solana dApp Store.
 | # | Decision (2026-12-06) |
 |---|---|
 | K1 | Own KYC/KYB, **global from day one**. Jurisdiction-agnostic person/entity model. National identifiers are typed optional fields `{scheme, issuing_country, value}`, validated per scheme by country adapters. Not centred on CPF/CNPJ. |
-| K2 | Assurance ladder. **Step 1** document authenticity by **A**, a government digital credential through the W3C Digital Credentials API (ISO 18013-5/-7 mdoc, OpenID4VP where supported), or **B**, the passport's eMRTD chip over NFC (ICAO 9303: BAC/PACE, passive authentication against CSCA master lists, chip or active authentication where present). **Step 2, always after A or B: C**, liveness plus face match against the portrait from step 1 (mdoc portrait or chip DG2). A photo of the document only where step 1 did not yield what is needed. **Open:** a path for people with neither A nor B (§13.1). |
+| K2 | Assurance ladder. **Step 1** document authenticity by **A**, a government digital credential through the W3C Digital Credentials API (ISO 18013-5/-7 mdoc, OpenID4VP where supported), or **B**, the passport's eMRTD chip over NFC (ICAO 9303: BAC/PACE, passive authentication against CSCA master lists, chip or active authentication where present). **Step 2, always after A or B: C**, liveness plus face match against the portrait from step 1 (mdoc portrait or chip DG2). A photo of the document only where step 1 did not yield what is needed. **The path for people with neither A nor B is decided in F1 (§1.4).** |
 | K3 | Native apps on the App Store, Google Play and the Solana dApp Store. NFC chip reading lives inside the main Niara app. One passkey across web and native with rpId `wallet.niaraglobal.com` (T1). |
 | K4 | Verification levels with per-level limits. This document proposes the structure and the triggers; the numbers are founder decisions (placeholders). |
 | K5 | Coverage order: passport (A where a digital credential exists, B elsewhere) → Brazil CIN → United States (state ID / driver's licence via A; **never the SSN as an identity document**) → Argentina DNI → other countries through adapters. |
@@ -72,6 +72,45 @@ App Store, Google Play and the Solana dApp Store.
 | K9 | Build our own components; paid per-use components only where unavoidable, and **no paid cost before the legal-audit phase**. Name them and say why. |
 | K10 | Low light: the screen may be used as a light source during capture. |
 
+
+### 1.4 Founder decisions of 2026-12-06 (under legal review)
+
+Binding for implementation. A legal opinion (Dr. Ari Bertoldo Peters, Dr. Rafael Packer, FGV) may
+change any of them later; each one that depends on the law is also a question in §13.2 or a conflict
+in §13.3. Numbers (limits, validity, refresh periods) stay `[FD-...]` placeholders until that opinion.
+"D" decisions are product and compliance rules; "F" decisions answer the founder questions this
+document raised in its first version (same numbers, §13.1).
+
+| # | Decision | Where it changes this document |
+|---|---|---|
+| D1 | **Account opening for Exchange, Register and SME takes at most 10 minutes. Niara Wallet has no KYC/KYB.** | §4 (target and provisional P1), §5.1 (P0), §11.1 (gate A is removed), §12 KP14, §13.3 C2 |
+| D2 | **No proof of address.** The user declares the address and the countries where they file income tax, with the tax identification number for each country (self-certification). | §5.1 (P2), §6.1 and §6.2 (data), §12 KP15, §13.3 C6, L21 |
+| D3 | **Niara never freezes funds in a wallet on its own.** Freezing happens only on an order from a body with legal power to give it (for example UN sanctions under Lei 13.810, COAF, Receita Federal, courts). Tokens issued in the Niara ecosystem are frozen by the Niara multisig; stablecoins (USDT, USDC, EURC, BRS) by their issuers, together with Niara. Freezing comes with blocking access to Exchange, Register, SME and charges. The Wallet's and each token's terms disclose this before use. | §4.7, §8.5, §12 KP14, §13.3 C1, C3, C4, L19, L20 |
+| D4 | **Accounts for minors from age 8**, opened and consented by a parent or guardian at level P2, who sets limits and approves transactions. At 18 the account becomes independent automatically. **No date of birth on-chain**; the date of birth is extracted from the document into the vault. | §4.8, §5.1, §6, §12 KP13, §13.3 C5, L15 to L18 |
+| D5 | **The UBO threshold (F8) applies to public tokens.** For **closed tokens** (restricted holders, for example a tokenised farm) there is **no threshold**: every holder goes through KYC. | §9.2, L23 |
+| F1 | **People without A or B: path O5** (document photo + liveness), **native app only**, manual review, **level P1**. Later O2 (CIN signed QR, once its key is confirmed) and O3 (Datavalid, RENAPER) after the legal audit. | §5.1, §13.1, §12 KP7 |
+| F2 | Levels **P0** (no KYC: Wallet only), **P1** (O5, low limit), **P2** (A or B, then C), **P3** (P2 + source of funds, reviewed); **E1/E2** for entities. Numbers after the legal opinion. | §5.1 |
+| F3 | **Passive authentication only: capped at P2.** P3 also needs active or chip authentication where the document supports it. | §3 H3, §5.1 |
+| F4 | **Liveness always on the phone**; desktop hands off by QR to the app. | §3.1, §4, §5.1 |
+| F5 | **No jurisdiction on-chain.** | §5.2, §5.3 |
+| F6 | **PEPs accepted** with enhanced due diligence and senior approval. | §5.1 (P3), §8.4 |
+| F7 | **No face template kept.** Duplicates are detected by a keyed HMAC of (scheme, country, document number) and of (name + date of birth). | §3 H8, §6.2 |
+| F8 | **UBO threshold 25% by default, 10% for high-risk jurisdictions or structures**; always identify who controls in fact. Closed tokens: D5. | §9.2 |
+| F9 | **Google and Apple IDs accepted as path A, capped at P2.** | §5.1 |
+| F10 | **Ask ICAO** for commercial-use permission; use the BSI master list meanwhile. | §7.4 |
+| F11 | **Solana Mobile build in the first release**; passport NFC there only after the hardware is confirmed. | §7.2, §7.3 |
+| F12 | **Refused countries:** FATF "call for action" plus countries under comprehensive UN, US or EU sanctions, taken from official sources and reviewed by legal; **never hard-coded**. | §5.1, §8.1 |
+| F13 | **Independent accounts from 18**; minors 8 to 17 under D4. | §5.1, §4.8 |
+
+**Still open:** the numeric limits and periods (F2, K4); the **country of the vault (L8) is not
+decided** (options: Brazil, the United States, a neutral country such as Switzerland; §6.4).
+
+**F12 mechanics.** A table `restricted_jurisdictions` in the compliance configuration, filled by a job
+that reads the FATF list of "High-Risk Jurisdictions subject to a Call for Action" and the official
+sanctions programme pages of the UN, OFAC and the EU, stored with source, fetch time and a reviewer's
+approval; a change goes live only after legal approves it. The code holds no country list. **NOT
+CONFIRMED:** the exact official URLs and the machine-readable form of those lists (N35).
+
 ### 1.3 Goals
 
 - **G1. Strong evidence first.** Identity comes from data signed by an issuing state (chip or
@@ -80,7 +119,7 @@ App Store, Google Play and the Solana dApp Store.
 - **G3. Minimal, provable data handling.** No personal data on-chain or in browser storage; biometric
   data processed in memory and deleted after the match (K8); every read of the vault logged.
 - **G4. One identity per human.** A person verified once is recognised again (re-verification,
-  recovery, a second device) without keeping a face template.
+  recovery, a second device) without keeping a face template (F7: keyed HMACs of document and of name + date of birth).
 - **G5. Screening that keeps up with the lists.** A sanctions designation reaches every affected
   account in hours, not days (Lei 13.810: "sem demora: imediatamente ou dentro de algumas horas",
   §2.1).
@@ -88,13 +127,14 @@ App Store, Google Play and the Solana dApp Store.
   §5.2) and on-chain in the SAS attestation; no app re-runs KYC.
 - **G7. No paid cost before the legal audit** (K9); paid items are gated in §12.
 
-### 1.4 Non-goals
+### 1.5 Non-goals
 
 - Choosing numeric limits (K4: founder), retention periods (legal audit) or the K2 open path (§13.1).
 - Credit scoring, income verification for lending, or transaction monitoring rules beyond the
   triggers that move a user between levels (transaction monitoring is a separate design).
 - Issuing our own verifiable credentials to users for use elsewhere (a later product question).
 - KYC gating on EVM or Tempo contracts (T13 stays: apps gate by session).
+- KYC or KYB for using Niara Wallet itself (D1): the Wallet stays open.
 - Writing code, adding dependencies or changing configuration.
 
 ---
@@ -212,16 +252,16 @@ Each row: the attack, the mitigation in this design, and the **residual risk** t
 |---|---|---|---|
 | H1 | **Forged or altered physical document** | Step 1 never relies on a picture when a signed source exists: A (issuer-signed mdoc) or B (chip, passive authentication: every data group hash checked against the SOD, SOD signature against a DSC chained to a CSCA from the master list, §7.4). A photo of a document is only a supplement (K2). | Path for people without A or B (§13.1) has no cryptographic anchor. Compromised issuing-state PKI (out of our control). |
 | H2 | **Altered chip data** | Passive authentication detects any change to DG1 (MRZ data) or DG2 (portrait): hashes mismatch the signed SOD. | None beyond PKI compromise. |
-| H3 | **Cloned chip** (a copy of the data onto another chip) | Passive authentication alone does **not** detect a clone. Require **chip authentication** (CA, part of PACE-CAM or EAC) or **active authentication** (AA, DG15) where the chip supports them; record which ran. Face match (C) against DG2 means the clone is only useful to the person in the portrait. | Old passports without AA/CA: a clone of someone else's data still fails C unless combined with a deepfake (H6). Level cap for "PA only" verifications is a founder option (§5.1). |
+| H3 | **Cloned chip** (a copy of the data onto another chip) | Passive authentication alone does **not** detect a clone. Require **chip authentication** (CA, part of PACE-CAM or EAC) or **active authentication** (AA, DG15) where the chip supports them; record which ran. Face match (C) against DG2 means the clone is only useful to the person in the portrait. | Old passports without AA/CA: a clone of someone else's data still fails C unless combined with a deepfake (H6). Per F3, a "PA only" verification is capped at P2 (§5.1). |
 | H4 | **Stolen or shared digital credential** (A) | mdoc **device authentication** proves the response came from the device holding the credential key; the holder's wallet unlocks with the device's biometric or PIN; C matches the live face to the mdoc portrait. Session transcript binds the response to our request (nonce, origin). | A credential presented by its real holder under coercion. A wallet bug that releases presentations without user verification (platform risk). |
 | H5 | **Presentation attacks** on the selfie (photos, screens, masks; ISO/IEC 30107-3) | Passive PAD plus an active challenge; **screen-colour challenge** (K10, §7.6): the screen flashes a server-chosen random colour sequence and the reflection on the face must match; tests against an internal attack set with APCER/BPCER reported per ISO/IEC 30107-3 (KP6); an accredited lab test after the legal audit (§10). | High-quality 3D masks; PAD error rates are never zero. Thresholds trade fraud for false rejects (BPCER) and are tuned with the manual review queue. |
-| H6 | **Injection attacks**: virtual cameras, emulators, hooked camera APIs, replayed or synthetic (deepfake) video (CEN/TS 18099 scope) | **Native capture only for C** in the default flow, with device attestation (Apple App Attest; Google Play Integrity), detection of emulators, debuggers, hooking frameworks and virtual camera drivers; frames signed per session; the screen-colour challenge is unpredictable, so a pre-rendered video cannot match it; passive forged-media detection on the server (NIST SP 800-63A-4 recommendations, §2.5). | A rooted or jailbroken device that defeats attestation; real-time deepfakes that also render the colour reflections. Web capture is far weaker (table below). Device attestation availability on the Solana Seeker is **NOT CONFIRMED** (§7.3). |
+| H6 | **Injection attacks**: virtual cameras, emulators, hooked camera APIs, replayed or synthetic (deepfake) video (CEN/TS 18099 scope) | **C runs only in the native app** (F4; desktop hands off by QR), with device attestation (Apple App Attest; Google Play Integrity), detection of emulators, debuggers, hooking frameworks and virtual camera drivers; frames signed per session; the screen-colour challenge is unpredictable, so a pre-rendered video cannot match it; passive forged-media detection on the server (NIST SP 800-63A-4 recommendations, §2.5). | A rooted or jailbroken device that defeats attestation; real-time deepfakes that also render the colour reflections. A web capture would be far weaker (table below), which is why F4 excludes it. Device attestation availability on the Solana Seeker is **NOT CONFIRMED** (§7.3). |
 | H7 | **Account takeover after KYC** (stolen session, new device added by an attacker, social engineering of support) | KYC binds the **person** to the account, not a device. Sensitive changes (new passkey, raising limits, the external exit key, changing payout destinations) need a passkey on an existing device; **recovery without any existing device requires re-running step 1 + C** and matching the identity to the stored person record (document keys, §6.3), never a support override. A login session never moves funds (unified-account §5.2). | A user who hands over their device and face. Re-verification cost for honest users who lose every device. |
-| H8 | **Synthetic identities** (invented people) | Synthetic identities fail A and B: no issuing state signed them. Uniqueness keys (keyed hashes of document numbers and of name + DOB + nationality, §6.3) stop one real document from opening several accounts. | Fraudulently obtained genuine documents (a real chip with a fake identity, issued by a corrupt office); no defence beyond screening and monitoring. Without a face template we cannot detect **one face with several genuine documents** (for example two nationalities); this is the cost of K8 (§13.1 F7). |
+| H8 | **Synthetic identities** (invented people) | Synthetic identities fail A and B: no issuing state signed them. Uniqueness keys (F7: keyed HMAC of (scheme, country, document number) and of (name + date of birth), §6.2) stop one real document from opening several accounts. | Fraudulently obtained genuine documents (a real chip with a fake identity, issued by a corrupt office); no defence beyond screening and monitoring. Without a face template we cannot detect **one face with several genuine documents** (for example two nationalities); this is the cost of K8 and F7, accepted by the founder. |
 | H9 | **Insider access to the vault** | Envelope encryption with per-record data keys; the key-encryption key in a KMS/HSM the application cannot export; the review console decrypts **one record per justified request**, with the reason logged; bulk export needs two people (four-eyes); hash-chained audit log anchored daily on Solana (unified-account T20); roles from unified-account §8 extended (`compliance-reviewer`, `compliance-lead`); production database access only through break-glass with alerts. | A compliance reviewer reading the records they are allowed to read and copying them by hand (detectable in the log, not preventable). KMS operator compromise (provider risk). |
 | H10 | **Issuer key of the SAS attestation stolen** | As unified-account E11: separate issuer key, multisig credential authority, expiry, programs trust only Niara's credential. Plus: the issuer service signs only for a `verification_id` whose decision record exists in the vault, and a daily reconciliation compares on-chain attestations with vault decisions. | Window between theft and rotation. |
 | H11 | **Screening evasion** (name spelling, transliteration, aliases) | Matching on normalised and transliterated names, aliases from the lists, date of birth and document numbers as discriminators (§8.3); identity data comes from the chip or the mdoc, not typed by the user. | Designated persons using genuine documents under another name. |
-| H12 | **Data leak through the client** | No personal data in `localStorage`, `sessionStorage`, IndexedDB, cookies or caches (K8); web capture streams frames over TLS and keeps them only in memory; native capture holds frames in memory and never writes them to disk or photo library; a CI check scans the built web bundle for writes of personal fields to storage (KP1). | A compromised device. |
+| H12 | **Data leak through the client** | No personal data in `localStorage`, `sessionStorage`, IndexedDB, cookies or caches (K8); native capture streams frames over TLS and keeps them only in memory; native capture holds frames in memory and never writes them to disk or photo library; a CI check scans the built web bundle for writes of personal fields to storage (KP1). | A compromised device. |
 | H13 | **Leak through the chain** | SAS attestation holds only level, version and expiry (option: a coarse jurisdiction class, §5.3). No hashes of identifiers on-chain (a hash of a CPF can be reversed by enumeration). | The attestation itself shows that a wallet passed Niara KYC (disclosed to the user before KYC, as unified-account §5.5). |
 
 ### 3.1 Web capture vs native capture
@@ -235,15 +275,20 @@ Each row: the attack, the mitigation in this design, and the **residual risk** t
 | Screen as light (K10) | A full-screen white page; the page **cannot raise screen brightness**. | Can raise brightness for the capture screen and restore it after. |
 | Distribution and update | Instant. | Store review; dApp Store builds signed with a separate key (§7.3). |
 
-**Consequence (proposal):** step C runs **in the native app by default**. On the web, C is accepted
-only for a lower level or a lower limit band (founder decision F4, §13.1), or the web flow hands off
-to the phone with a QR code ("continue on your phone"), where the app does B and C. Path A on the web
-(desktop Chrome with a phone wallet, Safari with Apple Wallet) is accepted for step 1; its C still runs
-in the app or under the web cap.
+**Consequence (F4, decided):** step C runs **only in the native app**. A desktop session hands off with
+a QR code ("continue on your phone"); the app does B or A and C. Path A on the web (desktop Chrome with
+a phone wallet, Safari with Apple Wallet) may still provide step 1, but its step C runs in the app.
+The web column above stays as the reason for this rule, and for keeping O5 (document photo) native only.
 
 ---
 
 ## 4. Flows
+
+**Time target (D1).** Account opening for Exchange, Register and SME is designed to take **at most 10
+minutes**: no more than about 3 minutes for step 1 (a credential share or a chip read), 1 to 2 minutes for
+liveness, the rest for declarations (D2). Anything that cannot finish inside that time (manual review of
+O5, KYB documents, a screening hit) does not hold the user back: they receive a **provisional P1**
+(§13.3 C2, L22) and the rest finishes afterwards. Niara Wallet itself needs none of this (D1).
 
 Participants used below: **User**, **App** (native Niara app), **Web** (wallet.niaraglobal.com),
 **KYC** (Niara KYC service, server), **Vault** (encrypted store), **Screen** (screening service),
@@ -411,6 +456,75 @@ law, link in §2.1.)
 
 ---
 
+### 4.7 Freeze on a legal order (D3)
+
+Niara never freezes on its own initiative. A freeze starts from an **order** and ends with a record.
+
+```mermaid
+sequenceDiagram
+  participant Body as Ordering body
+  participant Comp as Compliance lead
+  participant Legal as Legal counsel
+  participant Msig as Niara multisig
+  participant Issuer as Stablecoin issuer
+  participant Chain
+  Body->>Comp: Order received through a published channel (UN list under Lei 13.810, COAF, Receita Federal, court)
+  Comp->>Legal: Authenticate the order and its power (L19, L20)
+  Legal-->>Comp: Valid, scope, deadline
+  alt UN sanctions under Lei 13.810 (immediate effect)
+    Note over Comp: Treated as an order by operation of law, no further decision needed
+  end
+  Comp->>Comp: Hash the order text and metadata, store it in the vault
+  alt token issued in the Niara ecosystem
+    Comp->>Msig: Freeze proposal with the order hash
+    Msig->>Chain: Freeze executed WITHOUT timelock, order hash recorded on-chain (C1)
+  else USDT, USDC, EURC, BRS
+    Comp->>Issuer: Forward the authenticated order (agreement L20)
+    Issuer->>Chain: Freeze by the issuer
+  end
+  Comp->>Chain: Close the SAS attestation (Exchange, Register, SME, charges refuse the wallet)
+  Comp->>Comp: Stop sponsored services, report to authorities, keep the trail
+  Note over Msig,Chain: Unfreeze and every other change go WITH the timelock
+```
+
+Blocking access (attestation, sponsorship, charges, connector) always accompanies a freeze (D3). The
+Wallet's terms and each token's terms say this **before** first use (C4). Niara cannot freeze a
+stablecoin balance itself; it only forwards the order and blocks its own services.
+
+### 4.8 Minor's account under a guardian (D4)
+
+```mermaid
+sequenceDiagram
+  participant G as Guardian
+  participant App
+  participant KYC
+  participant Vault
+  participant Prog as Wallet program
+  G->>App: Add a minor (8 to 17)
+  G->>KYC: Guardian verifies to P2 (flows 4.1 or 4.2)
+  G->>KYC: Proof of the guardian link (birth certificate, custody or guardianship decision, L16)
+  KYC->>KYC: Extract the minor's date of birth from the document into the vault (never on-chain)
+  KYC->>Vault: Minor record, guardian link, evidence, consent
+  G->>Prog: Passkey signs: guardian role for the minor's wallet, limits, approval rule
+  Note over Prog: The guardian role holds no date of birth
+  loop each transaction above the limits
+    Prog-->>G: Approval request
+    G->>Prog: Guardian approves with the passkey
+  end
+  KYC->>KYC: Scheduler in the vault: the minor turns 18
+  KYC->>Prog: Release of the guardian role through the mechanism of L18
+  KYC->>KYC: The adult runs their own verification before using Exchange, Register or SME
+```
+
+The on-chain release at 18 must not reveal the date of birth in advance. Options for L18: (a) the KYC
+service signs a `release_guardian` instruction when the scheduler fires (the date of release appears
+on-chain only when it happens); (b) an expiry stored on-chain (reveals the date of birth within a day:
+rejected by D4 unless legal says otherwise); (c) the guardian signs the release (not automatic). The
+design takes (a), which depends on a Niara-held authority in the Wallet program: an audit item and a
+self-custody tension (§13.3 C5).
+
+---
+
 ## 5. Verification levels and the SAS attestation
 
 ### 5.1 Levels (K4)
@@ -419,21 +533,31 @@ Limits are **founder decisions**; they appear as placeholders `[FD-...]`.
 
 | Level | For | Requirements | Unlocks | Limits | Validity |
 |---|---|---|---|---|---|
-| **P0 Account** | person | Passkey only (login). | Login to the four apps; **no wallet is handed out** (D5 A). | — | — |
-| **P1 Identity verified** | person | Step 1 by A or B, step 2 C, sanctions clear, PEP screened. A PEP reaches P1 only after enhanced review (P3 process). | Wallet creation; send/receive; Register basic records; charges as a payer. | `[FD-P1-daily]`, `[FD-P1-monthly]`, `[FD-P1-balance]` | Until the earliest of: document expiry, `[FD-P1-refresh]` months |
-| **P2 Customer due diligence** | person | P1 + residential address (declared; evidence rule per country adapter), occupation, purpose of the relationship, declared income or financial capacity (the qualification data Circular 3.978 expects; exact field list to confirm in the legal audit). | Exchange; SME investing; merchant charges as a sole trader; higher caps. | `[FD-P2-*]` | `[FD-P2-refresh]` months, sooner if risk rises |
-| **P3 Enhanced due diligence** | person | P2 + source of funds/wealth evidence, manual approval by compliance; **mandatory for PEPs**, high-risk jurisdictions and high-risk scores. | Above P2 caps; PEP accounts at any level. | `[FD-P3-*]` | `[FD-P3-refresh]` months (Argentina high-risk: at most 12 months, UIF 49/2024) |
-| **E1 Entity verified** | entity | Registry identity, ownership graph to the threshold, every UBO and representative at P1 or above, proof of signing powers, screening of entity and persons, manual approval. | Merchant charges as a company, SME issuer, Register as an entity. | `[FD-E1-*]` | `[FD-E1-refresh]` months |
-| **E2 Entity enhanced** | entity | E1 + financial statements or source of funds, P2 for every representative, manual approval. | Above E1 caps; Exchange for companies. | `[FD-E2-*]` | `[FD-E2-refresh]` months |
+| **P0 No KYC** | person | Passkey only (login). | **Niara Wallet only**: create the wallet, send, receive, pay charges (D1). No Exchange, Register, SME or merchant charges. | `[FD-P0-*]` (wallet-level, if any) | — |
+| **P1 Identity (document photo)** | person | **O5 (F1):** document photo + liveness, **native app only**, **manual review**; sanctions clear, PEP screened. Also the **provisional P1** granted while a review or KYB is pending (§13.3 C2). | Low limit: Register basic records, Exchange and SME at the lowest limits, merchant charges as a sole trader at the lowest limit. | `[FD-P1-daily]`, `[FD-P1-monthly]`, `[FD-P1-balance]` | `[FD-P1-validity]` months; provisional P1 `[FD-P1-prov]` days |
+| **P2 Customer due diligence** | person | **A or B, then C** (liveness and face match in the app). Google and Apple IDs count as A but stay capped at P2 (F9); passive-authentication-only chips stay capped at P2 (F3). Plus the **self-certification of D2**: declared address, the countries where income tax is filed and the tax identification number for each country (no proof of address), occupation, purpose of the relationship, declared financial capacity (field list to confirm, L2, L21). **Minors 8 to 17:** the guardian is at P2 and consents (D4). | Exchange; SME investing; merchant charges; higher caps; **minors' accounts under a guardian** (D4). | `[FD-P2-*]` | `[FD-P2-refresh]` months, sooner if risk rises |
+| **P3 Enhanced due diligence** | person | P2 + **source of funds or wealth evidence**, reviewed and approved by a senior compliance officer; **mandatory for PEPs** (F6: accepted, with enhanced due diligence and senior approval), high-risk jurisdictions and high-risk scores. Needs **active or chip authentication** where the document supports it (F3), and a document that is not a Google/Apple ID (F9). | Above P2 caps; PEP accounts. | `[FD-P3-*]` | `[FD-P3-refresh]` months (Argentina high-risk: at most 12 months, UIF 49/2024) |
+| **E1 Entity verified** | entity | Registry identity, ownership graph to the threshold (§9.2), every UBO and representative at P2 (or P1 where the entity is on a provisional basis), proof of signing powers, screening of entity and persons, manual approval. | Merchant charges as a company, SME issuer, Register as an entity. | `[FD-E1-*]` | `[FD-E1-refresh]` months |
+| **E2 Entity enhanced** | entity | E1 + financial statements or source of funds, P2 for every representative and P3 where the entity is high-risk, manual approval. | Above E1 caps; Exchange for companies. | `[FD-E2-*]` | `[FD-E2-refresh]` months |
 
-Possible sub-cap (founder option, F3): a verification where step 1 was **passive authentication only**
-(no AA/CA, so a clone cannot be excluded) or **web capture** for C is capped at a lower band within
-P1 (`[FD-P1-limited]`), shown to the user as "verified, limited". If the K2 open path (§13.1) is adopted,
-it would also land in this band.
+**Sub-cap by evidence (F1, F3, F9).** The cap is the level, not a separate band: O5 evidence stops at
+P1; passive authentication only and Google/Apple IDs stop at P2; active or chip authentication on a
+government document is needed for P3. The attestation `band` field therefore carries the **evidence
+class** (§5.2), so a program can refuse lower-evidence verifications for high-value actions.
+
+**Minors and the independent account (D4, F13).** A minor from 8 to 17 has a Wallet only through the
+guardian relationship of §4.8; the guardian is at P2 and sets limits and approves transactions. The
+minor's own verification is the guardian's responsibility; **minors' biometrics are collected only if
+indispensable** (§13.3 C5, L15). At 18 the account becomes independent automatically (the mechanism is
+L18). Whether a minor may use Exchange, Register or SME at all is L17: until answered, the design
+treats them as closed to minors.
+
+**Refused countries (F12).** Verification is refused for residents or document issuers in the
+`restricted_jurisdictions` table (§1.4), never from a list in code.
 
 **Triggers to move up** (the user is told what is needed, never why a risk score moved):
 - A limit at `[FD-warn]`% of its cap: in-app prompt to go up one level.
-- A product that requires a level (Exchange → P2; SME investing → P2; company charges → E1).
+- A product that requires a level (Exchange → P2; SME investing → P2; company charges → E1; the Wallet needs none, D1).
 - A risk event: PEP match confirmed, high-risk jurisdiction in the data, unusual activity flagged by
   monitoring → P3 review before more activity.
 
@@ -454,33 +578,28 @@ Proposed schema **`niara-kyc-v2`** (v1 in unified-account §5.5 had `level`, `ve
 
 | Field | Type | Values |
 |---|---|---|
-| `level` | `u8` | 1 = P1, 2 = P2, 3 = P3, 11 = E1, 12 = E2; 0 is never issued (P0 has no attestation) |
-| `band` | `u8` | 0 = full, 1 = limited (sub-cap above). Lets programs refuse limited verifications for high-value actions without learning why. |
+| `level` | `u8` | 1 = P1, 2 = P2, 3 = P3, 11 = E1, 12 = E2; 0 is never issued (P0 has no attestation). **Nothing identifies a minor and nothing carries an age or a date of birth (D4): a minor's account is recorded by the guardian role of the Wallet program (§4.8), not by the attestation.** |
+| `band` | `u8` | Evidence class: 0 = O5 document photo, 1 = A or B with passive authentication only, or a Google/Apple ID, 2 = A or B with active/chip authentication. Lets programs refuse lower-evidence verifications for high-value actions without learning why. |
 | `version` | `u8` | schema version, 2 |
 | (attestation expiry) | SAS field | `min(document expiry, level validity)` |
-| `jurisdiction_class` | `u8` | **Only if the founder chooses F5 option (b), §5.3.** |
 
-Level changes: close the old attestation and create a new one. Whether SAS supports updating an
+There is **no jurisdiction field** (F5). Level changes: close the old attestation and create a new one. Whether SAS supports updating an
 attestation's data in place is **NOT CONFIRMED** (solana.com docs unreadable on 2026-12-05,
 unified-account header); close-and-create works either way.
 
 Program checks (Register, Exchange, SME): Niara's credential address compiled in (behind the
 timelock, D1); schema = `niara-kyc-v2`; subject = the wallet PDA acting; `expiry != 0 && expiry > now`;
-`level >= required_level(instruction)`; `band == 0` where the instruction requires it. Required levels
+`level >= required_level(instruction)`; `band >= required_band(instruction)` where the instruction requires it. Required levels
 per instruction are listed in §11.
 
-### 5.3 Coarse jurisdiction on-chain (founder decision F5)
+### 5.3 No jurisdiction on-chain (F5, decided)
 
-K8 allows a coarse jurisdiction "if needed". Needed only if an on-chain program must refuse a class of
-users by jurisdiction (for example EURCV's "Permitted Transferee" restriction, unified-account L1, or a
-product not licensed in a country).
-- **(a) No jurisdiction on-chain (recommended).** Programs that need it call a Niara-signed
-  per-transaction permit instead, or the app refuses before building the transaction. Nothing more is
-  public.
-- **(b) `jurisdiction_class: u8`** with a handful of classes (for example 1 = Brazil, 2 = US person,
-  3 = EU/EEA, 4 = Argentina, 254 = other, 255 = undisclosed). Public, permanent while the attestation
-  lives, and linkable to the wallet's activity; under LGPD it is personal data of an identifiable
-  person (legal audit L9).
+K8 allowed a coarse jurisdiction "if needed". The founder decided **none**. Programs that must refuse a
+class of users by jurisdiction (a product not licensed in a country, or a restricted holder of a
+closed token) use a **Niara-signed per-transaction permit**, or the app refuses before it builds the
+transaction. The attestation stays `level`, `band`, `version` and expiry only, so it adds no public
+link between a wallet and a country (L9 stays open for the remaining fields). The earlier EURCV
+example is void: **EURCV is removed from Niara** (L14 void).
 
 ---
 
@@ -496,7 +615,10 @@ Person
   nationalities[]      ISO 3166-1 alpha-3, source
   sex                  as on the document (M|F|X|unspecified), source   -- only if a regime needs it
   identifiers[]        { scheme, issuing_country, value, source, validated_by: adapter@version }
-  residence            { country, address lines, postal code, source, evidence_ref }   -- P2+
+  residence            { country, address lines, postal code, source: declared }   -- P2+, self-certified (D2), no proof of address
+  tax_residencies[]    { country, tin_scheme, tin_value, declared_at }   -- P2+, self-certified (D2)
+  guardianship         { guardian_person_id, minor_person_id, proof_ref, consent_ref, from, until: derived from date of birth in the vault }   -- D4
+  minor                bool derived in the vault from birth_date; never exposed on-chain or in the session claims beyond what the guardian flow needs
   contact              { email, phone }   -- held by the account service, not the vault, if already there
   pep                  { status, role, country, since, until, source_list_version }
   risk                 { score, factors[], model_version }
@@ -532,14 +654,16 @@ No field is required by the model; each adapter and level declares which fields 
 | Passkey public key, credential id, account id, wallet addresses | Login | Account DB; browser `localStorage` (public data only, as today) | DB at rest | Account service | Account life | Account deletion |
 | Names, birth date, nationality, sex | Step 1 (mdoc, DG1) | Vault | Envelope (per-record DEK, KEK in KMS) | KYC service; reviewer per case | `[LEGAL]` | Crypto-shred the record's DEK at end of retention |
 | Document numbers and identifiers | Step 1, user, registry | Vault | Envelope | KYC service; reviewer per case | `[LEGAL]` | DEK shred |
-| Uniqueness keys (HMAC of identifiers; of name + DOB + nationality) | Derived | Vault index | HMAC key in KMS | KYC service (equality lookup only) | `[LEGAL]` (needed to stop re-registration after closure) | Delete row |
-| Address, occupation, purpose, income declaration | P2 form (native or web) | Vault | Envelope | KYC service; reviewer | `[LEGAL]` | DEK shred |
+| Uniqueness keys (**F7**: keyed HMAC of (scheme, country, document number) and of (name + date of birth)) | Derived | Vault index | HMAC key in KMS | KYC service (equality lookup only) | `[LEGAL]` (needed to stop re-registration after closure) | Delete row |
+| **Declared address, tax countries and tax identification numbers (D2)**, occupation, purpose, income declaration | P2 form (native or web) | Vault | Envelope | KYC service; reviewer | `[LEGAL]` | DEK shred |
 | mdoc response, SOD, DSC chain, AA/CA transcript | Step 1 | Vault (evidence) | Envelope | KYC service; reviewer; auditor | `[LEGAL]` | DEK shred |
 | **mdoc portrait, DG2 image** | Step 1 | **Server memory only** during the match | TLS in transit; never written | KYC service process | **Deleted after the match** (K8), unless legal audit L4 says otherwise | Process memory freed; no copies |
 | **Selfie frames, liveness video** | Step 2 | **Server memory only** | TLS; never written | KYC service process | **Deleted after the match** | as above |
 | **Face embeddings (templates)** | Derived during match | Memory only | — | KYC service process | **Not kept** (K8) | — |
 | Match, PAD, injection scores; model versions; device attestation verdict | Step 2 | Vault (evidence) | Envelope | KYC service; reviewer; auditor | `[LEGAL]` | DEK shred |
 | Document photos (only where step 1 lacked data, K2) | Capture | Vault | Envelope | Reviewer per case | `[LEGAL]` | DEK shred |
+| **Guardian link proof, consent record, limits and approvals (D4)**; minor's date of birth | Guardian flow (§4.8) | Vault (**never on-chain**) | Envelope | KYC service; reviewer per case | `[LEGAL]` | DEK shred at independence plus the legal period |
+| **Freeze orders, order hash, issuer correspondence (D3)** | §4.7 | Vault (compliance space); **order hash on-chain** | Envelope | Compliance lead | `[LEGAL]` | Per legal advice |
 | Screening results, list versions, reviewer dispositions | Screening | Vault | Envelope | Compliance roles | `[LEGAL]` | DEK shred |
 | Sanctions freeze records and reports to authorities | §8.5 | Vault (compliance space) | Envelope | Compliance lead | `[LEGAL]` (likely the longest) | Per legal advice |
 | Entity data, registry snapshots, ownership graph, signing-power documents | KYB | Vault | Envelope | KYC service; reviewer | `[LEGAL]` | DEK shred |
@@ -606,7 +730,7 @@ needs the KYC parts and the passkey.
   Multiplatform core); decision for KP4.
 
 **Solana Mobile (Seeker).** An Android device; the same `IsoDep` path applies. Whether Seeker's NFC
-controller reads ICAO passports reliably is **NOT CONFIRMED**; test on a device in KP4.
+controller reads ICAO passports reliably is **NOT CONFIRMED**; test on a device in KP4. **F11:** the Solana Mobile build ships in the first release, but **passport NFC is enabled there only after the hardware is confirmed**; until then the Seeker build offers A and O5 only.
 
 ### 7.3 One passkey across web and native (K3)
 
@@ -702,8 +826,7 @@ the same origin allowlist. The EVM and Tempo verifiers are assumed not to check 
 
 - **Source: the BSI German master list**, because its terms allow commercial use (with two
   conditions), while the ICAO master list download is for non-commercial use without ICAO's written
-  permission (§2.5). The ICAO list is used to cross-check only if ICAO grants permission (founder
-  action, §13.1 F10).
+  permission (§2.5). **F10 (decided): the founder asks ICAO** for written commercial-use permission; until it is granted the BSI list is the only source, and the ICAO list is used to cross-check only afterwards.
 - **Verification of the list itself:** a master list is a signed CMS object; verify its signature
   against the BSI master list signer certificate, which chains to the German CSCA published by the BSI
   ([BSI CSCA](https://www.bsi.bund.de/EN/Themen/Oeffentliche-Verwaltung/Elektronische-Identitaeten/Public-Key-Infrastrukturen/CSCA/csca.html)).
@@ -757,6 +880,8 @@ images on the phone but trusts the client's verdict; rejected for the default fl
 | Argentina | RePET (terrorism-related persons and entities) and UIF PEP rules: **NOT CONFIRMED** official URLs; check [argentina.gob.ar/uif](https://www.argentina.gob.ar/uif) | — | — |
 | Others to add per country (§2.6) | Canada (SEMA), Australia (DFAT), Switzerland (SECO), Japan, and any list a licence requires: **NOT CONFIRMED** URLs; each must come from the issuing government's site before it is added | — | — |
 
+**Restricted jurisdictions (F12)** come from the FATF "call for action" list and the comprehensive sanctions programmes of the UN, the US and the EU, loaded as data and approved by legal (§1.4); never hard-coded.
+
 PEPs outside Brazil: there is no single official global PEP list. Sources: the user's declaration
 (asked at P2, including family and close associates, Circular 3.978 art. 19), official lists where a
 government publishes one, and the Commission's list of prominent public functions per Member State
@@ -798,22 +923,37 @@ that may have to be bought (§10).
   the score. A reviewer marks **true match**, **false positive** (reason), or **needs information**.
 - A false-positive disposition is stored against **(person, list entry id, entry version)**; if the
   entry changes, the hit returns for review.
-- Second-level review for any true match and for PEP decisions; the compliance lead signs.
+- Second-level review for any true match and for PEP decisions; the compliance lead signs. **F6:** a confirmed PEP is accepted only at P3, after enhanced due diligence and the approval of a senior compliance officer.
 
-### 8.5 On a confirmed sanctions match
+### 8.5 On a confirmed sanctions match, and the freeze (D3)
 
-What Niara can do depends on what it holds (L1, L6). Niara Wallet is self-custodial: Niara cannot move
-or freeze tokens in a user's wallet PDA. The design therefore does everything within Niara's control,
-without notice to the person (Lei 13.810 art. 9):
-1. Close the SAS attestation (Register, Exchange, SME and the card refuse the wallet).
-2. Stop all Niara services for the account: relayer, Kora sponsorship, paymasters, charges, the
-   hosted connector.
-3. Freeze any assets in Niara's custody (Exchange balances, card escrow, SME positions), where Niara
+**Niara never freezes funds in a wallet on its own** (D3). A confirmed match is therefore split into
+what Niara may do **at once, without an order**, and what needs an order.
+
+*Without an order (Niara's own services, not the user's funds):*
+1. Do not complete an onboarding and do not issue or renew a SAS attestation for the match.
+2. Hold the case for the compliance lead and legal counsel, with the list entry, the match and the
+   evidence. No notice to the person (Lei 13.810 art. 9; L12).
+
+*With an order (§4.7):* an order from a body with legal power. **UN Security Council sanctions have
+immediate effect in Brazil by Lei 13.810 art. 6, so a confirmed UN-list match is treated as an order
+by operation of law and executed without waiting.** For matches only on the OFAC, EU or UK lists, or
+on a PEP basis, whether an order exists is a legal question (L19, C3). On an order:
+1. **Ecosystem tokens:** the Niara multisig freezes them **without timelock** and records the order
+   hash on-chain (C1).
+2. **Stablecoins (USDT, USDC, EURC, BRS):** Niara forwards the authenticated order to the issuer, which
+   freezes together with Niara (L20). Niara has no technical power to freeze them.
+3. **Blocking access** to Exchange, Register, SME and charges: close the SAS attestation; stop
+   sponsorship (relayer, Kora, paymasters) and the hosted connector for the account.
+4. Freeze any assets in Niara's custody (Exchange balances, card escrow, SME positions), where Niara
    is the holder.
-4. Record attempted transactions after the match.
 5. Report per Lei 13.810 art. 11 (Ministry of Justice, the regulator, COAF) and per other regimes; the
    exact channels are a legal-audit item (L6).
-6. Keep the full trail (list version, match, decision, actions, timestamps) in the vault.
+6. Keep the full trail (list version, match, order, hash, actions, timestamps) in the vault.
+
+The Wallet's terms and each token's terms disclose this before use (C4). The user's independent exit
+(unified-account §5.4) still works for assets Niara cannot freeze, and a frozen token stays frozen at
+the issuer or by the multisig.
 
 ### 8.6 Audit trail
 
@@ -849,9 +989,15 @@ row (unified-account T20) with the list versions used. Reviewers cannot edit or 
 | United Kingdom | **NOT CONFIRMED** (the PSC threshold was not confirmed in any source read). Check Companies House's published guidance on people with significant control on GOV.UK. | — |
 | Argentina | **10%** of capital or votes, or final control | UIF 112/2021 (§2.4) |
 
-**Rule:** apply the **lowest** threshold among (a) the entity's jurisdiction and (b) each regime under
-which Niara serves it. Proposal: **10% everywhere** as Niara's own policy (it is the lowest above and
-simplest), founder decision F8.
+**Decision (F8, D5).** The policy threshold is **25% by default**, and **10% for high-risk jurisdictions
+or structures** (jurisdictions in the F12 table or on Argentina's 10% rule, nominee or bearer-style
+structures, trusts, long chains of holding companies). In every case Niara **also identifies the person
+who controls the entity in fact** (Circular 3.978 art. 24 §2), whatever the percentage. Where a
+jurisdiction's own law sets a lower threshold than the policy (Argentina 10%), the legal threshold
+applies if Niara serves the entity under that law (L1). **The UBO threshold applies to public tokens
+only (D5). For closed tokens there is no threshold:** every holder, however small, goes through KYC
+at P2 (restricted holders, for example a tokenised farm; L23). The KYB graph (§9.1) is also used for
+the holder list of a closed token.
 
 ### 9.3 Registry sources
 
@@ -899,7 +1045,7 @@ job. **No paid cost before the legal audit:** every paid item below is gated aft
 | Non-Brazil PEP, family and associates | **Build** from declarations and official sources; **buy a commercial PEP database only if the legal audit says it is required** | No free official global PEP list exists | **Paid per check or subscription** if bought: unavoidable only if L5 says so |
 | Registry data: Brazil CNPJ/QSA, UK Companies House, GLEIF, EU basic data | **Build** adapters | Free official sources | Free |
 | Registry **documents** (Brazil Juntas, EU Member-State documents, US certificates) | **Pay per document** where the user cannot supply a verifiable copy | Only the registry can issue them; fees set by the registry | **Paid per use, unavoidable** for those cases; amounts NOT CONFIRMED |
-| Government database checks for the K2 open path: Brazil **SERPRO Datavalid** (biographic and biometric validation against government data); Argentina **RENAPER SID** | **Buy only if the founder adopts a database path** (§13.1 option O3) | Only the government operator holds the reference data | **Paid per validation.** Datavalid: no monthly fee, price per validation by volume band, free trial up to 30 days or 3,000 queries ([gov.br service page](https://www.gov.br/pt-br/servicos/obter-solucao-digital-para-validacao-de-identidade-datavalid); [API docs](https://apicenter.estaleiro.serpro.gov.br/documentacao/datavalid/en/)); a 2024 state contract shows R$ 2.37 per validation in the lowest band down to R$ 1.29 at the highest ([Fomento Paraná contract](https://www.fomento.pr.gov.br/sites/default/arquivos_restritos/files/documento/2024-09/Inexigibilidade_02_24_Contrato_17_24_Consulta_Datavalid_SERPRO.pdf)); current prices **NOT CONFIRMED** (check [loja.serpro.gov.br](https://loja.serpro.gov.br)). RENAPER SID price NOT CONFIRMED. |
+| Government database checks for the K2 open path: Brazil **SERPRO Datavalid** (biographic and biometric validation against government data); Argentina **RENAPER SID** | **Buy later, after the legal audit (F1: O3)** | Only the government operator holds the reference data | **Paid per validation.** Datavalid: no monthly fee, price per validation by volume band, free trial up to 30 days or 3,000 queries ([gov.br service page](https://www.gov.br/pt-br/servicos/obter-solucao-digital-para-validacao-de-identidade-datavalid); [API docs](https://apicenter.estaleiro.serpro.gov.br/documentacao/datavalid/en/)); a 2024 state contract shows R$ 2.37 per validation in the lowest band down to R$ 1.29 at the highest ([Fomento Paraná contract](https://www.fomento.pr.gov.br/sites/default/arquivos_restritos/files/documento/2024-09/Inexigibilidade_02_24_Contrato_17_24_Consulta_Datavalid_SERPRO.pdf)); current prices **NOT CONFIRMED** (check [loja.serpro.gov.br](https://loja.serpro.gov.br)). RENAPER SID price NOT CONFIRMED. |
 | Apple web verification certificate (Apple Business Connect) | Register | Required to sign mdoc requests to Apple Wallet on the web (§2.5) | **NOT CONFIRMED** (eligibility for a Brazilian entity; any fee) |
 | Google Wallet relying-party onboarding | Register | Required to go live ([Go live](https://developers.google.com/wallet/identity/verify/relying-party-onboarding)) | **NOT CONFIRMED** (any fee) |
 | Store accounts (Apple Developer Program, Google Play, dApp Store publishing) | Register | Distribution | Annual or one-off fees, not per use: **NOT CONFIRMED** amounts |
@@ -909,8 +1055,8 @@ job. **No paid cost before the legal audit:** every paid item below is gated aft
 **Paid per use, and why** (the list K9 asks for):
 1. **Registry documents** where the user cannot provide a verifiable copy: only the registry issues
    them.
-2. **Government database validation** (Datavalid, RENAPER SID): only if the founder chooses the
-   database option for the K2 open path; only the government holds the reference data.
+2. **Government database validation** (Datavalid, RENAPER SID): only later, after the legal audit
+   (F1, option O3); only the government holds the reference data.
 3. **Commercial PEP data**: only if the legal audit decides declarations plus official lists are not
    enough.
 4. **KMS requests**: per-request charges of the vault's key service (small; unavoidable for proper key
@@ -923,20 +1069,21 @@ Everything else is free or a fixed (non-per-use) cost.
 
 ### 11.1 Niara Wallet
 
-- Gate A (D5): the relayer creates or advances rent for a wallet only for an account at **P1+** or
-  **E1+**. The program stays open (`create_wallet` accepts any payer).
-- After the decision, the issuer service creates the attestation for the wallet PDA.
+- **No gate on the Wallet (D1).** The relayer creates a wallet for any account with a passkey, including P0; the earlier "gate A" (wallet only after KYC, D5 A of program-v2-spec §15.2) is **removed**. The program stays open (`create_wallet` accepts any payer). The rent cost this puts on Niara (pre-mainnet D2) is **not solved by KYC any more** and stays a founder decision (§13.3 C7).
+- After a verification decision, the issuer service creates the attestation for the wallet PDA (P1 and above only).
 - The app shows level, band and expiry; never personal data from the vault except to the user
   themselves on a "My verification" screen, fetched on demand, not cached.
-- Limits by level (K4) are enforced server-side in the relayer and API routes; on-chain daily
+- Limits by level (K4) are enforced server-side for **Exchange, Register, SME and merchant charges**, not for the Wallet itself (D1); on-chain daily
   allowances stay the user's own security setting, separate from compliance limits.
 
 ### 11.2 Exchange, Register, SME (C of D5)
 
+Account opening for these three apps is designed to take at most 10 minutes (D1); minors are closed out until L17 is answered.
+
 | App | On-chain check (program) | Required level (proposal) | Off-chain (web) |
 |---|---|---|---|
-| Exchange settlement | SAS attestation of the acting wallet | P2 (persons), E2 (companies); `band == 0` above `[FD-exchange-band]` | Session claim `kyc_level`, `kyc_band`, `kyc_expiry` from the Niara login |
-| Register | for regulated record types only | P1 / E1 | Session claim |
+| Exchange settlement | SAS attestation of the acting wallet | P2 (persons), E2 (companies); `band >= [FD-exchange-band]` above the stated amount | Session claim `kyc_level`, `kyc_band`, `kyc_expiry` from the Niara login |
+| Register | for regulated record types only | P1 / E1 (**closed tokens: P2 for every holder, D5**) | Session claim |
 | SME (niara-PMEs) | investing: P2; issuing: E1 | as listed | Replace the mock adapter and stop storing `tax_id` (unified-account §9) |
 | Card (when built) | escrow program | P2 | Session claim |
 
@@ -962,7 +1109,11 @@ account and returns the level, band and expiry after the checks of §5.2.
 
 ## 12. Phased implementation plan
 
-Each phase is one implementation prompt. Nothing in KP1–KP11 spends money (K9): devnet, testnets,
+KP13 to KP16 were added on 2026-12-06 for the decisions of §1.4; they have no cuts of earlier phases. The
+numbering is a naming, not an order: KP13 and KP14 need the Wallet program change and so wait for the
+program audit slot (§13.3 C5).
+
+Each phase is one implementation prompt. Nothing in KP1–KP11 or KP13–KP16 spends money (K9): devnet, testnets,
 sandboxes, free official data, our own devices. Paid items wait for KP12 after the legal audit. Every
 phase follows the repository rules (CI green, no personal data in fixtures: test identities are
 synthetic or from official test vectors).
@@ -970,17 +1121,21 @@ synthetic or from official test vectors).
 | Phase | Content | Acceptance criteria | Test strategy |
 |---|---|---|---|
 | **KP1 Model and vault** | Person/entity model (§6.1), identifier schemes, country-adapter interface, vault with envelope encryption (local KMS emulator on devnet), audit log hash chain, review-console skeleton with per-record decrypt and reason codes | Round-trip encrypt/decrypt; DEK destruction makes a record unreadable including in a restored backup; every decrypt logged; adapter contract tests pass for `passport_number`, `br_cpf`; **CI check fails if the web bundle writes any personal field to `localStorage`/`sessionStorage`/IndexedDB** | Unit + property tests on the model; backup-restore test; static scan of the built bundle; log-chain verification test |
-| **KP2 Screening** | Fetchers for UN, OFAC, EU, UK, Brazil PEP; versioned storage; normaliser and transliteration; matcher; delta re-screening; review queue; freeze workflow (§8.5) on devnet | List change → all affected records re-screened and alert raised within the SLO in a load test with 10× expected records; recall ≥ `[target]` at false-positive rate ≤ `[target]` on the labelled set; every result records list versions | Replay of real list diffs; synthetic name variants (transliteration, order, diacritics); chaos test with a list endpoint down (alert fires, stale-list flag set) |
+| **KP2 Screening** | Fetchers for UN, OFAC, EU, UK, Brazil PEP; versioned storage; normaliser and transliteration; matcher; delta re-screening; review queue; the hold-and-escalate part of §8.5 (the freeze path is KP14) | List change → all affected records re-screened and alert raised within the SLO in a load test with 10× expected records; recall ≥ `[target]` at false-positive rate ≤ `[target]` on the labelled set; every result records list versions | Replay of real list diffs; synthetic name variants (transliteration, order, diacritics); chaos test with a list endpoint down (alert fires, stale-list flag set) |
 | **KP3 Native shell and passkeys** | iOS, Android (Play flavour), Android (dApp Store flavour) apps; AASA and `assetlinks.json` on the wallet domain; Credential Manager / AuthenticationServices passkeys; devnet config pairs per §7.3; login server origin allowlist | Same passkey works web → iOS → web and web → Android (both flavours) → web; a devnet `execute` signed in each app succeeds on-chain; recorded `clientDataJSON` origin for iOS and both Android builds resolves the NOT CONFIRMED items of §7.3; `.well-known` hash monitor alerts on change | Device matrix (an iPhone, a Pixel, a Seeker); negative tests: wrong fingerprint, missing AASA entry, origin not in config (on-chain refusal) |
 | **KP4 Passport chip (B)** | BAC and PACE, secure messaging, LDS/SOD parsing, passive authentication with the BSI master list, AA and CA, CRL handling; master-list updater (§7.4) | Real passports from at least three countries pass PA (team volunteers, data deleted after the test); tampered DG, wrong CSCA, expired DSC and AA failure are each rejected with the right reason; master-list update verified and versioned | ICAO 9303 test vectors where available; fuzzing of APDU responses and ASN.1 parsing; device tests on iOS and Android including Seeker |
 | **KP5 Digital credentials (A)** | Web: Digital Credentials API (`org-iso-mdoc`, `openid4vp`); native: platform APIs; mdoc verifier; IACA trust list from official publications | Sandbox credentials (Google sandbox, signed by its test issuer) verify end to end; responses with a bad MSO digest, wrong nonce, wrong origin or an untrusted issuer are rejected; production trust list excludes sandbox roots | Sandbox tests; recorded responses replayed; negative crypto tests; browser matrix (Chrome 141+, Safari 26+, Firefox shows the fallback) |
 | **KP6 Liveness, face match, injection (C)** | Capture with screen-as-light colour challenge (K10); PAD; face match; injection checks; App Attest / Play Integrity; deletion of images after match | APCER and BPCER measured per ISO/IEC 30107-3 method on an internal attack set (prints, screens, masks, replays) and reported; injection set (virtual camera, emulator, hooked camera, replayed and synthetic video) all rejected in native capture; images provably absent from disk and logs after the match | Internal attack lab with consenting staff; memory and disk forensics after a session; accessibility review of the flashing screen |
-| **KP7 Country adapters** | Passport (generic), Brazil CIN (QR signature check if the format and key are published; otherwise photo supplement), US mDL via A (no SSN), Argentina DNI (chip if ICAO-conformant, else photo supplement) | Each adapter passes its contract tests; CIN QR verification works offline against the published key **or** the NOT CONFIRMED item stays open with the photo path; DNI chip read on a real card resolves its NOT CONFIRMED item | Adapter contract tests; real documents from volunteers; validation-rule tests (check digits) |
+| **KP7 Country adapters** | Passport (generic), Brazil CIN (**O5 native photo path at P1 first (F1)**; O2 QR signature check once the format and key are published), US mDL via A (no SSN), Argentina DNI (chip if ICAO-conformant, else the O5 photo path) | Each adapter passes its contract tests; CIN QR verification works offline against the published key **or** the NOT CONFIRMED item stays open with the photo path; DNI chip read on a real card resolves its NOT CONFIRMED item | Adapter contract tests; real documents from volunteers; validation-rule tests (check digits) |
 | **KP8 Levels and SAS v2** | Level engine (§5.1) with placeholders; triggers; `niara-kyc-v2` schema on devnet; issue, close, reconcile; expiry and re-verification scheduler | Every level transition covered; attestation fields match the vault decision; reconciliation finds and alerts on a planted mismatch; expired attestation refused by the check snippet | Unit tests per trigger; devnet integration tests; time-travel tests for expiry |
-| **KP9 KYB** | Registry adapters (Brazil CNPJ open data, UK Companies House, GLEIF), ownership graph and effective-ownership calculation, UBO invitations, signing-power records, entity review | Graph calculation correct on nested and circular test structures; threshold rule applies the lowest threshold; every UBO and representative linked to a verified person before E1 | Graph property tests; fixtures from public registry data of real public companies (no personal data beyond what the registry publishes, deleted after tests) |
+| **KP9 KYB** | Registry adapters (Brazil CNPJ open data, UK Companies House, GLEIF), ownership graph and effective-ownership calculation, UBO invitations, signing-power records, entity review | Graph calculation correct on nested and circular test structures; 25% default, 10% for high-risk, control-in-fact always identified, and no threshold for closed tokens (D5); every UBO and representative linked to a verified person before E1 | Graph property tests; fixtures from public registry data of real public companies (no personal data beyond what the registry publishes, deleted after tests) |
 | **KP10 Review, appeal, data rights** | Case management, four-eyes for true matches and exports, appeals (§4.6), LGPD art. 18 requests (access, correction, deletion where allowed), retention jobs with `[LEGAL]` placeholders | An access request produces the user's data from the vault; deletion crypto-shreds and closes the attestation; an appeal goes to a different reviewer; every action is in the audit log | End-to-end tests per request type; role tests (each role can only do its table row) |
-| **KP11 Integration** | Wallet gate A; session claims; check snippet in Register, Exchange and SME (as change specs for those repos, unified-account P6); connector restrictions (§11.3) | Wallet refuses creation below P1/E1; each program refuses a wallet without a valid attestation or with a low level; MCP tools return no KYC data beyond yes/no | Devnet end-to-end across the four apps; connector contract tests |
-| **KP12 Pre-audit pack, then paid items** | Final DPIA/RIPD (Appendix A), records of processing, retention schedule, threat-model review, external penetration test scope; **after the legal audit**: accredited PAD test, Apple Business Connect and Google go-live, store accounts, any paid PEP data, registry document fees, Datavalid/SID if O3 is chosen | Legal audit sign-off recorded per §2 row and per §13.2 question; each paid item has a written reason and a cap | Document review; dry run of an incident (vault key compromise) |
+| **KP11 Integration** | No Wallet gate (D1); session claims; check snippet in Register, Exchange and SME (as change specs for those repos, unified-account P6); connector restrictions (§11.3) | Wallet opens without KYC; Exchange, Register and SME refuse below their levels; each program refuses a wallet without a valid attestation or with a low level; MCP tools return no KYC data beyond yes/no | Devnet end-to-end across the four apps; connector contract tests |
+| **KP12 Pre-audit pack, then paid items** | Final DPIA/RIPD (Appendix A), records of processing, retention schedule, threat-model review, external penetration test scope; **after the legal audit**: accredited PAD test, Apple Business Connect and Google go-live, store accounts, any paid PEP data, registry document fees, Datavalid/SID for O3 after the legal audit | Legal audit sign-off recorded per §2 row and per §13.2 question; each paid item has a written reason and a cap | Document review; dry run of an incident (vault key compromise) |
+| **KP13 Minors and guardian role (D4)** | Guardian role in the Wallet program (a program change: joins the program audit), guardian link proof, limits and approvals, consent record, the 18th-birthday release (L18 option a), vault scheduler | A guardian at P2 sets limits and approves transactions above them; a minor cannot move funds above the limits alone; **no date of birth in any on-chain account, instruction or transaction**; release at 18 runs without the guardian and the adult then starts their own verification; minors are refused on Exchange, Register and SME (L17); minors' biometrics are not collected unless the legal opinion makes it indispensable | Program tests on a local validator (role, limits, release); on-chain scan for any age field; scheduler time-travel tests; negative tests for a forged guardian link |
+| **KP14 Freeze path and provisional P1 (D3, D1)** | Order intake and authentication workflow; order hash stored in the vault and recorded on-chain; ecosystem-token freeze by the multisig **without timelock**, unfreeze and all other changes **with** timelock (C1); order forwarding to stablecoin issuers (agreement L20); access block (attestation close, sponsorship stop, connector stop); terms disclosure screens; **provisional P1** for accounts whose manual review or KYB is pending (C2, L22), with its limits, expiry and automatic downgrade | An order moves from receipt to freeze and block inside the SLO of §8.2 (devnet drill); the order hash is on-chain; a timelocked unfreeze cannot be sped up; a forged order is refused at authentication; a provisional P1 expires on schedule and every provisional account has a case in the review queue; the Wallet's and tokens' terms are shown and accepted before first use | Devnet drills with a mock authority and a mock issuer; multisig tests for both paths; red-team test of order forgery; time-travel tests of provisional expiry |
+| **KP15 Tax self-certification (D2)** | Declaration screens (address, countries of income tax, tax identification number per country) in the native app and web, adapter validation of tax-number formats, vault storage, consistency checks (declared residence vs document country), change-of-circumstances prompts | Declarations stored only in the vault; no value in browser storage; a malformed number is rejected by its adapter; a country with no adapter accepts free text with a flag for review; inconsistent declarations raise a review flag | Adapter tests per scheme; bundle scan for storage writes; UX test that declarations fit inside the 10-minute target |
+| **KP16 Ten-minute onboarding** | End-to-end onboarding path for Exchange, Register and SME across the four apps; measurement of time per step; hand-off by QR from desktop | At least 90% of test users with a chip passport or a digital ID finish P2 (or the provisional P1) within 10 minutes on a mid-range phone, measured in a usability test with consenting testers; failures are listed per step | Timed usability sessions; per-step telemetry that contains no personal data |
 
 ---
 
@@ -988,48 +1143,27 @@ synthetic or from official test vectors).
 
 ### 13.1 For the founder
 
-**F1. K2 open path: people with neither A nor B.** Options found, with risks:
+**Answered on 2026-12-06 (§1.4).** F1 (path O5 now; O2 and O3 later), F3 to F13 and D1 to D5. The options
+table for the K2 open path is kept as the record of what was weighed:
 
 | Option | How | Strength | Risks |
 |---|---|---|---|
-| **O1. No path** | Only A or B; others cannot get P1. | Strongest; simplest. | Excludes people without a chip passport and without a government digital credential: in Brazil, anyone without a passport and outside Google's ID pass, many older and lower-income users. Commercial reach. |
-| **O2. Signed national-ID barcode/QR + C** | Verify a signature carried by the document itself, then C against the document photo: Brazil CIN QR (signed by MJSP, validated by the official app; §2.1), Argentina DNI QR; others by adapter. | Cryptographic for the data; offline. | Whether the CIN QR format and public key are usable by third parties is **NOT CONFIRMED**; the QR may not hold a portrait, so C would compare with a photo of the card (weaker); a valid QR can be copied onto a fake card (it proves the data, not the plastic). |
-| **O3. Government database check + C** | Brazil SERPRO Datavalid (biographic and biometric validation against government records), Argentina RENAPER SID. | Strong against forged documents; face compared with the government's own photo. | **Paid per use** (§10); only after the legal audit; country by country; the database is outside our control and availability varies; LGPD basis for sharing the selfie with a processor. |
-| **O4. Platform-issued ID** | Google Wallet ID pass (from a passport, issued by Google, IACA entry for Brazil and others; §2.5); Apple Digital ID (US passport). | Uses A technically; covers people with a chip passport but no NFC-capable app flow. | The issuer is a platform, not a state: is it "a government digital credential" under K2? Only helps people who already have a passport (they could use B). |
-| **O5. Photo of document + C, restricted band** | Classic photo + selfie with our own document-forensics checks; capped band ("verified, limited"), manual review. | Universal. | Forged documents, screen replays and injection; high manual-review load; regulators may not accept it as sufficient for higher levels. |
-| **O6. In-person / assisted** | Partner locations or video call with an agent. | Human check. | Cost, scale, staff; deepfake risk on video calls. |
+| O1. No path | Only A or B; others cannot get P1. | Strongest; simplest. | Excludes people without a chip passport and without a government digital credential. **Not chosen.** |
+| O2. Signed national-ID barcode/QR + C | Verify a signature carried by the document, then C against the document photo (Brazil CIN QR; Argentina DNI QR; others by adapter). | Cryptographic for the data; offline. | CIN QR format and key for third parties **NOT CONFIRMED**; a valid QR can be copied onto a fake card. **Later, after the key is confirmed (F1).** |
+| O3. Government database + C | Brazil SERPRO Datavalid; Argentina RENAPER SID. | Strong against forged documents. | **Paid per use**; country by country. **Later, after the legal audit (F1).** |
+| O4. Platform-issued ID | Google ID pass, Apple Digital ID. | Uses A technically. | Issuer is a platform, not a state. **Accepted as path A, capped at P2 (F9).** |
+| O5. Photo of document + C | Own document-forensics checks, selfie, manual review. | Universal. | Forgeries and injection; heavy review load. **Chosen now, native app only, level P1 (F1).** |
+| O6. In person / video call | Partner locations or an agent. | Human check. | Cost, scale, deepfake risk. Not chosen. |
 
-Recommendation for the decision: **O1 at launch, O2 for Brazil CIN once its QR key is confirmed
-(KP7), O3 as the paid extension after the legal audit, O5 never above the limited band.**
+**Still open for the founder:**
+- **F2 numbers:** every `[FD-...]` placeholder of §5.1 (limits, the warning percentage, validity and refresh
+  periods, provisional-P1 limits and expiry), after the legal opinion.
+- **Vault country (L8):** Brazil, the United States, or a neutral country such as Switzerland. Not decided.
+- **Rent and Sybil cost (pre-mainnet D2)** now that the Wallet has no KYC (§13.3 C7).
+- **Whether a minor may ever use Exchange, Register or SME** (L17), and the mechanism at 18 (L18).
+- **Which freeze orders Niara accepts and through which channel** (L19, L20) once the legal opinion is in.
 
-**F2. K4 limits:** every `[FD-...]` placeholder in §5.1, the warning percentage, and the validity
-periods per level.
-
-**F3. Sub-cap band:** cap "PA only" chip verifications and web-captured C at the limited band?
-
-**F4. Web capture:** accept C from the web at all (limited band only), or always hand off to the phone?
-
-**F5. Jurisdiction on-chain:** §5.3 option (a) none (recommended) or (b) `jurisdiction_class`.
-
-**F6. PEPs:** accept PEP customers (with P3) or decline them?
-
-**F7. Uniqueness vs K8:** keep no face template (cannot detect one face with two genuine documents) or
-keep a template for de-duplication if the legal audit allows it?
-
-**F8. UBO threshold:** 10% everywhere (recommended) or per jurisdiction?
-
-**F9. O4:** do platform-issued IDs (Google ID pass, Apple Digital ID) count as path A?
-
-**F10. ICAO master list:** ask ICAO for written permission for commercial use as a second source, or
-rely on the BSI list alone?
-
-**F11. Seeker priority:** ship the dApp Store build in the first release, or after iOS and Play?
-
-**F12. Countries refused** (high-risk jurisdictions, sanctioned countries) at launch.
-
-**F13. Minimum age** for an account (and whether minors are out of scope entirely).
-
-### 13.2 For the legal audit (Dr. Rafael Packer)
+### 13.2 For the legal audit (Dr. Rafael Packer; legal opinion of Dr. Ari Bertoldo Peters and FGV)
 
 | # | Question |
 |---|---|
@@ -1046,7 +1180,30 @@ rely on the BSI list alone?
 | L11 | Appointment of the encarregado (DPO); records of processing (LGPD art. 37); RIPD (art. 38) sign-off; ANPD incident-notice deadlines. |
 | L12 | Automated rejection and LGPD art. 20 review; tipping-off limits on what the user is told (Lei 13.810 art. 9; COAF reporting confidentiality). |
 | L13 | Argentina: PSAV registration status needed before serving Argentine residents; RENAPER SID terms; Ley 25.326 cross-border rules. |
-| L14 | EURCV "Permitted Transferee" (unified-account L1) and whether it requires a jurisdiction check on-chain (§5.3). |
+| L14 | **VOID** (2026-12-06): EURCV was removed from Niara, so the "Permitted Transferee" question no longer applies here. |
+| L15 | **Minors:** representation and assistance under the Civil Code, the ECA, LGPD art. 14 (children's and adolescents' data), and the equivalent rules in other countries; who may consent to what at 8 to 17; consent to biometrics of a minor. |
+| L16 | **Proof of the guardian link worldwide:** birth certificate, custody or guardianship decision, what each country issues, how to verify it, and what to do when parents disagree. |
+| L17 | **Minors on Exchange, Register and SME:** whether they may be customers at all, and suitability rules if so. |
+| L18 | **Automatic independence at 18:** whether the account may become independent without a fresh act of the person, and whether the end date (and so the date of birth) may be on-chain; which law (the minor's, the guardian's, the wallet's) decides the age. |
+| L19 | **Which bodies really have legal power to order a freeze;** "proven illegal activity" vs the immediate effect of UN sanctions (Lei 13.810); who decides; Niara's liability to third parties for freezing, and for not freezing. |
+| L20 | **Formal agreements with stablecoin issuers** (Tether, Circle, the BRS issuer) and how Niara forwards and authenticates an order; what the issuers will do on a Niara request. |
+| L21 | **No proof of address and tax self-certification** vs Circular 3.978, FATCA and CRS: is declaration enough, and what verification is expected on the declared tax identification numbers? |
+| L22 | **Provisional P1 access** to meet the 10-minute target while manual review or KYB is pending: whether any access before the review ends is allowed, with what limits and for how long. |
+| L23 | **Closed tokens as securities (CVM):** whether a tokenised farm or similar is a security, and who is responsible for identifying all holders (Niara, the issuer, or both). |
+
+### 13.3 Conflicts created by the 2026-12-06 decisions
+
+Each conflict names the decision, the other rule, and a proposal. Proposals are not yet decisions.
+
+| # | Conflict | Proposal |
+|---|---|---|
+| C1 | **Multisig timelock vs immediate compliance.** The unified-account design puts every on-chain effect behind a multisig and a timelock (D1 of that document), but Lei 13.810 requires action "imediatamente ou dentro de algumas horas". | **Freeze by the multisig without timelock; unfreeze and everything else with the timelock;** the order's hash is recorded on-chain with the freeze. The program audit checks that the no-timelock path can only freeze, never move or release. |
+| C2 | **10 minutes (D1) vs manual review (F1, O5) and KYB.** Manual review of a document photo and a company's documents cannot finish in 10 minutes. | A **provisional P1** with the lowest limits and a short expiry while review or KYB runs; **KYB in 10 minutes only where the registry is electronic** (for example Brazil's CNPJ data, UK Companies House, GLEIF); L22 asks whether even provisional access is allowed. |
+| C3 | **"Proven illegal activity" vs immediate UN sanctions (D3).** Niara freezes only on an order, but UN designations take effect by law without a court. | A confirmed **UN-list** match counts as an order by operation of law (Lei 13.810 art. 6); every other list needs an order from a body with power (L19). Until legal answers, non-UN matches stop at hold-and-escalate (§8.5). |
+| C4 | **Freezable tokens and stablecoins vs the self-custody promise.** The Wallet is self-custodial, but ecosystem tokens can be frozen by the multisig and stablecoins by their issuers (unified-account §10: all five mainnet tokens have a freeze authority). | **Disclosure in the Wallet's and each token's terms, before use**; the app shows per currency who can freeze it. The promise is worded as "Niara cannot move your funds" and not "no one can freeze them". |
+| C5 | **Guardian control vs self-custody, and minors' biometrics.** A guardian role in the Wallet program and an automatic release at 18 need an authority that is not the user's passkey; biometrics of minors are sensitive data of a person with reduced capacity. | A **guardian role in the Wallet program, subject to the program audit**; the release at 18 by a Niara-held authority is the narrowest possible (only releases a role, never moves funds). **Minors' biometrics only if indispensable** (L15); prefer the guardian's verification and the document, without a minor's selfie. |
+| C6 | **No proof of address (D2) vs Circular 3.978.** Circular 3.978 expects customer qualification data that the founder wants self-certified. | Self-certification with consistency checks (declared residence vs document country), refresh prompts and a review flag; L21 asks whether this meets Circular 3.978, FATCA and CRS. |
+| C7 | **D1 (Wallet has no KYC) vs gate A and the rent cost.** unified-account §5.5 step 3 and program-v2-spec §15.2 let the relayer create the Wallet only after KYC (gate A); pre-mainnet D2 relied on that for the Sybil cost of rent paid by Niara. | Remove gate A from the design (done in §11.1 of this document); the earlier documents need a separate edit. The rent cost needs its own decision: user deposit, a small fee, a daily creation cap per device, or sponsorship only after P1. |
 
 ---
 
@@ -1057,10 +1214,10 @@ Draft structure following LGPD art. 38 (RIPD) and GDPR art. 35; to be completed 
 1. **Controller and encarregado:** Niara (entity to be named); encarregado to be appointed (L11).
 2. **Processing described:** identity verification of persons and entities; screening; levels;
    attestation; review and appeal (§4).
-3. **Data categories:** identification data, identifiers, address and declarations (P2+), **sensitive:
+3. **Data categories:** identification data, identifiers, **declared address and tax identification numbers (D2)**, guardian link and consent for minors (D4), declarations (P2+), **sensitive:
    biometric data** (portrait, selfie frames, transient embeddings), entity and ownership data,
    screening results, audit logs (§6.2).
-4. **Data subjects:** customers (persons), UBOs and representatives of customer entities, persons on
+4. **Data subjects:** customers (persons), **minors aged 8 to 17 and their guardians (D4)**, UBOs and representatives of customer entities, persons on
    sanctions/PEP lists (list data only).
 5. **Purposes and legal bases:** compliance with AML/CFT duties (LGPD art. 7 II and art. 11 II "a"),
    fraud prevention in identification (art. 11 II "g"), contract performance for the wallet service
@@ -1071,7 +1228,7 @@ Draft structure following LGPD art. 38 (RIPD) and GDPR art. 35; to be completed 
    authorities on legal request; no data to agents or the hosted connector.
 8. **International transfers:** per vault location (L8).
 9. **Retention:** `[LEGAL]` per field (§6.2), crypto-shredding at the end.
-10. **Risks to data subjects** (likelihood × severity, before and after mitigation): vault breach;
+10. **Risks to data subjects** (including those of minors and of a wrongful freeze) (likelihood × severity, before and after mitigation): vault breach;
     insider misuse; wrongful rejection (exclusion); wrongful sanctions match (freezing an innocent
     person's access); biometric misuse; public linkage of wallet and KYC status; re-identification
     through the attestation.
@@ -1122,3 +1279,6 @@ Every item below is used in this document and must be checked before it becomes 
 | N32 | SAS support for in-place attestation updates | SAS repository and solana.com docs |
 | N33 | ICAO 9303 and ISO 18013-5 details used (not re-read) | icao.int; iso.org / free 18013 portal |
 | N34 | MP 2.200-2/2001 (ICP-Brasil) details used | planalto.gov.br |
+| N35 | Official URLs and machine-readable form of the FATF "call for action" list and of the UN, US (OFAC) and EU comprehensive sanctions programmes (F12); the exact FATF list title | fatf-gafi.org; main.un.org; ofac.treasury.gov; eur-lex.europa.eu |
+| N36 | Technical power of each stablecoin issuer to freeze on a third-party request, and each issuer's published law-enforcement process (D3, L20) | Each issuer's official terms and legal pages |
+| N37 | Whether the Token-2022 or SPL freeze authority of each Niara-ecosystem token can be held by the Niara multisig (D3) | The token's mint account and the program design |
