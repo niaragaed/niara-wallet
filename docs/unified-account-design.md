@@ -758,7 +758,7 @@ external firms.
 | P2 EVM accounts | 7 | Safe address derivation (published v1 parameters); counterfactual display; deploy on first outgoing on Base Sepolia (Circle Paymaster testnet v0.7) and Robinhood testnet; deploy the missing passkey contracts on HyperEVM testnet; self-hosted bundler; verifying paymaster prototype; device sync across chains | P0 (T3, T4, T10) |
 | P3 Tempo | 3 | Native passkey account on Moderato; sponsorship with a secp256k1 key; access-key limits; multi-signer (Moderato has it since 2026-11-24) | P0 (T5, T14) |
 | P4 Solana fees | 4 | Self-hosted Kora on devnet for `/c/` payers (USDT/USDC fee transfer); `relayer_fee` in the program (devnet upgrade); idempotent merchant ATA; Token-2022 + SPL Token mixed test | P0 (T10), T16, T17 |
-| P5 KYC and SAS | 3 | Devnet credential and schema; issuer service behind the (mock) provider webhook; attestation create and close; a check snippet for Register/Exchange/SME | P1 |
+| P5 KYC and SAS | 3 | Devnet credential and schema; issuer service behind the (mock) provider webhook; attestation create and close; a check snippet for Register/Exchange/SME. Own KYC/KYB design (K1 to K10, replaces the provider model of §5.5): [kyc-kyb-design.md](kyc-kyb-design.md) | P1 |
 | P6 Ecosystem specs | 2 | One change spec per repo (§9), with the exact routes and env vars, for later approval (other repos stay read-only now) | P1 |
 | Buffer | 2 | — | — |
 | **Total** | **28** | | |
