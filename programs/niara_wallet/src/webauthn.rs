@@ -138,8 +138,9 @@ pub fn base64url_32(input: &[u8; 32]) -> [u8; CHALLENGE_LEN] {
 /// - each signed message is authenticatorData || sha256(clientDataJSON);
 /// - for every assertion: clientDataJSON type, challenge
 ///   (== base64url(payload_hash), the same for all), no cross-origin; the
-///   origin is one of the config's pairs and authenticatorData's rpIdHash
-///   is that same pair's hash; UP and UV flags.
+///   (authenticatorData rpIdHash, clientDataJSON origin) pair is ONE of the
+///   config's pairs (never an rpId of one pair with the origin of another);
+///   UP and UV flags.
 ///
 /// Returns the distinct passkeys that approved, in precompile order.
 pub fn verify_owner_assertions(
@@ -189,10 +190,7 @@ pub fn verify_owner_assertions(
         let client = parse_client_data(&json)?;
         require!(client.typ == b"webauthn.get", WalletError::WrongClientDataType);
         require!(client.challenge == challenge, WalletError::ChallengeMismatch);
-        let rp = config
-            .relying_party(client.origin)
-            .ok_or(WalletError::OriginNotAllowed)?;
-        require!(auth[..32] == rp.rp_id_hash, WalletError::RpIdMismatch);
+        config.check_relying_party(&auth[..32], client.origin)?;
         let flags = auth[32];
         require!(flags & FLAG_UP != 0, WalletError::UserNotPresent);
         require!(flags & FLAG_UV != 0, WalletError::UserNotVerified);

@@ -737,7 +737,8 @@
       "name": "update_config",
       "docs": [
         "Admin only: replace the pairs and/or hand over the admin role. The",
-        "chain tag cannot change."
+        "chain tag cannot change. A config created with room for 4 pairs grows",
+        "to room for `MAX_RELYING_PARTIES` here, the admin paying the rent."
       ],
       "discriminator": [
         29,
@@ -752,6 +753,7 @@
       "accounts": [
         {
           "name": "admin",
+          "writable": true,
           "signer": true,
           "relations": [
             "config"
@@ -775,6 +777,10 @@
               }
             ]
           }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
         }
       ],
       "args": [
@@ -1003,7 +1009,7 @@
     {
       "code": 6001,
       "name": "InvalidRelyingParties",
-      "msg": "Relying parties: 1 to 4 (rpIdHash, origin) pairs, origins 1 to 96 bytes and unique"
+      "msg": "Relying parties: 1 to 8 (rpIdHash, origin) pairs, origins 1 to 96 bytes, no pair twice"
     },
     {
       "code": 6002,
@@ -1078,7 +1084,7 @@
     {
       "code": 6016,
       "name": "RpIdMismatch",
-      "msg": "rpIdHash does not match the relying party of this origin"
+      "msg": "No configured relying party pairs this origin with this rpIdHash"
     },
     {
       "code": 6017,
@@ -1807,7 +1813,7 @@
           {
             "name": "relying_parties",
             "docs": [
-              "1..=4 pairs, origins unique."
+              "1..=MAX_RELYING_PARTIES pairs, no pair twice."
             ],
             "type": {
               "vec": {
@@ -2131,8 +2137,10 @@
       "docs": [
         "One accepted WebAuthn context: an exact clientDataJSON `origin` and the",
         "sha256 of the relying party id the authenticator must have signed for.",
-        "An assertion is accepted only if its origin is listed and its",
-        "authenticatorData rpIdHash equals that same pair's hash."
+        "An assertion is accepted only if ONE configured pair has both its origin",
+        "and its authenticatorData rpIdHash (`Config::check_relying_party`). An",
+        "origin may appear in several pairs (one per rpId it serves) and an rpId",
+        "in several pairs (one per origin); the same pair never twice."
       ],
       "type": {
         "kind": "struct",

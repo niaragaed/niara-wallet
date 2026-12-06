@@ -74,7 +74,8 @@ this repository is public" (`src/lib/auth/resolveSocio.ts`), and this document f
 - The rpId for any `*.niaraglobal.com` page is `niaraglobal.com` (`app/src/lib/config.ts:31-33`).
   The program accepts only the origins in its config: `https://wallet.niaraglobal.com` and
   `http://localhost:3000` (`app/src/lib/config.ts:38`, program-v2-spec §1: 1 to 4 (rpIdHash, origin)
-  pairs, checked on every assertion).
+  pairs, checked on every assertion; 1 to 8 pairs unique on the pair after W5, program-v2-spec
+  §15.8).
 - The browser keeps only public data in `localStorage`: wallet address, passkey public key and
   credential id (`app/src/lib/session.ts:1`). Each owner action is a fresh passkey assertion; the
   charges session key is a non-extractable WebCrypto P-256 key (program-v2-spec §15.6).
@@ -342,6 +343,16 @@ by not sharing the passkey with the other apps (§5.2):
   adding the T1 pair: refused with 6001. Nothing was sent. The app is ready for either fix: a new
   passkey takes `wallet.niaraglobal.com` only once the config accepts it on the page's origin
   (`acceptedRpIds` in `app/src/lib/config.ts`), and every device keeps its own rpId.
+  **Program change (2026-12-06, W5, not yet deployed):** relying parties are now unique on the
+  (rpId, origin) PAIR, with up to 8 pairs, and an assertion must match ONE pair (program-v2-spec
+  §15.8). The T1 config is then `(localhost, http://localhost:3000)`, `(niaraglobal.com,
+  https://wallet.niaraglobal.com)`, `(wallet.niaraglobal.com, https://wallet.niaraglobal.com)`.
+  An existing-wallet passkey (`niaraglobal.com`) and a new one (`wallet.niaraglobal.com`) both pass
+  on the wallet origin, and neither rpId passes with the other pair's origin. The config account
+  grows from 609 to 1,129 bytes on that update, the admin paying any rent (none on devnet: the
+  account already holds enough). Order: upgrade the program, then run
+  `scripts/t1-config-update.ts`, which simulates the update only once the new binary is live. Then
+  the admin sends it, which is the founder's call.
 - Mainnet starts fresh (M1, recommended) with only the `wallet.niaraglobal.com` pair.
 - Related Origin Requests are **not** used. They are for other domains, and Firefox is "still
   considering the feature" ([web.dev](https://web.dev/articles/passkey-related-origin-requests)).
@@ -726,7 +737,7 @@ addresses page.
 
 | # | Decision | Kind | Recommendation | Section |
 |---|---|---|---|---|
-| T1 | rpId for new wallets | founder decision | `wallet.niaraglobal.com`, passkeys used only on the wallet origin; devnet wallets keep `niaraglobal.com` through a second config pair | §5.1 |
+| T1 | rpId for new wallets | founder decision | `wallet.niaraglobal.com`, passkeys used only on the wallet origin; devnet wallets keep `niaraglobal.com` through a second config pair on the same origin (needs the W5 program upgrade, program-v2-spec §15.8) | §5.1 |
 | T2 | How the other apps log in | code decision | Wallet as identity provider: authorization code + PKCE, per-app `__Host-` cookies, server-side sessions in Upstash | §5.2 |
 | T3 | EVM account implementation | founder decision | Safe 1.4.1 + Safe4337Module 0.3.0 (EntryPoint v0.7) + Safe passkey 0.2.1; no EIP-7702 | §3.2 |
 | T4 | EVM daily allowance | founder decision | (a) none at first (every transfer needs the threshold), then (b) a Niara module audited with the program, before EVM agents | §3.2 |

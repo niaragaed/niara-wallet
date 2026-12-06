@@ -10,7 +10,9 @@ pub const DELEGATION_SEED: &[u8] = b"delegation";
 pub const DEVICE_HISTORY_SEED: &[u8] = b"device_history";
 
 pub const MAX_PASSKEYS: usize = 4;
-pub const MAX_RELYING_PARTIES: usize = 4;
+/// Most (rpId, origin) pairs a config holds: web origins plus the native
+/// apps' (Play, Solana dApp Store, iOS: docs/kyc-kyb-design.md §7.3).
+pub const MAX_RELYING_PARTIES: usize = 8;
 pub const MAX_ORIGIN_LEN: usize = 96;
 pub const MAX_CHAIN_TAG_LEN: usize = 32;
 pub const MAX_AGENT_MINTS: usize = 4;
@@ -39,8 +41,10 @@ pub const P256_COMPRESSED_LEN: usize = 33;
 
 /// One accepted WebAuthn context: an exact clientDataJSON `origin` and the
 /// sha256 of the relying party id the authenticator must have signed for.
-/// An assertion is accepted only if its origin is listed and its
-/// authenticatorData rpIdHash equals that same pair's hash.
+/// An assertion is accepted only if ONE configured pair has both its origin
+/// and its authenticatorData rpIdHash (`Config::check_relying_party`). An
+/// origin may appear in several pairs (one per rpId it serves) and an rpId
+/// in several pairs (one per origin); the same pair never twice.
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, PartialEq, Eq, InitSpace, Debug)]
 pub struct RelyingParty {
     /// sha256 of the rpId (e.g. "niaraglobal.com").
@@ -61,15 +65,40 @@ pub struct Config {
     /// signed owner payload; fixed at init.
     #[max_len(MAX_CHAIN_TAG_LEN)]
     pub chain_tag: String,
-    /// 1..=4 pairs, origins unique.
+    /// 1..=MAX_RELYING_PARTIES pairs, no pair twice.
     #[max_len(MAX_RELYING_PARTIES)]
     pub relying_parties: Vec<RelyingParty>,
     pub bump: u8,
 }
 
+/// Account size of configs created from now on (8 pairs of the longest
+/// origin). `update_config` grows a smaller config to it.
+pub const CONFIG_SPACE: usize = 8 + Config::INIT_SPACE;
+/// Account size of configs created when a config held at most 4 pairs (the
+/// devnet config until its first `update_config` under this version).
+pub const LEGACY_CONFIG_SPACE: usize =
+    8 + 32 + 4 + MAX_CHAIN_TAG_LEN + 4 + 4 * RelyingParty::INIT_SPACE + 1;
+
 impl Config {
-    pub fn relying_party(&self, origin: &[u8]) -> Option<&RelyingParty> {
-        self.relying_parties.iter().find(|rp| rp.origin.as_bytes() == origin)
+    /// Accepts the assertion's (rpIdHash, origin) only if both belong to the
+    /// SAME configured pair; an rpIdHash of one pair with the origin of
+    /// another is refused. Errors: `OriginNotAllowed` when no pair has this
+    /// origin, `RpIdMismatch` when pairs have it but none with this rpIdHash.
+    pub fn check_relying_party(&self, rp_id_hash: &[u8], origin: &[u8]) -> Result<()> {
+        let mut origin_known = false;
+        for rp in &self.relying_parties {
+            if rp.origin.as_bytes() == origin {
+                if rp.rp_id_hash[..] == *rp_id_hash {
+                    return Ok(());
+                }
+                origin_known = true;
+            }
+        }
+        if origin_known {
+            err!(crate::error::WalletError::RpIdMismatch)
+        } else {
+            err!(crate::error::WalletError::OriginNotAllowed)
+        }
     }
 }
 

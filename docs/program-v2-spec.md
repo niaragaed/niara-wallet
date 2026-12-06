@@ -43,11 +43,15 @@ and `agent_transfer` (agent path) (`lib.rs:30-79`).
 
 **Config and admin.**
 - `init_config` may only be sent by the program's upgrade authority (`instructions/config.rs:24`).
-  It sets the chain tag, fixed afterwards (`instructions/config.rs:69`, `state.rs:43-46`), and
-  1 to 4 (rpIdHash, origin) pairs (`state.rs:47-49`).
-- `update_config` is signed by `config.admin` (`instructions/config.rs:34`). It replaces the
+  It sets the chain tag, fixed afterwards, and 1 to `MAX_RELYING_PARTIES` = 8 (rpIdHash, origin)
+  pairs (`state.rs:15`, `state.rs:49-55`), unique on the PAIR: one origin may serve several rpIds
+  and one rpId several origins, the same pair never twice (`instructions/config.rs:51`). Until W5
+  (§15.8) the limit was 4 pairs with unique origins.
+- `update_config` is signed by `config.admin` (`instructions/config.rs:42`). It replaces the
   relying parties and can hand the admin role to any key in the same call
-  (`instructions/config.rs:80-87`). There is no delay and no second signer.
+  (`instructions/config.rs:96`). There is no delay and no second signer. A config created with
+  room for 4 pairs grows here to `CONFIG_SPACE` (1,129 bytes), the admin paying any extra rent
+  (`instructions/config.rs:43`, §15.8).
 - So one key can change which origins passkeys are accepted from, immediately. It cannot sign for
   a wallet (`state.rs:36-38`), but it can lock every user out of the web app (liveness).
 
@@ -70,8 +74,10 @@ paying the extra rent (`instructions/execute.rs:76-81`, `instructions/execute.rs
   exactly one `execute` in the transaction (`webauthn.rs:145-233`, `webauthn.rs:230`), with
   self-contained signature offsets (`webauthn.rs:242-270`); each signer must be a passkey of the
   wallet (`webauthn.rs:166`) and distinct (`webauthn.rs:167-169`); clientDataJSON type,
-  challenge, origin, rpIdHash, UP and UV flags and no cross-origin (`webauthn.rs:190-199`;
-  `topOrigin` is refused, `webauthn.rs:331`);
+  challenge, UP and UV flags and no cross-origin (`webauthn.rs:190-197`; `topOrigin` is
+  refused); the (authenticatorData rpIdHash, clientDataJSON origin) pair must be ONE configured
+  pair, never an rpId of one pair with the origin of another (`Config::check_relying_party`,
+  `state.rs:87`, called at `webauthn.rs:193`);
 - requires the action's approvals (`instructions/execute.rs:60-63`, rules in
   `actions.rs:108-131`): protected actions need the threshold (`actions.rs:115-120`); revoking an
   agent or a delegate and payment keys need one (`actions.rs:121-124`); a transfer needs the
@@ -916,3 +922,62 @@ chargeable, payable as a charge, or shown as a charge currency.
   charge above its currency's limit.
 - **Agents.** The MCP `create_charge` takes a `currency` (default USDT); an agent's per-payment
   maximum and daily cap stay per mint, as the program keeps them.
+
+### 15.8 Relying parties keyed by the (rpId, origin) pair (W5, 2026-12-06)
+
+**Why.** T1 (unified-account-design §5.1) gives new wallets the rpId `wallet.niaraglobal.com` while
+existing wallets keep `niaraglobal.com`, both on `https://wallet.niaraglobal.com`. The program kept
+one rpId per origin, so the devnet simulation of that config update failed with
+`InvalidRelyingParties` (6001). Native apps (Play, Solana dApp Store, iOS: kyc-kyb-design §7.3) add
+origins of their own, so 4 pairs are not enough either.
+
+**Rules (program).**
+- A config holds 1 to `MAX_RELYING_PARTIES` = 8 pairs (`state.rs:15`). Each origin is 1 to 96
+  bytes. Pairs are unique as PAIRS: `(niaraglobal.com, https://wallet.niaraglobal.com)` and
+  `(wallet.niaraglobal.com, https://wallet.niaraglobal.com)` can coexist, but no pair can appear
+  twice (`InvalidRelyingParties`, 6001).
+- An assertion is accepted only if its (rpIdHash from authenticatorData, origin from
+  clientDataJSON) equals one configured pair (`Config::check_relying_party`). The two halves are
+  never matched against independent sets. With the pairs (A, O1), (B, O1) and (C, O2), the
+  assertion (C, O1) is refused even though C and O1 are both configured. Errors keep their codes:
+  `OriginNotAllowed` (6022) when no pair has the origin, `RpIdMismatch` (6016) when pairs have the
+  origin but none has this rpIdHash.
+- `ClientDataJson::Compact { origin: n }` still names pair `n`, whose origin is put into the
+  rebuilt clientDataJSON. The check then runs on the rebuilt bytes like any other. With two pairs
+  on one origin, either number gives the same bytes. The client keeps using the first pair with
+  the page's origin.
+
+**Migration of the existing config.** The devnet config
+(`ASijCij4LL39FnWPjYSUorwuikBgrkSwYJPHGVGmvasA`) was created at 609 bytes (`LEGACY_CONFIG_SPACE`,
+room for 4 pairs). It stays readable as it is: every `execute` keeps working before any update.
+The first `update_config` grows it to `CONFIG_SPACE` = 1,129 bytes (Anchor `realloc`, payer the
+admin, who is now a writable signer; the system program is a new third account). The pairs the
+update passes replace the stored ones, so the update keeps the existing pairs by passing them
+first, unchanged (`scripts/t1-config-update.ts` does). Chain tag, admin (unless handed over) and
+bump are untouched. The admin pays only if the config's lamports are below the rent for 1,129
+bytes. On devnet (queried 2026-12-06) the config holds 3,743,960 lamports and the rent for 1,129
+bytes is 3,236,775, so the growth costs the admin nothing beyond the fee. Later updates do not
+grow it again. New configs are created at 1,129 bytes. Tests: `tests/test_relying_parties.rs`
+replays the real devnet account bytes (fixture `devnet_config_legacy.b64`, admin replaced).
+
+**Cost.** Worst case measured in LiteSVM (`worst_case_compute_units`): a full config of
+longest-length origins alike up to their last characters, a wallet with 4 passkeys, every
+assertion matching the LAST pair, `execute TransferSol`.
+
+| | 1 assertion (Raw) | 4 assertions (Compact) |
+|---|---|---|
+| Before (deployed binary, 4 pairs) | 16,820 CU | 29,763 CU |
+| After (8 pairs) | 18,235 CU | 31,598 CU |
+
+**Binary and upgrade cost (prepared, not deployed).** Built with `scripts/build.sh` on Agave
+4.1.2. 623,056 bytes, sha256
+`b4177962f8a9422b8b5f5346d2824a374d3cb25bdd073486e745205341e705ac`. The devnet ProgramData holds
+610,512 bytes, so the upgrade needs `solana program extend` by **12,544 bytes**: ProgramData rent
+1,572,513,875 → 1,604,814,675 lamports, so **0.0323008 SOL** locked. The write buffer
+(37 + 623,056 bytes) holds **1.604794075 SOL** while it exists, refunded when the upgrade
+completes. Rent queried on devnet on 2026-12-06.
+
+**After the upgrade.** `scripts/t1-config-update.ts` builds the `update_config` that keeps the
+two devnet pairs and appends `(wallet.niaraglobal.com, https://wallet.niaraglobal.com)`. It
+simulates the update only once the upgraded binary is live and never sends it.
+

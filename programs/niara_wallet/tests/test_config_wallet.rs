@@ -3,7 +3,7 @@ mod common;
 
 use anchor_lang::solana_program::system_program;
 use common::*;
-use niara_wallet::{accounts, error::WalletError, instruction};
+use niara_wallet::{accounts, error::WalletError, instruction, CONFIG_SPACE, MAX_ORIGIN_LEN, MAX_RELYING_PARTIES};
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 
@@ -76,15 +76,20 @@ fn init_config_validates_relying_parties() {
     for bad in [
         vec![],
         vec![rp(RP_ID, "")],
-        // One origin cannot map to two rpIds.
-        vec![rp(RP_ID, ORIGIN), rp(RP_ID_2, ORIGIN)],
-        vec![rp(RP_ID, &"a".repeat(97))],
-        (0..5).map(|i| rp(RP_ID, &format!("https://{i}.test"))).collect(),
+        // The same pair twice.
+        vec![rp(RP_ID, ORIGIN), rp(RP_ID_2, ORIGIN_2), rp(RP_ID, ORIGIN)],
+        vec![rp(RP_ID, &"a".repeat(MAX_ORIGIN_LEN + 1))],
+        (0..=MAX_RELYING_PARTIES).map(|i| rp(RP_ID, &format!("https://{i}.test"))).collect(),
     ] {
         assert_wallet_err(env.init_config(&admin, CHAIN_TAG, bad), WalletError::InvalidRelyingParties);
     }
-    // The same rpId may serve several origins.
-    assert_ok(env.init_config(&admin, CHAIN_TAG, vec![rp(RP_ID, ORIGIN), rp(RP_ID, "https://niaraglobal.com")]));
+    // The same rpId may serve several origins and the same origin several
+    // rpIds, up to MAX_RELYING_PARTIES pairs.
+    let mut full = vec![rp(RP_ID, ORIGIN), rp(RP_ID_2, ORIGIN), rp(RP_ID, "https://niaraglobal.com")];
+    full.extend((full.len()..MAX_RELYING_PARTIES).map(|i| rp(RP_ID, &format!("https://{i}.test"))));
+    assert_ok(env.init_config(&admin, CHAIN_TAG, full.clone()));
+    assert_eq!(env.config().relying_parties, full);
+    assert_eq!(env.svm.get_account(&config_pda()).unwrap().data.len(), CONFIG_SPACE);
 }
 
 #[test]
@@ -106,29 +111,18 @@ fn init_config_only_once() {
     assert_failed_at(env.init_config(&admin, CHAIN_TAG, default_rps()), 0);
 }
 
-fn update_ix(
-    admin: &solana_keypair::Keypair,
-    relying_parties: Vec<niara_wallet::RelyingParty>,
-    new_admin: anchor_lang::prelude::Pubkey,
-) -> anchor_lang::solana_program::instruction::Instruction {
-    ix(
-        accounts::UpdateConfig { admin: admin.pubkey(), config: config_pda() },
-        instruction::UpdateConfig { relying_parties, new_admin },
-    )
-}
-
 #[test]
 fn update_config_admin_only() {
     let mut env = Env::new();
     let stranger = Keypair::new();
     env.svm.airdrop(&stranger.pubkey(), 1_000_000_000).unwrap();
-    let i = update_ix(&stranger, vec![rp("evil.test", "https://evil.test")], stranger.pubkey());
+    let i = update_config_ix(&stranger, vec![rp("evil.test", "https://evil.test")], stranger.pubkey());
     assert_failed_at(env.send(&[i], &[&stranger]), 0);
     assert_eq!(env.config().admin, env.admin.pubkey());
 
     let admin = env.admin.insecure_clone();
     let new_admin = Keypair::new();
-    let i = update_ix(&admin, vec![rp(RP_ID, ORIGIN)], new_admin.pubkey());
+    let i = update_config_ix(&admin, vec![rp(RP_ID, ORIGIN)], new_admin.pubkey());
     assert_ok(env.send(&[i], &[&admin]));
     let c = env.config();
     assert_eq!(c.admin, new_admin.pubkey());
@@ -141,7 +135,7 @@ fn update_config_admin_only() {
 fn update_config_validates_relying_parties() {
     let mut env = Env::new();
     let admin = env.admin.insecure_clone();
-    let i = update_ix(&admin, vec![], admin.pubkey());
+    let i = update_config_ix(&admin, vec![], admin.pubkey());
     assert_wallet_err(env.send(&[i], &[&admin]), WalletError::InvalidRelyingParties);
     assert_eq!(env.config().relying_parties, default_rps());
 }

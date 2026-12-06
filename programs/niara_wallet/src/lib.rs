@@ -39,7 +39,8 @@ pub mod niara_wallet {
     }
 
     /// Admin only: replace the pairs and/or hand over the admin role. The
-    /// chain tag cannot change.
+    /// chain tag cannot change. A config created with room for 4 pairs grows
+    /// to room for `MAX_RELYING_PARTIES` here, the admin paying the rent.
     pub fn update_config(
         ctx: Context<UpdateConfig>,
         relying_parties: Vec<RelyingParty>,

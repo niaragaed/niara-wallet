@@ -25,7 +25,7 @@ import {
   walletPda,
   type WalletAction,
 } from "../src/program.ts";
-import { deviceHistoryPda, expireDelegationIx, requiredApprovals, validatePolicy, type ApprovalPolicy } from "../src/program.ts";
+import { MAX_RELYING_PARTIES, configPda, validateRelyingParties, deviceHistoryPda, expireDelegationIx, requiredApprovals, validatePolicy, type ApprovalPolicy } from "../src/program.ts";
 import { assertionMessage, clientDataArg, ownerInstructions, secp256r1Instruction } from "../src/webauthn.ts";
 import { Keypair, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 
@@ -332,6 +332,18 @@ test("instruction data matches Anchor's IDL coder", { skip: !existsSync(IDL_PATH
   const uc = await updateConfigIx({ admin: key(1), relyingParties: rps, newAdmin: key(2) });
   assert.equal(hex(uc.data), hex(coder.instruction.encode("update_config", { relying_parties: idlRps, new_admin: key(2) })));
   await assert.rejects(initConfigIx({ admin: key(1), chainTag: "solana:devnet", relyingParties: [rps[0]!, rps[0]!] }));
+  // update_config: the admin pays any growth of the config, through the system program.
+  assert.deepEqual(
+    uc.keys.map((k) => [k.pubkey.toBase58(), k.isSigner, k.isWritable]),
+    [[key(1).toBase58(), true, true], [configPda().toBase58(), false, true], [SystemProgram.programId.toBase58(), false, false]],
+  );
+  // Unique on the (rpId, origin) pair: one origin with two rpIds is accepted, the same pair twice is not.
+  const t1 = await relyingParty("wallet.niaraglobal.com", "https://wallet.niaraglobal.com");
+  assert.equal(validateRelyingParties([...rps, t1]).length, 3);
+  assert.throws(() => validateRelyingParties([...rps, t1, t1]), /duplicate pair/);
+  const many = await Promise.all(Array.from({ length: MAX_RELYING_PARTIES + 1 }, (_, i) => relyingParty("niaraglobal.com", `https://${i}.test`)));
+  assert.equal(validateRelyingParties(many.slice(0, MAX_RELYING_PARTIES)).length, 8);
+  assert.throws(() => validateRelyingParties(many), /1 to 8 relying parties/);
   const ex = await executeIx({
     payer: key(9), wallet: key(8), action: { kind: "setPolicy", threshold: 1, solDailyAllowance: 0n, allowances: [] },
     nonce: 0n, expiresAt: 0n, clientData: [{ raw: new Uint8Array() }],

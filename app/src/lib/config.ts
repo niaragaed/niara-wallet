@@ -39,9 +39,9 @@ export function rpIdForHost(hostname: string): string | null {
 // charges session: each device's rpId is kept in its session). The app gives the new rpId to a new
 // passkey only once the program config accepts it for the page's origin, so a wallet is never
 // created with a passkey the program would refuse.
-// Note (2026-12-06): the program keeps ONE rpId per origin (config.rs validate_relying_parties
-// refuses a duplicate origin), so the config cannot accept both rpIds on
-// https://wallet.niaraglobal.com without a program change; scripts/t1-config-update.ts shows it.
+// The deployed program (until the W5 upgrade) keeps ONE rpId per origin, so the devnet config cannot
+// yet accept both rpIds on https://wallet.niaraglobal.com. W5 makes pairs unique on (rpId, origin)
+// (program-v2-spec §15.8); scripts/t1-config-update.ts then adds the T1 pair.
 export const LEGACY_RP_ID = "niaraglobal.com";
 export const WALLET_RP_ID = "wallet.niaraglobal.com";
 

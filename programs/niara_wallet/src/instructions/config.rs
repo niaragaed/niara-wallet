@@ -9,7 +9,7 @@ pub struct InitConfig<'info> {
     #[account(
         init,
         payer = admin,
-        space = 8 + Config::INIT_SPACE,
+        space = CONFIG_SPACE,
         seeds = [CONFIG_SEED],
         bump
     )]
@@ -28,11 +28,24 @@ pub struct InitConfig<'info> {
     pub system_program: Program<'info, System>,
 }
 
+/// A config created when it held at most 4 pairs (`LEGACY_CONFIG_SPACE`)
+/// grows here to `CONFIG_SPACE`, the admin paying the extra rent; its
+/// fields, pairs included, are read as they are and kept unless replaced.
 #[derive(Accounts)]
 pub struct UpdateConfig<'info> {
+    #[account(mut)]
     pub admin: Signer<'info>,
-    #[account(mut, seeds = [CONFIG_SEED], bump = config.bump, has_one = admin)]
+    #[account(
+        mut,
+        seeds = [CONFIG_SEED],
+        bump = config.bump,
+        has_one = admin,
+        realloc = CONFIG_SPACE,
+        realloc::payer = admin,
+        realloc::zero = false
+    )]
     pub config: Account<'info, Config>,
+    pub system_program: Program<'info, System>,
 }
 
 pub fn validate_relying_parties(rps: &[RelyingParty]) -> Result<()> {
@@ -40,11 +53,14 @@ pub fn validate_relying_parties(rps: &[RelyingParty]) -> Result<()> {
         !rps.is_empty() && rps.len() <= MAX_RELYING_PARTIES,
         WalletError::InvalidRelyingParties
     );
+    // Unique on the (rpIdHash, origin) PAIR: one origin may serve several
+    // rpIds (an old and a new one during a migration), one rpId several
+    // origins (web and native apps).
     for (i, rp) in rps.iter().enumerate() {
         require!(
             !rp.origin.is_empty()
                 && rp.origin.len() <= MAX_ORIGIN_LEN
-                && !rps[..i].iter().any(|o| o.origin == rp.origin),
+                && !rps[..i].iter().any(|o| o == rp),
             WalletError::InvalidRelyingParties
         );
     }

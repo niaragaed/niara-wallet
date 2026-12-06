@@ -58,6 +58,14 @@ pub fn default_rps() -> Vec<RelyingParty> {
     vec![rp(RP_ID, ORIGIN), rp(RP_ID_2, ORIGIN_2)]
 }
 
+/// `update_config` signed by `admin`, who also pays any growth of the config.
+pub fn update_config_ix(admin: &Keypair, relying_parties: Vec<RelyingParty>, new_admin: Pubkey) -> Instruction {
+    ix(
+        accounts::UpdateConfig { admin: admin.pubkey(), config: config_pda(), system_program: system_program::ID },
+        instruction::UpdateConfig { relying_parties, new_admin },
+    )
+}
+
 pub fn program_id() -> Pubkey {
     niara_wallet::ID
 }

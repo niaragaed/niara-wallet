@@ -15,7 +15,8 @@ export const EXECUTE_DOMAIN = new TextEncoder().encode("niara-wallet:execute:v2"
 /** Chain tag of the devnet deployment (stored in Config, part of every signed payload). */
 export const DEVNET_CHAIN_TAG = "solana:devnet";
 export const MAX_CHAIN_TAG_LEN = 32;
-export const MAX_RELYING_PARTIES = 4;
+/** Most (rpId, origin) pairs the program config holds. */
+export const MAX_RELYING_PARTIES = 8;
 export const MAX_ORIGIN_LEN = 96;
 
 /** The (rpId, origin) pairs planned for devnet: local development and production. */
@@ -512,16 +513,20 @@ export function validateChainTag(tag: string): string {
   return tag;
 }
 
-/** Same rule as the program: 1..=4 pairs, origins 1..=96 bytes and unique. */
+/**
+ * Same rule as the program: 1..=MAX_RELYING_PARTIES pairs, origins 1..=96 bytes, no (rpIdHash,
+ * origin) pair twice. An origin may appear with several rpIds and an rpId with several origins.
+ */
 export function validateRelyingParties(rps: readonly RelyingParty[]): readonly RelyingParty[] {
-  if (rps.length < 1 || rps.length > MAX_RELYING_PARTIES) throw new Error("1 to 4 relying parties");
+  if (rps.length < 1 || rps.length > MAX_RELYING_PARTIES) throw new Error(`1 to ${MAX_RELYING_PARTIES} relying parties`);
   const seen = new Set<string>();
   for (const rp of rps) {
     const len = enc.encode(rp.origin).length;
     if (len < 1 || len > MAX_ORIGIN_LEN) throw new Error(`origin length: ${rp.origin}`);
-    if (seen.has(rp.origin)) throw new Error(`duplicate origin: ${rp.origin}`);
     if (rp.rpIdHash.length !== 32) throw new Error("rpIdHash must be 32 bytes");
-    seen.add(rp.origin);
+    const key = `${Array.from(rp.rpIdHash, (b) => b.toString(16).padStart(2, "0")).join("")} ${rp.origin}`;
+    if (seen.has(key)) throw new Error(`duplicate pair: ${rp.origin}`);
+    seen.add(key);
   }
   return rps;
 }
@@ -555,7 +560,10 @@ export async function initConfigIx(p: {
   });
 }
 
-/** Admin only: replaces the relying parties and sets the admin. */
+/**
+ * Admin only: replaces the relying parties and sets the admin. The admin pays the rent when the
+ * config grows (a config created with room for 4 pairs grows to room for 8 on its first update).
+ */
 export async function updateConfigIx(p: {
   admin: PublicKey;
   relyingParties: readonly RelyingParty[];
@@ -568,7 +576,7 @@ export async function updateConfigIx(p: {
     .finish();
   return new TransactionInstruction({
     programId,
-    keys: [{ pubkey: p.admin, isSigner: true, isWritable: false }, w(configPda(programId))],
+    keys: [{ pubkey: p.admin, isSigner: true, isWritable: true }, w(configPda(programId)), r(SystemProgram.programId)],
     data: Buffer.from(data),
   });
 }
