@@ -1,10 +1,12 @@
 // Content-Security-Policy, built per request by src/proxy.ts with a fresh nonce.
-// connect-src is 'self' only: the browser reads the chain through the
+// connect-src is 'self' plus the exchange engine's origin when NEXT_PUBLIC_ENGINE_URL is set (the
+// passkey re-check after a device removal, lib/engine.ts). The browser reads the chain through the
 // same-origin /api/rpc proxy, so no RPC origin (HTTPS or WebSocket) is listed.
+import { engineConnectOrigins } from "../engine.ts";
 
-/** Extra connect-src origins: none. */
+/** Extra connect-src origins: the engine's, if configured. */
 export function connectOrigins(): string[] {
-  return [];
+  return engineConnectOrigins();
 }
 
 /**

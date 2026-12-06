@@ -6,6 +6,7 @@ import { configInfo, configOrigins, connection, fetchMint, fetchWallet, isNiaraW
 import { approvalPolicy, type WalletAccount } from "./accounts.ts";
 import { equalBytes, hex } from "./bytes.ts";
 import { COSIGN_TTL_SEC, CosignError, verifyCosign, type CosignRequest } from "./cosign.ts";
+import { recheckPasskeys } from "./engine.ts";
 import { getAssertion } from "./passkey.ts";
 import type { Session } from "./session.ts";
 import { associatedTokenAddress, createAtaIdempotentIx } from "./spl.ts";
@@ -82,7 +83,11 @@ async function submit(req: CosignRequest, before: TransactionInstruction[]): Pro
     origins,
     accounts: req.accounts,
   });
-  return relay([...before, pre, exec]);
+  const signature = await relay([...before, pre, exec]);
+  // A device was removed (the relayer returns once the transaction is confirmed): ask the exchange
+  // engine to cancel that passkey's resting orders now. Best effort, not awaited, never surfaced.
+  if (req.action.kind === "removePasskey") void recheckPasskeys(req.wallet);
+  return signature;
 }
 
 /**
