@@ -177,7 +177,7 @@ export const pt: Dictionary = {
     },
   },
   charges: {
-    notAccepted: "Moeda não aceita",
+    notAccepted: "Moeda não suportada",
     decimalsChanged: "As casas decimais do token mudaram desde esta cobrança; crie uma nova cobrança.",
     title: "Cobranças",
     intro: "Todas as cobranças criadas por você ou pelos seus agentes. Uma cobrança fica na blockchain e não expira: ela fecha quando é paga com o valor exato, ou quando é revogada. Pagar duas vezes é impossível.",
@@ -535,7 +535,7 @@ export const pt: Dictionary = {
     oldTitle: "Cobrança antiga: crie de novo",
     oldText: "Ela foi criada antes de as cobranças irem para a blockchain e não pode ser paga. Peça uma nova cobrança a quem enviou.",
     notAcceptedTitle: "Esta cobrança não pode ser paga aqui",
-    notAcceptedText: "Esta cobrança está num token que a Niara não aceita. Cobranças da Niara são em USDT, USDC, EURC, EURCV ou BRS. Peça uma nova cobrança a quem enviou.",
+    notAcceptedText: "Esta cobrança está num token que a Niara não aceita. Cobranças da Niara são em USDT, USDC, EURC ou BRS. Peça uma nova cobrança a quem enviou.",
     unavailableTitle: "Tente de novo em instantes",
     unavailableText: "Este servidor não conseguiu verificar a cobrança agora.",
     rateLimitedTitle: "Muitas solicitações",

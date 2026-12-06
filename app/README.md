@@ -7,7 +7,7 @@ The production URL is https://wallet.niaraglobal.com. Locally it runs on http://
 | Route | What it does |
 |---|---|
 | `/` | Onboarding: create a passkey, then the wallet and its test USDT account (through the relayer), then an optional payment key. A returning device signs in with its passkey. Once signed in: a balance for each charge currency (amounts as `US$ 1,234.50 USDC` in English, `US$ 1.234,50 USDC` in Portuguese; `€` and `R$` likewise), SOL, address, payment keys, the faucet (pick a test token) and activity. |
-| `/receive` | **Receive any amount**: the address QR (a transfer request with no amount and no reference). What arrives that way is a **deposit, not a charge**. **Charge** asks for an exact amount in one charge currency, picked with USDT and USDC first and EURC, EURCV and BRS under "Other currencies" (devnet test tokens): it is created **on-chain** (`create_charge` signed by this device's charges session key, or one passkey tap to open the session), shows its **transaction request** QR (built by `/api/pay`) and its `/c/<reference>` link, and shows Paid or Revoked from the chain. There is no transfer link for a charge. |
+| `/receive` | **Receive any amount**: the address QR (a transfer request with no amount and no reference). What arrives that way is a **deposit, not a charge**. **Charge** asks for an exact amount in one charge currency, picked with USDT and USDC first and EURC and BRS under "Other currencies" (devnet test tokens): it is created **on-chain** (`create_charge` signed by this device's charges session key, or one passkey tap to open the session), shows its **transaction request** QR (built by `/api/pay`) and its `/c/<reference>` link, and shows Paid or Revoked from the chain. There is no transfer link for a charge. |
 | `/charges` | The owner's charges. Each row's amount, token and state (Open, Paid, Revoked) come from the chain; the label and message come from the list and are shown only when they match the label hash on-chain. Revoke closes an open charge on-chain (session key, or one passkey tap); Remove hides a closed or old charge from the list. A charge from before charges moved on-chain shows "Old charge: create it again". |
 | `/pay` | Scan a QR, paste a `solana:` link or type a payment key. Review, confirm with the passkey, send through the relayer. Transaction requests are accepted only from this app's own `/api/pay` (wallet.niaraglobal.com). A Niara charge is read from the chain: an open one matching the link is paid with `PayCharge` (which closes it), a paid, revoked or old one is refused. |
 | `/contacts` | The owner's contacts: a name (at most 32 characters, no personal documents) and a Solana address or payment key, stored in Upstash keyed by wallet (`/api/charges/contacts`), readable only inside the charges session, and signed by the owner (session key or passkey); the browser shows only contacts whose signature verifies (`src/lib/contacts.ts`). Pay can pick a contact; a payment-key contact is resolved again first, and if it now points to another address than when it was saved (or to none), payment is blocked. The full address is always shown before sending. |
@@ -20,7 +20,7 @@ The production URL is https://wallet.niaraglobal.com. Locally it runs on http://
 | `/a/<id>` | A short link (8 characters) for an `/approve` or `/cosign` link: redirects to the full link while it is valid (at most 30 minutes), else says it expired. |
 | `POST /api/relay` | Fee relayer (see below). |
 | `GET/POST /api/pay` | Solana Pay transaction request for an on-chain test-USDT charge: builds `pay_charge` (see below). |
-| `POST /api/faucet` | `{ wallet, currency? }`: 100 of one devnet test token of the charge allowlist (USDT by default; USDC, EURC, EURCV, BRS), once per wallet per token per UTC day; 5 requests per IP per hour across all tokens. |
+| `POST /api/faucet` | `{ wallet, currency? }`: 100 of one devnet test token of the charge allowlist (USDT by default; USDC, EURC, BRS), once per wallet per token per UTC day; 5 requests per IP per hour across all tokens. |
 
 ## Payment keys: anti-phishing warnings
 
@@ -105,7 +105,7 @@ The browser never calls an RPC node: its chain reads go to the same-origin `POST
 | Name | Kind | Required | Notes |
 |---|---|---|---|
 | `RELAYER_SECRET_KEY` | **secret** | yes | Fee payer key, as a JSON array or base58. Devnet only. Keep about 1 devnet SOL on it. |
-| `FAUCET_SECRET_KEY` | **secret** | for the faucet | Holds the devnet test tokens (USDT, USDC, EURC, EURCV, BRS) and some SOL for the token accounts it opens. Never a mint authority. Fill it with `scripts/fund-faucet.ts`. |
+| `FAUCET_SECRET_KEY` | **secret** | for the faucet | Holds the devnet test tokens (USDT, USDC, EURC, BRS) and some SOL for the token accounts it opens. Never a mint authority. Fill it with `scripts/fund-faucet.ts`. |
 | `SOLANA_RPC_URL` | **secret** | **yes in production** | The only RPC URL of the app: relayer, faucet, `/api/pay` and the `/api/rpc` proxy the browser uses. A private endpoint (it may include an API key). Never `NEXT_PUBLIC_*`. Only when it is missing does the server fall back to `https://api.devnet.solana.com`, whose per-method rate limit returns 429. 429/5xx are retried with exponential backoff and jitter. |
 | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | **secret** | **yes in production** | Shared rate-limit counters, the short-link and charge stores, and the relayer's per-wallet lock. Vercel's Upstash integration sets `KV_REST_API_URL` and `KV_REST_API_TOKEN`, which work too. In production (`NODE_ENV=production`) without them every rate-limited route (`/api/relay`, `/api/faucet`, `/api/pay`, `/api/rpc`, `/api/short`, `/api/short/used`, `/api/charges/*`) and `/c`, `/a` answer 503: nothing falls back to one instance's memory. Only `next dev` and the local-validator e2e setup (`NIARA_ALLOW_LOCAL_VALIDATOR=1` with a 127.0.0.1 RPC) use memory. |
 | `NEXT_PUBLIC_USDT_MINT` | public | no | Default `8iWQ7VxYrkUv471vEoZ664eLwDzWinPiCJpRvcTUA24y`, the Exchange's mock USDT (Token-2022, 6 decimals). |
@@ -137,4 +137,4 @@ To fill the faucet, run this locally with a key that holds the test token or is 
 node app/scripts/fund-faucet.ts <source-keypair.json> --faucet <FAUCET public key> --token USDC --amount 1000 --sol 0.2 [--mint] --dry-run
 ```
 
-`--token` is USDT (default), USDC, EURC, EURCV or BRS. The transaction is always simulated; drop `--dry-run` to send.
+`--token` is USDT (default), USDC, EURC or BRS. The transaction is always simulated; drop `--dry-run` to send.

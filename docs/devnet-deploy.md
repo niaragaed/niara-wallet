@@ -274,9 +274,9 @@ the app print unlimited test tokens. The faucet only ever holds a balance.
 | EURCV | Niara test EURCV / NTEURCV | 2 | `EPAVUH15hz1Sk8pcFNiHuABZPPsQvSyMKGbwdKH8LCiT` | `3XjWT18DfNNre5UZieT3B9XfD7oJGgkTtabK38QbhdbmS7fdjZ88nBn4p4RAbnUMeBp5yPQCk5UcbBBRKjQBK7br` |
 | BRS | Niara test BRS / NTBRS | 6 | `3H1zXgUGagnDW34hpyQhwZPrYmN1SKN13W5RDQ92T9xy` | `X9QDkz3bVrHCDSedMVCTzL4QLqmDSHNXNB73rZ9xCmxr5VY4dmZuBgGogLf6g8fsDwGT5YH2XDdZTEkFs6psLE7` |
 
-The real EURCV (`DghpMkatCiUsofbTmid3M3kAbDTPqDwKiYHnudXeGG52`) is a **Token-2022** mint;
-its test mint is classic SPL Token, so devnet covers both token programs either way (the
-test USDT is Token-2022).
+**EURCV was removed from Niara on 2026-12-06**: its test mint stays on devnet but is in no
+allowlist (`app/src/lib/currencies.ts`), so the app and the connector never offer, create or pay
+an EURCV charge. An open EURCV charge shows as "unsupported currency" and can be revoked.
 
 Supply: 1,000,000 of each was minted to the app's faucet
 `Gm7SMw1rRJcozGB72T7842etA3JhjtUBnxre5BzgdwhN` (its token account created in the same

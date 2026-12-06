@@ -262,7 +262,7 @@ export function relay(instructions: TransactionInstruction[]): Promise<string> {
   return post("/api/relay", { instructions: instructions.map(toWire) });
 }
 
-/** 100 units of one devnet test token of the charge allowlist (`code`: USDT, USDC, EURC, EURCV or BRS). */
+/** 100 units of one devnet test token of the charge allowlist (`code`: USDT, USDC, EURC or BRS). */
 export function requestFaucet(wallet: PublicKey, code: CurrencyCode): Promise<string> {
   return post("/api/faucet", { wallet: wallet.toBase58(), currency: code });
 }

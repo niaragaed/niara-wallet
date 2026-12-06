@@ -145,7 +145,7 @@ test("the charge must exist and be open on chain, with the transaction's mint, a
 
 test("every allowlisted mint is accepted, on either token program, when the program is the mint's owner", async () => {
   const currencies = chargeCurrencies();
-  assert.deepEqual(currencies.map((c) => c.code), ["USDT", "USDC", "EURC", "EURCV", "BRS"]);
+  assert.deepEqual(currencies.map((c) => c.code), ["USDT", "USDC", "EURC", "BRS"]);
   for (const c of currencies) {
     for (const [program, other] of [[TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID], [TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID]] as const) {
       const payer = Keypair.generate();

@@ -1,7 +1,7 @@
 // W4: charges in several currencies (local validator only), with the devnet allowlist's mints cloned
 // by local-validator.sh. One owner wallet:
 //   - Home lists a balance for each charge currency, USDT and USDC first; the faucet hands out the
-//     test token picked, once per token per day, EURCV with its own 2 decimals;
+//     test token picked, once per token per day (EURCV was removed on 2026-12-06: no row, no faucet);
 //   - a classic-SPL USDC charge paid by an injected Wallet Standard wallet (signAndSendTransaction);
 //   - a classic-SPL EURC charge paid through the sign-only path: the wallet only signs and the page
 //     sends the bytes through /api/rpc (as Trezor and Ledger do);
@@ -18,7 +18,7 @@ import { TEST_WALLET_NAME, testWalletScript, withAuthenticator } from "./test-wa
 const RPC = process.env.E2E_RPC_URL ?? "http://127.0.0.1:8899";
 const TOKEN = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const TOKEN_2022 = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
-const MINT = Object.fromEntries(chargeCurrencies("devnet").map((c) => [c.code, c.mint.toBase58()])) as Record<"USDT" | "USDC" | "EURC" | "EURCV" | "BRS", string>;
+const MINT = Object.fromEntries(chargeCurrencies("devnet").map((c) => [c.code, c.mint.toBase58()])) as Record<"USDT" | "USDC" | "EURC" | "BRS", string>;
 const run = Date.now().toString(36).slice(-6);
 const alias = `e2e-m-${run}`;
 
@@ -117,7 +117,7 @@ test("charges in several currencies: USDC by an injected wallet, EURC and USDT s
   const mintAuthority = `${process.env.HOME}/niara-logs/e2e-local/local-mint-authority.json`;
   expect(existsSync(mintAuthority), mintAuthority).toBe(true);
   // The local copies keep each mint's token program: the mock USDT is Token-2022, the test mints SPL Token.
-  for (const [code, program] of [["USDT", TOKEN_2022], ["USDC", TOKEN], ["EURC", TOKEN], ["EURCV", TOKEN], ["BRS", TOKEN]] as const) {
+  for (const [code, program] of [["USDT", TOKEN_2022], ["USDC", TOKEN], ["EURC", TOKEN], ["BRS", TOKEN]] as const) {
     expect(balanceOf(Keypair.generate().publicKey.toBase58(), MINT[code]).tokenProgram, code).toBe(program);
   }
 
@@ -135,23 +135,24 @@ test("charges in several currencies: USDC by an injected wallet, EURC and USDT s
 
   // 1. Home: a balance per charge currency, USDT and USDC first; the faucet per token.
   const rows = owner.getByTestId("token-balance");
-  await expect(rows).toHaveCount(5);
-  expect(await rows.evaluateAll((els) => els.map((e) => e.getAttribute("data-code")))).toEqual(["USDT", "USDC", "EURC", "EURCV", "BRS"]);
+  await expect(rows).toHaveCount(4);
+  expect(await rows.evaluateAll((els) => els.map((e) => e.getAttribute("data-code")))).toEqual(["USDT", "USDC", "EURC", "BRS"]);
   await expect(owner.getByTestId("usdc-balance")).toHaveText("US$ 0.00 USDC");
-  await expect(owner.getByTestId("eurcv-balance")).toHaveText("€ 0.00 EURCV");
+  await expect(owner.getByTestId("eurcv-balance")).toHaveCount(0);
+  await expect(owner.getByTestId("faucet-currency").locator('option[value="EURCV"]')).toHaveCount(0);
   await expect(owner.getByTestId("brs-balance")).toHaveText("R$ 0.00 BRS");
   await owner.getByTestId("faucet-currency").selectOption("USDC");
   await owner.getByTestId("faucet").click();
   await expect(owner.getByText("100 test USDC received")).toBeVisible({ timeout: 60_000 });
   await expect(owner.getByTestId("usdc-balance")).toHaveText("US$ 100.00 USDC", { timeout: 30_000 });
-  // Once per token per day: USDC again is refused; EURCV (2 decimals) is still given.
+  // Once per token per day: USDC again is refused; BRS is still given.
   await owner.getByTestId("faucet").click();
   await expect(owner.getByText(/already received test USDC today/)).toBeVisible({ timeout: 60_000 });
-  await owner.getByTestId("faucet-currency").selectOption("EURCV");
+  await owner.getByTestId("faucet-currency").selectOption("BRS");
   await owner.getByTestId("faucet").click();
-  await expect(owner.getByText("100 test EURCV received")).toBeVisible({ timeout: 60_000 });
-  await expect(owner.getByTestId("eurcv-balance")).toHaveText("€ 100.00 EURCV", { timeout: 30_000 });
-  expect(balanceOf(wallet, MINT.EURCV).amount).toBe("10000");
+  await expect(owner.getByText("100 test BRS received")).toBeVisible({ timeout: 60_000 });
+  await expect(owner.getByTestId("brs-balance")).toHaveText("R$ 100.00 BRS", { timeout: 30_000 });
+  expect(balanceOf(wallet, MINT.BRS).amount).toBe("100000000");
 
   // 2. USDC (classic SPL) paid by an injected Wallet Standard wallet that signs and sends.
   const usdc = await createCharge(owner, "USDC", "1.5", "Tea");

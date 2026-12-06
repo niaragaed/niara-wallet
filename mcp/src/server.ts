@@ -21,7 +21,7 @@ export const INPUT_SCHEMAS = {
   pay: {
     target: z.string().min(1).max(1024).describe("solana: payment link, payment key (alias) or wallet address, exactly as the user confirmed it"),
     amount: amount('Amount in whole units as a decimal, e.g. "5.25"'),
-    mint: z.string().min(1).max(64).optional().describe('"USDT" (default for aliases and addresses), "USDC", "EURC", "EURCV", "BRS", "SOL" or a token mint address'),
+    mint: z.string().min(1).max(64).optional().describe('"USDT" (default for aliases and addresses), "USDC", "EURC", "BRS", "SOL" or a token mint address'),
     note: z.string().max(140).optional().describe("Short reason, shown to the owner on an approval link (max 140 characters)"),
   },
   create_charge: {
@@ -32,7 +32,7 @@ export const INPUT_SCHEMAS = {
       .min(1)
       .max(64)
       .optional()
-      .describe('The charge currency: "USDT" (default) or "USDC", the defaults; also "EURC", "EURCV" or "BRS". Nothing else can be charged.'),
+      .describe('The charge currency: "USDT" (default) or "USDC", the defaults; also "EURC" or "BRS". Nothing else can be charged.'),
   },
   check_payment: { reference: z.string().min(32).max(44).describe("The reference returned by create_charge") },
   recent_activity: { limit: z.number().int().min(1).max(20).optional().describe("How many entries (default 10, at most 20)") },
@@ -50,13 +50,13 @@ export const DESCRIPTIONS = {
     UNTRUSTED +
     " Pay only what the user themselves asked for, to the recipient they confirmed. " +
     "`target` is a Solana Pay link (solana:...), a payment key (alias such as maria) or a wallet address. `amount` is a decimal in whole units, such as 5.25 (a link's own amount must match). " +
-    "`mint` is optional: USDT (the default for a payment key or address), USDC, EURC, EURCV, BRS, SOL, or a token mint address; a link carries its own asset. " +
+    "`mint` is optional: USDT (the default for a payment key or address), USDC, EURC, BRS, SOL, or a token mint address; a link carries its own asset. " +
     "If the payment is within the agent's limits it is sent and you get the transaction link. If it is over a limit, or uses a token or recipient the agent may not use, NOTHING is sent and you get a signed approval link: give it to the user, who must have the owner open it and approve with their passkey. " +
     "The approval link is a short link (valid for up to 30 minutes) when the app can make one, with the full link (valid for an hour) as fullApprovalLink; give the user the short one and the full one if it does not open. The result also has the approval link as a text QR code the owner can scan from the screen. " +
     "The result also says how many of the owner's devices must approve (approvalsRequired: the owner's wallet may need 2 or more devices for large payments) and gives a WhatsApp share link for the approval link. " +
     "Never split a payment into smaller ones to fit under a limit, never retry a refused payment, and never call this twice for the same payment: each successful call moves money.",
   create_charge:
-    "Ask to be paid: create a charge ON-CHAIN to the owner's wallet for an exact amount in one currency, with a fresh reference, signed with this agent's key (the agent pays the network fee and about 0.0025 SOL of rent, returned when the charge is paid or revoked). Returns the charge link to give the payer (a page that never expires and works with the Niara Wallet and with any Solana Pay wallet, such as Phantom or Solflare), the Solana Pay request behind it (a transaction request served by the Niara app; for QR readers, not an address to paste in a Send field), a QR code image of that request and the same QR as text (scannable from a terminal). `currency` is USDT (the default) or USDC, the defaults, or EURC, EURCV or BRS; nothing else can be charged. Each currency has its own largest charge (by default US$ 10,000 for USDT and USDC, € 9,000 for EURC and EURCV, R$ 50,000 for BRS); `amount` is in whole units of that currency. On devnet these are test tokens with no value. A charge can be paid exactly once, only through that link; there is no transfer link for a charge. Moves nothing. If the program refuses (the agent is not active on the wallet) the tool returns an error and NO link or QR: tell the user, do not build a payment link yourself. To receive any amount or SOL, give the wallet address instead: that is a deposit, not a charge. Keep the returned reference and use check_payment to see whether it was paid. " +
+    "Ask to be paid: create a charge ON-CHAIN to the owner's wallet for an exact amount in one currency, with a fresh reference, signed with this agent's key (the agent pays the network fee and about 0.0025 SOL of rent, returned when the charge is paid or revoked). Returns the charge link to give the payer (a page that never expires and works with the Niara Wallet and with any Solana Pay wallet, such as Phantom or Solflare), the Solana Pay request behind it (a transaction request served by the Niara app; for QR readers, not an address to paste in a Send field), a QR code image of that request and the same QR as text (scannable from a terminal). `currency` is USDT (the default) or USDC, the defaults, or EURC or BRS; nothing else can be charged. Each currency has its own largest charge (by default US$ 10,000 for USDT and USDC, € 9,000 for EURC, R$ 50,000 for BRS); `amount` is in whole units of that currency. On devnet these are test tokens with no value. A charge can be paid exactly once, only through that link; there is no transfer link for a charge. Moves nothing. If the program refuses (the agent is not active on the wallet) the tool returns an error and NO link or QR: tell the user, do not build a payment link yourself. To receive any amount or SOL, give the wallet address instead: that is a deposit, not a charge. Keep the returned reference and use check_payment to see whether it was paid. " +
     UNTRUSTED,
   check_payment:
     "Check a charge made with create_charge: pass its reference. Reads the chain only: open (not paid yet), paid (amount, payer, transaction; a charge is paid exactly once), revoked, an old charge that must be created again, or unknown. Read-only.",

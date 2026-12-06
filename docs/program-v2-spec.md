@@ -600,7 +600,7 @@ one) is open (M2).
 | CD1 | Card: what an escrow hold and release looks like per merchant authorization (amount, expiry, partial capture) | §15.4 | open | code (after legal audit) |
 | T1 | Whether to build a Tempo version, and when | §15.5 | open | founder |
 | T2 | Every Tempo protocol detail in §15.5 | §15.5 | to confirm against docs.tempo.xyz before building | code |
-| CC1 | Charge currencies: one allowlist per cluster; USDT and USDC the defaults, EURC, EURCV and BRS also; BRLA out until its issuer publishes an official Solana mint; replaces "charges only in USDT" | §15.7 | **decided** (founder, 2026-12-05) / built | founder |
+| CC1 | Charge currencies: one allowlist per cluster; USDT and USDC the defaults, EURC and BRS also (EURCV removed 2026-12-06); BRLA out until its issuer publishes an official Solana mint; replaces "charges only in USDT" | §15.7 | **decided** (founder, 2026-12-05) / built | founder |
 | CC2 | Niara's own fees: USDT preferred, USDC accepted | §15.7 | **decided** (founder, 2026-12-05) | founder |
 | CC3 | Per-currency charge limits, configurable: USD 10,000; EUR 9,000; BRL 50,000 by default | §15.7 | **decided** (founder, 2026-12-05) / built | founder |
 
@@ -875,8 +875,11 @@ send policy (`app/src/lib/rpc/send-policy.ts`), the payment proof (`app/src/lib/
 the `/c/` page, the owner's charge screen and the Home balances. Nothing outside the allowlist is
 chargeable, payable as a charge, or shown as a charge currency.
 
-- **Currencies.** USDT and USDC are the defaults, shown first. EURC, EURCV and BRS are also
+- **Currencies.** USDT and USDC are the defaults, shown first. EURC and BRS are also
   accepted ("Other currencies"). BRLA stays out until its issuer publishes an official Solana mint.
+- **EURCV removed (founder, 2026-12-06).** It is in neither list: never offered, created or paid
+  as a charge. An EURCV charge opened on devnet before the removal shows in the owner's list as
+  "unsupported currency" and can still be revoked; its `/c/` page says the token is not accepted.
 - **Niara's own fees:** USDT preferred, USDC accepted. No path charges a Niara fee yet; the
   settlement delegation (§4) stays in USDT.
 - **Deposits.** A plain transfer, or an exchange withdrawal, to a wallet is a deposit and never
@@ -892,17 +895,15 @@ chargeable, payable as a charge, or shown as a charge currency.
   | USDT | USD | `Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB` | Tether, https://tether.to/en/supported-protocols/ |
   | USDC | USD | `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v` | Circle, https://developers.circle.com/stablecoins/usdc-contract-addresses |
   | EURC | EUR | `HzwqbKZw8HxMN6bF2yFZNrht3c2iXXzpKcFu7uBEDKtr` | Circle, https://developers.circle.com/stablecoins/eurc-contract-addresses |
-  | EURCV | EUR | `DghpMkatCiUsofbTmid3M3kAbDTPqDwKiYHnudXeGG52` | SG-FORGE, https://www.sgforge.com/product/coinvertible/ |
   | BRS | BRL | `BRSxQRUaGswjLs7ewcH7uXj3r7SgmfKSSLLXyCKHZtUo` | Nora Finance, https://www.nora.finance/brs |
 
 - **Devnet entries** are test tokens with no value: USDT is the Exchange's mock USDT
-  (Token-2022, 6 decimals); USDC, EURC, EURCV and BRS are classic SPL Token mints created
-  2026-12-05 with the real tokens' decimals (6, 6, 2, 6) and the on-chain names "Niara test
-  USDC", "Niara test EURC", "Niara test EURCV" and "Niara test BRS", so none can pass for the
-  real one. Their mint authority is the devnet deployer; the faucet holds a balance only. Mints
+  (Token-2022, 6 decimals); USDC, EURC and BRS are classic SPL Token mints created
+  2026-12-05 with the real tokens' decimals (6, 6, 6) and the on-chain names "Niara test
+  USDC", "Niara test EURC" and "Niara test BRS", so none can pass for the real one (a "Niara
+  test EURCV" mint was created too and is no longer listed). Their mint authority is the devnet deployer; the faucet holds a balance only. Mints
   and signatures: [devnet-deploy.md, "W4 test mints"](devnet-deploy.md#w4-test-mints-2026-12-05).
-  Devnet therefore exercises both token programs. (The real EURCV is Token-2022; its test mint
-  is not.)
+  Devnet therefore exercises both token programs.
 - **Both token programs.** The token program is read from the mint account's owner (SPL Token or
   Token-2022) at every use, never assumed. The send policy checks that the token program a
   transaction names is the mint's owner; the payment proof checks the token program of the

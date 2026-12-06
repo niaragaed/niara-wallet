@@ -49,7 +49,7 @@ agent and viewport). WalletConnect, MWA, Trezor and Ledger are unit-tested with 
 
 `currencies.spec.ts` (local validator only; W4) uses one owner wallet: Home lists a balance per
 charge currency, USDT and USDC first, and the faucet gives the picked test token once per token per
-day (EURCV with its own 2 decimals); a **classic SPL Token USDC** charge paid by an injected Wallet
+day (EURCV, removed, has no row and no faucet entry); a **classic SPL Token USDC** charge paid by an injected Wallet
 Standard wallet (`signAndSendTransaction`); a **classic SPL Token EURC** charge paid through the
 **sign-only** path (the wallet has only `signTransaction`; the page sends the signed bytes through
 `/api/rpc`, as Trezor and Ledger do; the test checks the forwarded transaction is the wallet's and
@@ -74,7 +74,7 @@ at its devnet address, plus copies of devnet accounts:
 
 - the deployed config (chain tag `solana:devnet`, both relying-party pairs);
 - every devnet charge-currency mint of `src/lib/currencies.ts` (the Token-2022 mock USDT and the SPL
-  Token "Niara test" USDC, EURC, EURCV and BRS), each with its mint authority replaced by one
+  Token "Niara test" USDC, EURC and BRS), each with its mint authority replaced by one
   throwaway local key.
 
 `local-validator.sh <work-dir>` does all of it (the mint list comes from `devnet-mints.ts`, which

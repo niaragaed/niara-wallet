@@ -4,8 +4,12 @@
 // payment proof (payment-proof.ts), the /c/ page, the owner's charge screen and the Home balances.
 //
 // Founder rules (W4):
-//   - USDT and USDC are the defaults, shown first; EURC, EURCV and BRS are also accepted ("Other
+//   - USDT and USDC are the defaults, shown first; EURC and BRS are also accepted ("Other
 //     currencies"). BRLA stays out until its issuer publishes an official Solana mint.
+//   - EURCV was removed from Niara (2026-12-06; docs/kyc-kyb-design.md L14). It is in no list here,
+//     so nothing offers, creates or pays an EURCV charge. An EURCV charge opened on devnet before
+//     the removal still shows in the owner's list as "unsupported currency" and can be revoked, like
+//     any charge whose mint is not in the list (the devnet test mint was EPAVUH15…KH8LCiT).
 //   - Niara's own fees: USDT preferred, USDC accepted (NIARA_FEE_CURRENCIES).
 //   - A plain transfer or an exchange withdrawal is a deposit and never closes a charge: a charge is
 //     paid only by pay_charge (the program closes the charge account in the same instruction).
@@ -22,7 +26,7 @@ import { decodeMint, isTokenProgram } from "./spl.ts";
 import { formatUnits, toBaseUnits } from "./units.ts";
 
 export type Cluster = "devnet" | "mainnet-beta";
-export type CurrencyCode = "USDT" | "USDC" | "EURC" | "EURCV" | "BRS";
+export type CurrencyCode = "USDT" | "USDC" | "EURC" | "BRS";
 export type Fiat = "USD" | "EUR" | "BRL";
 
 export interface Currency {
@@ -39,24 +43,23 @@ export interface Currency {
 }
 
 /** Display and picker order: the defaults first. */
-export const CURRENCY_ORDER: readonly CurrencyCode[] = ["USDT", "USDC", "EURC", "EURCV", "BRS"];
+export const CURRENCY_ORDER: readonly CurrencyCode[] = ["USDT", "USDC", "EURC", "BRS"];
 
-const FIAT: Record<CurrencyCode, Fiat> = { USDT: "USD", USDC: "USD", EURC: "EUR", EURCV: "EUR", BRS: "BRL" };
+const FIAT: Record<CurrencyCode, Fiat> = { USDT: "USD", USDC: "USD", EURC: "EUR", BRS: "BRL" };
 
 const entry = (code: CurrencyCode, mint: string, name: string, source: string | null): Currency =>
   Object.freeze({ code, fiat: FIAT[code], mint: new PublicKey(mint), name, primary: code === "USDT" || code === "USDC", source });
 
 /**
- * Devnet: test tokens with no value. USDT is the Exchange's mock USDT (Token-2022). The other four
+ * Devnet: test tokens with no value. USDT is the Exchange's mock USDT (Token-2022). The other three
  * are classic SPL Token mints created 2026-12-05 by scripts/create-test-mints.ts, with the real
- * tokens' decimals and on-chain names "Niara test USDC", "Niara test EURC", "Niara test EURCV" and
- * "Niara test BRS"; mint authority: the devnet deployer (docs/devnet-deploy.md, "W4 test mints").
+ * tokens' decimals and on-chain names "Niara test USDC", "Niara test EURC" and "Niara test BRS";
+ * mint authority: the devnet deployer (docs/devnet-deploy.md, "W4 test mints").
  */
 const DEVNET: readonly Currency[] = Object.freeze([
   entry("USDT", "8iWQ7VxYrkUv471vEoZ664eLwDzWinPiCJpRvcTUA24y", "USDT (test)", null),
   entry("USDC", "5f6SexDbXjjU27W2ybYhzbp5gZe3tUSntvS8jhu9opmx", "USDC (test)", null),
   entry("EURC", "8oqifgS9dT8iXEG595jHTUuszVSx5kWDyTQkqJVkim2i", "EURC (test)", null),
-  entry("EURCV", "EPAVUH15hz1Sk8pcFNiHuABZPPsQvSyMKGbwdKH8LCiT", "EURCV (test)", null),
   entry("BRS", "3H1zXgUGagnDW34hpyQhwZPrYmN1SKN13W5RDQ92T9xy", "BRS (test)", null),
 ]);
 
@@ -70,13 +73,12 @@ const MAINNET: readonly Currency[] = Object.freeze([
   entry("USDC", "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "USD Coin", "https://developers.circle.com/stablecoins/usdc-contract-addresses"),
   // Circle, "EURC contract addresses", Solana mainnet row.
   entry("EURC", "HzwqbKZw8HxMN6bF2yFZNrht3c2iXXzpKcFu7uBEDKtr", "Euro Coin", "https://developers.circle.com/stablecoins/eurc-contract-addresses"),
-  // SG-FORGE, EUR CoinVertible product page, "EUR CoinVertible Solana smart contract".
-  entry("EURCV", "DghpMkatCiUsofbTmid3M3kAbDTPqDwKiYHnudXeGG52", "EUR CoinVertible", "https://www.sgforge.com/product/coinvertible/"),
   // Nora Finance, BRS page, "Official BRS contracts", Solana.
   entry("BRS", "BRSxQRUaGswjLs7ewcH7uXj3r7SgmfKSSLLXyCKHZtUo", "Brazilian Real Stablecoin", "https://www.nora.finance/brs"),
 ]);
 
 const LISTS: Record<Cluster, readonly Currency[]> = { devnet: DEVNET, "mainnet-beta": MAINNET };
+
 
 /** The cluster the app and the MCP connector serve (both refuse any other genesis hash). */
 export const APP_CLUSTER: Cluster = "devnet";

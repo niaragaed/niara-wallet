@@ -33,11 +33,11 @@ const cur = (code: string) => currencyOfCode(code)!;
 
 test("one allowlist per cluster, USDT and USDC first; BRLA is not in either", () => {
   assert.equal(APP_CLUSTER, "devnet");
-  assert.deepEqual(CURRENCY_ORDER, ["USDT", "USDC", "EURC", "EURCV", "BRS"]);
+  assert.deepEqual(CURRENCY_ORDER, ["USDT", "USDC", "EURC", "BRS"]);
   for (const list of [devnet, mainnet]) {
-    assert.deepEqual(list.map((c) => c.code), ["USDT", "USDC", "EURC", "EURCV", "BRS"]);
+    assert.deepEqual(list.map((c) => c.code), ["USDT", "USDC", "EURC", "BRS"]);
     assert.deepEqual(list.filter((c) => c.primary).map((c) => c.code), ["USDT", "USDC"]);
-    assert.deepEqual(list.map((c) => c.fiat), ["USD", "USD", "EUR", "EUR", "BRL"]);
+    assert.deepEqual(list.map((c) => c.fiat), ["USD", "USD", "EUR", "BRL"]);
     assert.equal(new Set(list.map((c) => c.mint.toBase58())).size, list.length, "no mint twice");
   }
   assert.equal(currencyOfCode("BRLA", "devnet"), null);
@@ -55,7 +55,6 @@ test("the devnet list: the test mints, named as tests; no source page", () => {
       USDT: "8iWQ7VxYrkUv471vEoZ664eLwDzWinPiCJpRvcTUA24y",
       USDC: "5f6SexDbXjjU27W2ybYhzbp5gZe3tUSntvS8jhu9opmx",
       EURC: "8oqifgS9dT8iXEG595jHTUuszVSx5kWDyTQkqJVkim2i",
-      EURCV: "EPAVUH15hz1Sk8pcFNiHuABZPPsQvSyMKGbwdKH8LCiT",
       BRS: "3H1zXgUGagnDW34hpyQhwZPrYmN1SKN13W5RDQ92T9xy",
     },
   );
@@ -70,7 +69,6 @@ test("the mainnet list is data only: each mint with its issuer's page, and none 
     USDT: /^https:\/\/tether\.to\//,
     USDC: /^https:\/\/developers\.circle\.com\//,
     EURC: /^https:\/\/developers\.circle\.com\//,
-    EURCV: /^https:\/\/www\.sgforge\.com\//,
     BRS: /^https:\/\/www\.nora\.finance\//,
   };
   for (const c of mainnet) {
@@ -96,7 +94,7 @@ test("limits per currency, in each currency's own units: USD 10,000; EUR 9,000; 
     ["USDT", 6, "10000", "10000.000001"],
     ["USDC", 6, "10000", "10000.000001"],
     ["EURC", 6, "9000", "9000.000001"],
-    ["EURCV", 2, "9000", "9000.01"],
+    ["EURC", 2, "9000", "9000.01"],
     ["BRS", 6, "50000", "50000.000001"],
   ];
   for (const [code, decimals, max, over] of cases) {
@@ -122,9 +120,9 @@ test("limits are configurable per fiat; a bad value falls back to the default", 
   assert.equal(chargeUnits("500", cur("USDC"), 6, 500n), 500_000_000n);
 });
 
-test("decimals come from the mint: EURCV's 2 refuse a third decimal place; zero and junk are refused", () => {
-  assert.equal(chargeUnits("12.34", cur("EURCV"), 2), 1234n);
-  assert.throws(() => chargeUnits("12.345", cur("EURCV"), 2), (e: unknown) => e instanceof ChargeAmountError && e.code === "bad-amount");
+test("decimals come from the mint: a 2-decimal mint refuses a third decimal place; zero and junk are refused", () => {
+  assert.equal(chargeUnits("12.34", cur("EURC"), 2), 1234n);
+  assert.throws(() => chargeUnits("12.345", cur("EURC"), 2), (e: unknown) => e instanceof ChargeAmountError && e.code === "bad-amount");
   assert.equal(chargeUnits("12.345", cur("EURC"), 6), 12_345_000n);
   for (const bad of ["0", "0.000000", "", "-1", "1,5", "1e3", " . "]) {
     assert.throws(() => chargeUnits(bad, cur("USDT"), 6), (e: unknown) => e instanceof ChargeAmountError && e.code === "bad-amount", bad);
@@ -153,10 +151,23 @@ test("money: US$, € and R$ with the reader's number format, at least two decim
   assert.equal(money("USDT", 1_234_500_000n, 6, "en"), "US$ 1,234.50 USDT");
   assert.equal(money("USDC", 1_234_500_000n, 6, "pt"), "US$ 1.234,50 USDC");
   assert.equal(money("EURC", 9_500_000n, 6, "pt"), "€ 9,50 EURC");
-  assert.equal(money("EURCV", 900_000n, 2, "en"), "€ 9,000.00 EURCV");
+  assert.equal(money("EURC", 900_000n, 2, "en"), "€ 9,000.00 EURC");
   assert.equal(money("BRS", 50_000_000_000n, 6, "pt"), "R$ 50.000,00 BRS");
   assert.equal(money("BRS", 1n, 6, "pt"), "R$ 0,000001 BRS");
   assert.equal(money("USDT", 12_345_678n, 6, "en"), "US$ 12.345678 USDT");
   assert.equal(formatAmount(1_234_500_000n, 6, "pt"), "1.234,5");
   assert.equal(plainAmount(1_234_500_000n, 6), "1234.5");
+});
+
+test("EURCV is removed (2026-12-06): no code, no mint, on either cluster; an old devnet EURCV charge is not chargeable or payable", () => {
+  for (const cluster of ["devnet", "mainnet-beta"] as const) {
+    assert.equal(currencyOfCode("EURCV", cluster), null, cluster);
+    assert.ok(!chargeCurrencies(cluster).some((c) => c.code === ("EURCV" as string)), cluster);
+  }
+  // The devnet "Niara test EURCV" mint and the real (mainnet) EURCV mint.
+  for (const mint of ["EPAVUH15hz1Sk8pcFNiHuABZPPsQvSyMKGbwdKH8LCiT", "DghpMkatCiUsofbTmid3M3kAbDTPqDwKiYHnudXeGG52"]) {
+    assert.equal(currencyOfMint(mint), null);
+    assert.equal(isChargeMint(mint), false);
+    assert.equal(isChargeMint(mint, "mainnet-beta"), false);
+  }
 });

@@ -32,7 +32,7 @@ interface Charge {
 
 /**
  * The charge's currency: one of the cluster's allowlist (lib/currencies.ts), nothing else. USDT and
- * USDC first; EURC, EURCV and BRS under "Other currencies".
+ * USDC first; EURC and BRS under "Other currencies".
  */
 function CurrencyPicker({ value, onChange, disabled }: { value: Currency; onChange: (c: Currency) => void; disabled: boolean }) {
   const { t } = useI18n();

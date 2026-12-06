@@ -3,8 +3,8 @@
 #   - the real niara_wallet binary at its devnet address;
 #   - a copy of the deployed devnet config (chain tag, relying-party pairs);
 #   - a copy of every devnet charge-currency mint (app/src/lib/currencies.ts:
-#     the mock USDT, Token-2022, and the "Niara test" USDC, EURC, EURCV and
-#     BRS, SPL Token), each with its mint authority replaced by one throwaway
+#     the mock USDT, Token-2022, and the "Niara test" USDC, EURC and BRS,
+#     SPL Token), each with its mint authority replaced by one throwaway
 #     local key (so the local faucet can be filled).
 # Usage: app/e2e/local-validator.sh <work-dir>
 # Leaves <work-dir>/local-mint-authority.json for setup-local.ts.

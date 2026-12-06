@@ -12,7 +12,8 @@
 // is generated in memory, signs its creation, and is dropped: the address is all that is kept.
 //
 // Decimals: the real mainnet mints, read 2026-12-05 from their mint accounts: USDC 6, EURC 6,
-// BRS 6 (SPL Token); EURCV 2 (the real one is Token-2022; the test one is SPL Token, as decided).
+// BRS 6 (SPL Token). EURCV (2 decimals) was created here on 2026-12-05 and removed from Niara on
+// 2026-12-06: it is no longer created.
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import {
@@ -36,7 +37,6 @@ const MINT_SIZE = 82;
 const TOKENS = [
   { code: "USDC", decimals: 6, name: "Niara test USDC", symbol: "NTUSDC" },
   { code: "EURC", decimals: 6, name: "Niara test EURC", symbol: "NTEURC" },
-  { code: "EURCV", decimals: 2, name: "Niara test EURCV", symbol: "NTEURCV" },
   { code: "BRS", decimals: 6, name: "Niara test BRS", symbol: "NTBRS" },
 ] as const;
 

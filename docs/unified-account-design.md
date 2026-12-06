@@ -676,7 +676,8 @@ Read with `getAccountInfo` (`jsonParsed`, finalized) on mainnet, 2026-12-05, slo
   and the app says so on the currency's info screen.
 - **BRS mint authority is 1-of-2.** One key can mint. This is weaker than the others (2-of-3,
   2-of-4), so it goes to the legal and treasury review. It does not change charges.
-- **EURCV**:
+- **EURCV** (removed from Niara on 2026-12-06: no longer a charge currency on any cluster, so T15
+  and T24 are void; kept for the record):
   - **TransferHook**, `programId: null` today (no hook), authority `A6r1…`. The issuer can **set a
     hook program at any time**. After that, every `transfer_checked` must pass the hook's extra
     accounts. Our `pay_charge`, `PayCharge`, `agent_pay_charge`, `TransferToken` and the delegation

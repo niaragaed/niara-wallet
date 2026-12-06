@@ -5,7 +5,7 @@
 //   node app/scripts/fund-faucet.ts <source-keypair.json> --faucet <faucet public key>
 //        [--token USDT] [--amount 1000] [--sol 0.2] [--mint] [--dry-run] [--url <devnet rpc>]
 //
-// --token  USDT (default; the Exchange's mock USDT), USDC, EURC, EURCV or BRS (the
+// --token  USDT (default; the Exchange's mock USDT), USDC, EURC or BRS (the
 //          "Niara test" mints, whose mint authority is the devnet deployer).
 // --amount tokens to send (default 1000; --usdt is the same option). Taken from the
 //          source's own token account, or minted with --mint when the source is

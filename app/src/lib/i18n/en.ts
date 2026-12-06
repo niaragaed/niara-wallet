@@ -174,7 +174,7 @@ export const en = {
     },
   },
   charges: {
-    notAccepted: "Not an accepted currency",
+    notAccepted: "Unsupported currency",
     decimalsChanged: "The token's decimals changed since this charge was made; create a new charge instead.",
     title: "Charges",
     intro: "Every charge you or your agents created. A charge lives on-chain and never expires: it closes when it is paid with the exact amount, or when it is revoked. Paying it twice is impossible.",
@@ -532,7 +532,7 @@ export const en = {
     oldTitle: "Old charge: create it again",
     oldText: "It was created before charges moved on-chain and cannot be paid. Ask the person who sent it for a new charge.",
     notAcceptedTitle: "This charge cannot be paid here",
-    notAcceptedText: "This charge is in a token Niara does not accept. Niara charges are in USDT, USDC, EURC, EURCV or BRS. Ask the person who sent it for a new charge.",
+    notAcceptedText: "This charge is in a token Niara does not accept. Niara charges are in USDT, USDC, EURC or BRS. Ask the person who sent it for a new charge.",
     unavailableTitle: "Try again in a moment",
     unavailableText: "This server could not check the charge right now.",
     rateLimitedTitle: "Too many requests",
