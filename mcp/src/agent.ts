@@ -19,7 +19,7 @@ import { whatsappShareUrl } from "../../app/src/lib/cosign.ts";
 import { PAY_ORIGIN, encodeTransactionRequest } from "../../app/src/lib/pay-request.ts";
 import { requiredApprovals } from "../../client/src/index.ts";
 import { SOL_DECIMALS, explorerAddress, explorerTx } from "../../app/src/lib/config.ts";
-import { ChargeAmountError, chargeCurrencies, chargeLimit, chargeUnits, currencyOfCode, currencyOfMint, type Currency } from "../../app/src/lib/currencies.ts";
+import { ChargeAmountError, chargeCurrencies, chargeLimit, chargeUnits, currencyOfCode, currencyOfMint, formatAsset, type Currency } from "../../app/src/lib/currencies.ts";
 import { describeTxError } from "../../app/src/lib/program-errors.ts";
 import { requestShortLink } from "../../app/src/lib/short-link.ts";
 import { associatedTokenAddress, createAtaIdempotentIx } from "../../app/src/lib/spl.ts";
@@ -170,8 +170,9 @@ export class NiaraAgent {
     return currencyOfMint(mint)?.code ?? short(mint);
   }
 
-  private tokenText(amount: bigint, meta: MintMeta): string {
-    return `${formatUnits(amount, meta.decimals)} ${this.symbol(meta.mint)}`;
+  /** The app's one amount format (app/src/lib/currencies.ts formatAsset), in English: "US$ 8.00 USDT". */
+  private tokenText(amount: bigint, meta: Pick<MintMeta, "mint" | "decimals">): string {
+    return formatAsset(amount, meta.decimals, meta.mint, "en");
   }
 
   // ------------------------------------------------------------------ wallet_status
@@ -222,7 +223,7 @@ export class NiaraAgent {
         const spent = spentToday(policy, i, now);
         const left = m.dailyCap > spent ? m.dailyCap - spent : 0n;
         lines.push(
-          `  ${this.symbol(m.mint)}: max ${formatUnits(m.maxPerPayment, meta.decimals)} per payment, daily cap ${formatUnits(m.dailyCap, meta.decimals)}, spent today ${formatUnits(spent, meta.decimals)}, left today ${formatUnits(left, meta.decimals)}`,
+          `  ${this.symbol(m.mint)}: max ${this.tokenText(m.maxPerPayment, meta)} per payment, daily cap ${this.tokenText(m.dailyCap, meta)}, spent today ${this.tokenText(spent, meta)}, left today ${this.tokenText(left, meta)}`,
         );
         return {
           asset: this.symbol(m.mint),
@@ -283,11 +284,11 @@ export class NiaraAgent {
     for (const d of live) {
       const mint = d.record.mint;
       const meta = metas.get(mint.toBase58()) ?? (await fetchMintMeta(this.connection, mint).catch(() => null));
-      const amt = (v: bigint) => (meta ? formatUnits(v, meta.decimals) : v.toString());
+      const amt = (v: bigint) => (meta ? this.tokenText(v, meta) : `${v} base units of ${short(mint)}`);
       const who = d.authority?.name ?? `${d.record.delegate.toBase58()} (no longer an allowlisted authority)`;
       lines.push(
         d.status === "active"
-          ? `  ${who}: up to ${amt(d.left)} ${this.symbol(mint)} until ${iso(d.record.expiresAt)}`
+          ? `  ${who}: up to ${amt(d.left)} until ${iso(d.record.expiresAt)}`
           : `  ${who}: EXPIRED ${iso(d.record.expiresAt)}, still set on-chain until the expiry is processed`,
       );
       out.push({
@@ -296,7 +297,7 @@ export class NiaraAgent {
         asset: this.symbol(mint),
         mint: mint.toBase58(),
         status: d.status,
-        left: amt(d.left),
+        left: meta ? formatUnits(d.left, meta.decimals) : d.left.toString(),
         expiresAt: iso(d.record.expiresAt),
       });
     }
@@ -685,7 +686,7 @@ export class NiaraAgent {
     const png = await QRCode.toDataURL(url, { errorCorrectionLevel: url.length > 300 ? "L" : "M", margin: 2, width: 360 });
     return {
       text: [
-        `Charge created on-chain: ${formatUnits(units, mint.decimals)} ${currency.code} (${currency.name}) to ${wallet.toBase58()}${note ? ` (${note})` : ""}.`,
+        `Charge created on-chain: ${this.tokenText(units, mint)} (${currency.name}) to ${wallet.toBase58()}${note ? ` (${note})` : ""}.`,
         `Charge link to share (never expires; it closes on-chain when paid or revoked): ${chargeLink}`,
         "The charge link is a page the payer opens in a browser; give this link to the payer. Who can pay it: on a computer, the Phantom, Solflare, Backpack, MetaMask, OKX, Coinbase, Binance and Trust Wallet extensions, Ledger (Chrome, Edge, Opera over USB) and Trezor; on a phone or tablet, Phantom, Solflare, Backpack and other Solana wallets (opening the link in the wallet app, or scanning the QR), Tangem and Kraken Wallet through WalletConnect, and the Niara Wallet. Game consoles and TVs pay by scanning the QR with a phone. MetaMask works on mainnet only, not on devnet.",
         `Solana Pay request (the QR's content, for wallets' QR readers; it is not an address, do not paste it in a wallet's Send field): ${url}`,
@@ -825,7 +826,8 @@ export class NiaraAgent {
     const asset = i.mint === null ? "SOL" : this.symbol(i.mint);
     // An unreadable mint: base units, said so.
     const amount = i.mint === null ? formatUnits(i.amount, SOL_DECIMALS) : meta ? formatUnits(i.amount, meta.decimals) : `${i.amount} base units`;
-    const verb = i.type === "received" ? `received ${amount} ${asset} from` : `${i.type === "agent" ? "agent sent" : "sent"} ${amount} ${asset} to`;
+    const shown = i.mint === null ? formatAsset(i.amount, SOL_DECIMALS, null, "en") : meta ? this.tokenText(i.amount, meta) : `${amount} ${asset}`;
+    const verb = i.type === "received" ? `received ${shown} from` : `${i.type === "agent" ? "agent sent" : "sent"} ${shown} to`;
     const who = i.counterparty ? i.counterparty.toBase58() : "unknown";
     return {
       line: `${when} ${verb} ${who} ${base.explorer}`,

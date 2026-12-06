@@ -9,14 +9,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { Handshake } from "lucide-react";
 import { configInfo, connection, fetchMint, relay } from "@/lib/chain";
-import { defaultCurrency } from "@/lib/currencies";
+import { defaultCurrency, formatAsset } from "@/lib/currencies";
 import { fetchDelegations, type WalletDelegation } from "@/lib/delegations";
 import { errorText } from "@/lib/error-text";
 import { MAX_DELEGATION_SEC, expireDelegationIx, settlementAuthorities, type SettlementAuthority, type WalletAction } from "@/lib/niara";
 import { NeedsApproval, runOwnerAction } from "@/lib/owner";
 import type { Session } from "@/lib/session";
 import { associatedTokenAddress } from "@/lib/spl";
-import { formatUnits, toBaseUnits } from "@/lib/units";
+import { toBaseUnits } from "@/lib/units";
 import { useI18n } from "./providers";
 import { CosignPanel } from "./share";
 import { Button, Card, Field, Input, Mono, Notice, TxLink, short } from "./ui";
@@ -98,7 +98,7 @@ export function DelegationsCard({ session }: { session: Session }) {
 
   async function grant() {
     if (!chosen || !daysOk || units === null || units <= 0n || !token) return;
-    if (!window.confirm(t.settings.delegationWarning(chosen.name, formatUnits(units, token.decimals), date(until)))) return;
+    if (!window.confirm(t.settings.delegationWarning(chosen.name, formatAsset(units, token.decimals, token.mint, lang), date(until)))) return;
     const action: WalletAction = {
       kind: "approveDelegation",
       tokenAccount: associatedTokenAddress(session.wallet, token.mint, token.tokenProgram),
@@ -162,7 +162,7 @@ export function DelegationsCard({ session }: { session: Session }) {
                   </span>
                   <span className="text-xs text-text-muted">
                     {d.status === "active"
-                      ? t.settings.delegationActive(token ? formatUnits(d.left, token.decimals) : "…", date(d.record.expiresAt))
+                      ? t.settings.delegationActive(token ? formatAsset(d.left, token.decimals, token.mint, lang) : "…", date(d.record.expiresAt))
                       : d.status === "expired"
                         ? t.settings.delegationExpired(date(d.record.expiresAt))
                         : t.settings.delegationUsed}
@@ -210,7 +210,7 @@ export function DelegationsCard({ session }: { session: Session }) {
             </Field>
             {ready && chosen ? (
               <Notice kind="warning">
-                <span data-testid="delegation-warning">{t.settings.delegationWarning(chosen.name, formatUnits(units!, token!.decimals), date(until))}</span>
+                <span data-testid="delegation-warning">{t.settings.delegationWarning(chosen.name, formatAsset(units!, token!.decimals, token!.mint, lang), date(until))}</span>
               </Notice>
             ) : null}
             <Button onClick={() => void grant()} busy={busy === "grant"} disabled={!ready || !!busy} data-testid="delegation-grant">

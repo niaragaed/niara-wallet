@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { AtSign, ClipboardPaste, ScanLine, Users } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { SOL_DECIMALS } from "@/lib/config";
-import { chargeCurrencies, currencyOfCode, currencyOfMint, formatAmount, formatMoney, type CurrencyCode } from "@/lib/currencies";
+import { chargeCurrencies, currencyOfCode, currencyOfMint, formatAsset, type CurrencyCode } from "@/lib/currencies";
 import { aliasesOf, fetchBalances, fetchMint, resolveAlias, connection, type TokenMeta } from "@/lib/chain";
 import { errorText } from "@/lib/error-text";
 import { associatedTokenAddress, decodeTokenAccount } from "@/lib/spl";
@@ -45,8 +45,7 @@ function symbolOf(token: TokenMeta | null): string {
 
 /** An amount of the draft's asset: money for an allowlisted currency ("US$ 12.50 USDC"), else "1.5 SOL". */
 function amountText(units: bigint, decimals: number, token: TokenMeta | null, lang: "en" | "pt"): string {
-  const currency = token ? currencyOfMint(token.mint) : null;
-  return currency ? formatMoney(units, decimals, currency, lang) : `${formatAmount(units, decimals, lang)} ${symbolOf(token)}`;
+  return formatAsset(units, decimals, token ? token.mint : null, lang);
 }
 
 /** SOL, or the mint of an allowlisted currency (lib/currencies.ts). */

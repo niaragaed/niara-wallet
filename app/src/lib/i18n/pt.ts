@@ -397,14 +397,14 @@ export const pt: Dictionary = {
     delegationDays: "Válida por (dias)",
     delegationDaysHelp: (max: number) => `De 1 a ${max} dias. Depois disso, qualquer pessoa pode encerrá-la on-chain.`,
     delegationWarning: (who: string, amount: string, until: string) =>
-      `${who} poderá retirar até ${amount} USDT desta carteira, sem pedir de novo, até ${until}. Isso fica fora do seu limite diário e fora dos limites de todos os agentes. Um dispositivo pode revogá-la a qualquer momento.`,
+      `${who} poderá retirar até ${amount} desta carteira, sem pedir de novo, até ${until}. Isso fica fora do seu limite diário e fora dos limites de todos os agentes. Um dispositivo pode revogá-la a qualquer momento.`,
     grantDelegation: "Conceder delegação",
     delegationGranted: "Delegação concedida",
     revokeDelegation: "Revogar",
     delegationRevoked: "Delegação revogada",
     endDelegation: "Encerrar agora",
     delegationEnded: "Delegação encerrada",
-    delegationActive: (amount: string, until: string) => `Até ${amount} USDT até ${until}`,
+    delegationActive: (amount: string, until: string) => `Até ${amount} até ${until}`,
     delegationExpired: (when: string) => `Expirou em ${when}: continua on-chain até alguém encerrá-la.`,
     delegationUsed: "Usada por completo ou removida: resta só o registro.",
     unknownAuthority: "uma chave que não está mais na lista permitida",
@@ -418,7 +418,7 @@ export const pt: Dictionary = {
     allowanceSol: "Limite diário com um dispositivo (SOL)",
     allowanceHelp: "Quanto um dispositivo sozinho pode enviar por dia (UTC). Digite 0 para nenhum.",
     rule: (usdt: string, sol: string, n: number) =>
-      `Até ${usdt} USDT e ${sol} SOL por dia com um dispositivo; acima disso, ${n} dispositivos.`,
+      `Até ${usdt} e ${sol} por dia com um dispositivo; acima disso, ${n} dispositivos.`,
     oneDevice: "Um dispositivo aprova tudo: não há limite diário.",
     protectedNote: (n: number) =>
       `Adicionar ou remover dispositivos, adicionar ou alterar agentes, delegar tokens e mudar estas configurações sempre precisam de ${n} dispositivos. Revogar um agente ou um delegado precisa de um.`,

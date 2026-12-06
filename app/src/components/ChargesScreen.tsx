@@ -15,7 +15,7 @@ import Link from "next/link";
 import { Keypair, PublicKey } from "@solana/web3.js";
 import { connection, fetchMint } from "@/lib/chain";
 import { SOL_DECIMALS } from "@/lib/config";
-import { currencyOfMint, formatAmount, formatMoney } from "@/lib/currencies";
+import { currencyOfMint, formatAsset, formatMoney } from "@/lib/currencies";
 import { isOldCharge, type StoredCharge } from "@/lib/charges";
 import { chargeState, labelMatches, type ChargeState } from "@/lib/charge-chain";
 import { cachedReader } from "@/lib/charge-verify";
@@ -195,7 +195,7 @@ export function ChargesScreen({ session }: { session: Session }) {
   // Old (store-only) records: SOL or a token with the decimals stored then; a mint outside the allowlist is not named as a currency.
   const amountOld = (c: StoredCharge) => {
     if (!isOldCharge(c)) return "";
-    if (c.mint === null) return `${formatAmount(BigInt(c.amount), SOL_DECIMALS, lang)} SOL`;
+    if (c.mint === null) return formatAsset(BigInt(c.amount), SOL_DECIMALS, null, lang);
     const currency = currencyOfMint(c.mint);
     return currency ? formatMoney(BigInt(c.amount), c.decimals, currency, lang) : t.charges.notAccepted;
   };

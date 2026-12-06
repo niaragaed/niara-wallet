@@ -394,14 +394,14 @@ export const en = {
     delegationDays: "Valid for (days)",
     delegationDaysHelp: (max: number) => `1 to ${max} days. After that, anyone can end it on-chain.`,
     delegationWarning: (who: string, amount: string, until: string) =>
-      `${who} will be able to take up to ${amount} USDT from this wallet, without asking you again, until ${until}. This is outside your daily allowance and outside every agent's limits. One device can revoke it at any time.`,
+      `${who} will be able to take up to ${amount} from this wallet, without asking you again, until ${until}. This is outside your daily allowance and outside every agent's limits. One device can revoke it at any time.`,
     grantDelegation: "Grant delegation",
     delegationGranted: "Delegation granted",
     revokeDelegation: "Revoke",
     delegationRevoked: "Delegation revoked",
     endDelegation: "End it now",
     delegationEnded: "Delegation ended",
-    delegationActive: (amount: string, until: string) => `Up to ${amount} USDT until ${until}`,
+    delegationActive: (amount: string, until: string) => `Up to ${amount} until ${until}`,
     delegationExpired: (when: string) => `Expired ${when}: still set on-chain until someone ends it.`,
     delegationUsed: "Used up or removed: only the record is left.",
     unknownAuthority: "a key that is no longer on the allowlist",
@@ -415,7 +415,7 @@ export const en = {
     allowanceSol: "Daily allowance with one device (SOL)",
     allowanceHelp: "What one device alone may send per day (UTC). Type 0 for none.",
     rule: (usdt: string, sol: string, n: number) =>
-      `Up to ${usdt} USDT and ${sol} SOL per day with one device; above that, ${n} devices.`,
+      `Up to ${usdt} and ${sol} per day with one device; above that, ${n} devices.`,
     oneDevice: "One device approves everything: there is no daily allowance.",
     protectedNote: (n: number) =>
       `Adding or removing devices, adding or changing agents, token delegation and changing these settings always need ${n} devices. Revoking an agent or a delegate needs one.`,

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowDownLeft, ArrowUpRight, Bot, Droplets, RefreshCw, Sparkles } from "lucide-react";
 import { SOL_DECIMALS, explorerAddress } from "@/lib/config";
-import { chargeCurrencies, currencyOfMint, defaultCurrency, formatAmount, formatMoney, type CurrencyCode } from "@/lib/currencies";
+import { chargeCurrencies, defaultCurrency, formatAsset, formatMoney, type CurrencyCode } from "@/lib/currencies";
 import { aliasesOf, fetchBalances, invalidateChainCache, requestFaucet, type Balances } from "@/lib/chain";
 import { fetchActivity, type ActivityItem } from "@/lib/activity";
 import { errorText, isRpcBusy } from "@/lib/error-text";
@@ -27,10 +27,9 @@ type Decimals = ReadonlyMap<string, number>;
  * in base units with its short address (never named as a currency).
  */
 function amountText(mint: PublicKey | null, amount: bigint, decimals: Decimals, lang: "en" | "pt"): string {
-  if (mint === null) return `${formatAmount(amount, SOL_DECIMALS, lang)} SOL`;
-  const currency = currencyOfMint(mint);
+  if (mint === null) return formatAsset(amount, SOL_DECIMALS, null, lang);
   const d = decimals.get(mint.toBase58());
-  return currency && d !== undefined ? formatMoney(amount, d, currency, lang) : `${amount} ${short(mint.toBase58())}`;
+  return d !== undefined ? formatAsset(amount, d, mint, lang) : `${amount} ${short(mint.toBase58())}`;
 }
 
 function ActivityRow({ item, decimals }: { item: ActivityItem; decimals: Decimals }) {

@@ -18,6 +18,7 @@ import {
   currencyOfMint,
   defaultCurrency,
   formatAmount,
+  formatAsset,
   formatMoney,
   isChargeMint,
   overLimitText,
@@ -170,4 +171,31 @@ test("EURCV is removed (2026-12-06): no code, no mint, on either cluster; an old
     assert.equal(isChargeMint(mint), false);
     assert.equal(isChargeMint(mint, "mainnet-beta"), false);
   }
+});
+
+test("one amount format (task F): peg symbol, two decimals, ticker; en and pt; SOL and unlisted tokens without a peg", () => {
+  const usdt = cur("USDT").mint;
+  // The reference cases: an agent limit, an approval link, a charge, an allowance.
+  assert.equal(formatAsset(8_000_000n, 6, usdt, "en"), "US$ 8.00 USDT");
+  assert.equal(formatAsset(8_000_000n, 6, usdt, "pt"), "US$ 8,00 USDT");
+  assert.equal(formatAsset(8_000_000n, 6, usdt.toBase58(), "pt"), "US$ 8,00 USDT", "a base58 string works too");
+  assert.equal(formatAsset(1_234_567_890_000n, 6, cur("USDC").mint, "en"), "US$ 1,234,567.89 USDC");
+  assert.equal(formatAsset(1_234_567_890_000n, 6, cur("USDC").mint, "pt"), "US$ 1.234.567,89 USDC");
+  assert.equal(formatAsset(9_500_000n, 6, cur("EURC").mint, "pt"), "€ 9,50 EURC");
+  assert.equal(formatAsset(50_000_000_000n, 6, cur("BRS").mint, "en"), "R$ 50,000.00 BRS");
+  assert.equal(formatAsset(0n, 6, usdt, "en"), "US$ 0.00 USDT");
+  // Never rounded: a sub-cent amount keeps its digits (a grant or a payment is shown exactly).
+  assert.equal(formatAsset(1n, 6, usdt, "en"), "US$ 0.000001 USDT");
+  assert.equal(formatAsset(12_345_678n, 6, usdt, "pt"), "US$ 12,345678 USDT");
+  // SOL and tokens outside the allowlist: no peg symbol, never named as a currency.
+  assert.equal(formatAsset(1_500_000_000n, 9, null, "en"), "1.50 SOL");
+  assert.equal(formatAsset(2_500_000n, 9, null, "pt"), "0,0025 SOL");
+  const other = Keypair.generate().publicKey.toBase58();
+  assert.equal(formatAsset(2_000_000n, 6, other, "en"), `2.00 ${other.slice(0, 4)}…${other.slice(-4)}`);
+  // A token with no decimals has no decimal part to pad.
+  assert.equal(formatAsset(7n, 0, other, "en"), `7 ${other.slice(0, 4)}…${other.slice(-4)}`);
+  // A mainnet mint is money on mainnet only.
+  const mainUsdt = currencyOfCode("USDT", "mainnet-beta")!.mint;
+  assert.equal(formatAsset(8_000_000n, 6, mainUsdt, "en", "mainnet-beta"), "US$ 8.00 USDT");
+  assert.match(formatAsset(8_000_000n, 6, mainUsdt, "en"), /^8\.00 Es9v…/);
 });

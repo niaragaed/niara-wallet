@@ -211,6 +211,15 @@ export async function readMintMeta(source: MintSource, mint: PublicKey): Promise
 }
 
 // ------------------------------------------------------------------ display
+//
+// ONE amount format for the whole app and the MCP connector (E4b task F): agent limits, approval
+// links (/approve, /cosign), charges, balances, the trading allowance. An allowlisted currency is
+// "<peg symbol> <amount> <ticker>": en "US$ 8.00 USDT", pt "US$ 8,00 USDT", "€ 9,50 EURC",
+// "R$ 1.234,00 BRS". The amount has two decimal places, or more when the amount itself has more
+// (a payment or a grant is never shown rounded: "US$ 0.000001 USDT"). SOL and tokens outside the
+// allowlist have no peg: "1.50 SOL", "2.00 Ab12…yZ9" (never named as a currency).
+
+export type Lang = "en" | "pt";
 
 const SYMBOL: Record<Fiat, string> = { USD: "US$", EUR: "€", BRL: "R$" };
 
@@ -219,22 +228,39 @@ export function fiatSymbol(fiat: Fiat): string {
   return SYMBOL[fiat];
 }
 
-/**
- * An amount as money in the reader's number format, with the fiat symbol and the token code, and at
- * least two decimal places (all of them when the amount has more): en "US$ 1,234.50 USDC",
- * pt "US$ 1.234,50 USDC"; "€ 9,50 EURC" and "R$ 0,000001 BRS" in pt. Exact (no floating point).
- */
-export function formatMoney(units: bigint, decimals: number, currency: Pick<Currency, "code" | "fiat">, lang: "en" | "pt"): string {
+/** en "1,234.5" to pt "1.234,5". */
+const toLang = (en: string, lang: Lang) => (lang === "pt" ? en.replace(/[.,]/g, (c) => (c === "," ? "." : ",")) : en);
+
+/** The number with at least two decimal places (fewer only when the token has fewer), exact. */
+function moneyNumber(units: bigint, decimals: number, lang: Lang): string {
   const [whole, frac = ""] = formatUnits(units, decimals).split(".");
-  const en = `${whole}.${frac.padEnd(Math.min(2, decimals), "0")}`.replace(/\.$/, "");
-  return `${SYMBOL[currency.fiat]} ${toLang(en, lang)} ${currency.code}`;
+  return toLang(`${whole}.${frac.padEnd(Math.min(2, decimals), "0")}`.replace(/\.$/, ""), lang);
 }
 
-/** en "1,234.5" to pt "1.234,5". */
-const toLang = (en: string, lang: "en" | "pt") => (lang === "pt" ? en.replace(/[.,]/g, (c) => (c === "," ? "." : ",")) : en);
+/**
+ * An allowlisted currency's amount: peg symbol, amount, ticker. en "US$ 1,234.50 USDC",
+ * pt "US$ 1.234,50 USDC"; "€ 9,50 EURC" and "R$ 0,000001 BRS" in pt. Exact (no floating point).
+ */
+export function formatMoney(units: bigint, decimals: number, currency: Pick<Currency, "code" | "fiat">, lang: Lang): string {
+  return `${SYMBOL[currency.fiat]} ${moneyNumber(units, decimals, lang)} ${currency.code}`;
+}
+
+/** A mint address shortened for display (first 4, last 4). */
+const shortMint = (mint: string) => (mint.length > 10 ? `${mint.slice(0, 4)}…${mint.slice(-4)}` : mint);
+
+/**
+ * Any amount the app shows, by asset: `mint` null is SOL (9 decimals are the caller's to pass);
+ * an allowlisted mint is money (formatMoney); any other mint is the number and its short address.
+ */
+export function formatAsset(units: bigint, decimals: number, mint: PublicKey | string | null, lang: Lang, cluster: Cluster = APP_CLUSTER): string {
+  if (mint === null) return `${moneyNumber(units, decimals, lang)} SOL`;
+  const currency = currencyOfMint(mint, cluster);
+  if (currency) return formatMoney(units, decimals, currency, lang);
+  return `${moneyNumber(units, decimals, lang)} ${shortMint(typeof mint === "string" ? mint : mint.toBase58())}`;
+}
 
 /** The number only, in the reader's format: en 1,234.5; pt 1.234,5. Exact (no floating point). */
-export function formatAmount(units: bigint, decimals: number, lang: "en" | "pt"): string {
+export function formatAmount(units: bigint, decimals: number, lang: Lang): string {
   return toLang(formatUnits(units, decimals), lang);
 }
 

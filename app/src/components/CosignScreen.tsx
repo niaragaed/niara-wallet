@@ -8,7 +8,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import type { PublicKey } from "@solana/web3.js";
 import { SOL_DECIMALS } from "@/lib/config";
-import { currencyOfMint } from "@/lib/currencies";
+import { formatAmount, formatAsset } from "@/lib/currencies";
 import { aliasesOf, configInfo, fetchMint } from "@/lib/chain";
 import type { WalletAccount } from "@/lib/accounts";
 import { equalBytes, hex } from "@/lib/bytes";
@@ -18,7 +18,6 @@ import { checkCosign, cosign } from "@/lib/owner";
 import { connection } from "@/lib/chain";
 import { chargeBlock, paidSignatureOf, referenceMisused, type RefState } from "@/lib/approval-gate";
 import { expectedForTransfer, verifyPayment } from "@/lib/payment-proof";
-import { formatUnits } from "@/lib/units";
 import { settlementAuthority, type WalletAction } from "@/lib/niara";
 import type { Session } from "@/lib/session";
 import Link from "next/link";
@@ -36,7 +35,8 @@ function mintsOf(a: WalletAction): PublicKey[] {
   return [];
 }
 
-export function ActionDetails({ action, wallet }: { action: WalletAction; wallet: WalletAccount | null }) {
+/** `mint`: the token of an approveDelegation, from the request's accounts (its amount is named in that token). */
+export function ActionDetails({ action, wallet, mint }: { action: WalletAction; wallet: WalletAccount | null; mint?: PublicKey | null }) {
   const { t, lang } = useI18n();
   const [decimals, setDecimals] = useState<Map<string, number>>(new Map());
   const [alias, setAlias] = useState<string | null>(null);
@@ -62,10 +62,9 @@ export function ActionDetails({ action, wallet }: { action: WalletAction; wallet
     };
   }, [action]);
 
-  const symbol = (m: PublicKey) => currencyOfMint(m)?.code ?? short(m.toBase58());
   const amount = (m: PublicKey, v: bigint) => {
     const d = decimals.get(m.toBase58());
-    return d === undefined ? `${v} (base units) ${symbol(m)}` : `${formatUnits(v, d)} ${symbol(m)}`;
+    return d === undefined ? `${v} (base units) ${short(m.toBase58())}` : formatAsset(v, d, m, lang);
   };
   const deviceName = (pubkey: Uint8Array) => {
     const i = wallet?.passkeys.findIndex((p) => equalBytes(p.pubkey, pubkey)) ?? -1;
@@ -84,7 +83,7 @@ export function ActionDetails({ action, wallet }: { action: WalletAction; wallet
       {a.kind === "transferSol" || a.kind === "transferToken" ? (
         <>
           <Row label={t.common.amount}>
-            <Mono data-testid="cosign-amount">{a.kind === "transferSol" ? `${formatUnits(a.lamports, SOL_DECIMALS)} SOL` : amount(a.mint, a.amount)}</Mono>
+            <Mono data-testid="cosign-amount">{a.kind === "transferSol" ? formatAsset(a.lamports, SOL_DECIMALS, null, lang) : amount(a.mint, a.amount)}</Mono>
           </Row>
           <Row label={t.common.recipient}>
             {alias ? <span className="block font-mono">{alias}</span> : null}
@@ -114,7 +113,7 @@ export function ActionDetails({ action, wallet }: { action: WalletAction; wallet
             <Mono className="text-xs" data-testid="cosign-delegate">{a.delegate.toBase58()}</Mono>
           </Row>
           <Row label={t.cosign.tokenAccount}><Mono className="text-xs">{a.tokenAccount.toBase58()}</Mono></Row>
-          <Row label={t.common.amount}><Mono data-testid="cosign-amount">{formatUnits(a.amount, a.decimals)}</Mono></Row>
+          <Row label={t.common.amount}><Mono data-testid="cosign-amount">{mint ? formatAsset(a.amount, a.decimals, mint, lang) : formatAmount(a.amount, a.decimals, lang)}</Mono></Row>
           <Row label={t.cosign.delegationUntil}><Mono data-testid="cosign-delegation-until">{date(a.expiresAt)}</Mono></Row>
           <Notice kind="warning">{t.cosign.delegationOutside}</Notice>
         </>
@@ -149,7 +148,7 @@ export function ActionDetails({ action, wallet }: { action: WalletAction; wallet
             <Mono data-testid="cosign-threshold">{t.settings.thresholdOf(a.threshold, wallet?.passkeys.length ?? a.threshold)}</Mono>
           </Row>
           <Row label={t.cosign.allowances}>
-            <span className="block"><Mono>{formatUnits(a.solDailyAllowance, SOL_DECIMALS)} SOL</Mono></span>
+            <span className="block"><Mono>{formatAsset(a.solDailyAllowance, SOL_DECIMALS, null, lang)}</Mono></span>
             {a.allowances.map((h) => (
               <span key={h.mint.toBase58()} className="block"><Mono>{amount(h.mint, h.amount)}</Mono></span>
             ))}
@@ -253,7 +252,7 @@ export function CosignScreen({ session, fragment }: { session: Session; fragment
     <div className="mx-auto max-w-xl space-y-6">
       <PageTitle sub={t.cosign.intro}>{t.cosign.title}</PageTitle>
       <Card>
-        <ActionDetails action={req.action} wallet={checked?.wallet ?? null} />
+        <ActionDetails action={req.action} wallet={checked?.wallet ?? null} mint={req.accounts.mint ?? null} />
         <dl>
           <Row label={t.cosign.approvedBy}>
             <span data-testid="cosign-approved-by" data-count={req.approvals.length}>

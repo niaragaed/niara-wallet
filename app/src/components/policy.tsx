@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import Link from "next/link";
 import { SOL_DECIMALS } from "@/lib/config";
-import { defaultCurrency } from "@/lib/currencies";
+import { defaultCurrency, formatAsset } from "@/lib/currencies";
 import type { WalletAccount } from "@/lib/accounts";
 import { fetchMint, fetchWallet } from "@/lib/chain";
 import { validatePolicy, type DailyAllowance, type WalletAction } from "@/lib/niara";
@@ -46,7 +46,7 @@ export function PolicyForm({
   submitLabel: string;
   onSubmit: (action: SetPolicy) => void;
 }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const current = wallet.allowances.find((a) => a.mint.equals(ALLOWANCE_MINT));
   const [threshold, setThreshold] = useState(defaultThreshold);
   /** Decimals of the allowance mint, read from the chain (null until read). */
@@ -141,8 +141,8 @@ export function PolicyForm({
         <span data-testid="policy-rule">
           {threshold > 1
             ? t.policy.rule(
-                usdtV === null || decimals === null ? "…" : formatUnits(usdtV, decimals),
-                solV === null ? "…" : formatUnits(solV, SOL_DECIMALS),
+                usdtV === null || decimals === null ? "…" : formatAsset(usdtV, decimals, defaultCurrency().mint, lang),
+                solV === null ? "…" : formatAsset(solV, SOL_DECIMALS, null, lang),
                 threshold,
               )
             : t.policy.oneDevice}

@@ -124,7 +124,7 @@ test("1 device by default; 2 devices chosen at creation; daily single-device all
   await expect(a.getByText("Type the daily allowance for USDT and SOL (0 for none).")).toBeVisible();
   await a.getByTestId("policy-usdt").fill("10");
   await a.getByTestId("policy-sol").fill("0.5");
-  await expect(a.getByTestId("policy-rule")).toHaveText("Up to 10 USDT and 0.5 SOL per day with one device; above that, 2 devices.");
+  await expect(a.getByTestId("policy-rule")).toHaveText("Up to US$ 10.00 USDT and 0.50 SOL per day with one device; above that, 2 devices.");
   await a.getByTestId("policy-save").click(); // the threshold is still 1: this device alone sends it
   await expect(a.getByTestId("setup-done")).toBeVisible();
   await a.goto("/");

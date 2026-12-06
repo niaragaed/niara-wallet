@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Bot, Plus } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
-import { chargeCurrencies, currencyOfCode, currencyOfMint, type CurrencyCode } from "@/lib/currencies";
+import { chargeCurrencies, currencyOfCode, currencyOfMint, formatAsset, type CurrencyCode } from "@/lib/currencies";
 import { agentsOf, connection, fetchMint, resolveAlias, type AgentEntry } from "@/lib/chain";
 import { aliasWarning } from "@/lib/alias-warning";
 import { fetchAgentNames, setAgentName } from "@/lib/charges-client";
@@ -145,8 +145,10 @@ export function AgentsScreen({ session }: { session: Session }) {
     };
   }, [fetchAgents, t]);
 
-  const symbol = (mint: PublicKey) => currencyOfMint(mint)?.code ?? short(mint.toBase58());
-  const fmt = (mint: PublicKey, v: bigint) => `${formatUnits(v, decimals.get(mint.toBase58()) ?? 0)} ${symbol(mint)}`;
+  const fmt = (mint: PublicKey, v: bigint) => {
+    const d = decimals.get(mint.toBase58());
+    return d === undefined ? "…" : formatAsset(v, d, mint, lang);
+  };
   const date = (sec: bigint) => new Date(Number(sec) * 1000).toLocaleString(lang === "pt" ? "pt-BR" : "en-US");
 
   function edit(a: AgentEntry) {

@@ -8,7 +8,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Bot, ShieldAlert } from "lucide-react";
 import { SOL_DECIMALS } from "@/lib/config";
-import { currencyOfMint } from "@/lib/currencies";
+import { formatAsset } from "@/lib/currencies";
 import { aliasesOf, connection, fetchMint } from "@/lib/chain";
 import { decodeAgentPolicy } from "@/lib/accounts";
 import { buildApprovalView, checkDecimals, mintsOf, type ApprovalView } from "@/lib/approval-view";
@@ -19,7 +19,6 @@ import { expectedForTransfer, verifyPayment } from "@/lib/payment-proof";
 import { errorText } from "@/lib/error-text";
 import { PROGRAM_ID, agentPda } from "@/lib/niara";
 import { NeedsApproval, OwnerActionError, prepareOwnerAction, runOwnerAction, tokenTransferPlan, type PreparedOwnerAction } from "@/lib/owner";
-import { formatUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
 import type { PublicKey } from "@solana/web3.js";
 import { useI18n } from "./providers";
@@ -120,7 +119,6 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
     };
   }, [proposal, session, planRound, t]);
 
-  const symbol = (mint: PublicKey) => currencyOfMint(mint)?.code ?? short(mint.toBase58());
   const date = (sec: bigint) => new Date(Number(sec) * 1000).toLocaleString(lang === "pt" ? "pt-BR" : "en-US");
 
   async function approve() {
@@ -188,13 +186,13 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
   const decimalsOf = (mint: PublicKey) => mintDecimals.get(mint.toBase58()) ?? null;
   const amountOf = (mint: PublicKey, units: bigint) => {
     const d = decimalsOf(mint);
-    return d === null ? `${units} (${t.common.loading})` : `${formatUnits(units, d)} ${symbol(mint)}`;
+    return d === null ? `${units} (${t.common.loading})` : formatAsset(units, d, mint, lang);
   };
   let headline = "";
   if (a?.kind === "transferToken" && decimalsCheck.state === "ok") {
     headline = t.approve.payTo(amountOf(a.mint, a.amount), recipientAlias ?? short(a.recipient.toBase58()));
   } else if (a?.kind === "transferSol") {
-    headline = t.approve.payTo(`${formatUnits(a.lamports, SOL_DECIMALS)} SOL`, recipientAlias ?? short(a.recipient.toBase58()));
+    headline = t.approve.payTo(formatAsset(a.lamports, SOL_DECIMALS, null, lang), recipientAlias ?? short(a.recipient.toBase58()));
   } else if (a?.kind === "updateAgentLimits") {
     headline = t.approve.kinds.updateAgentLimits;
   }
@@ -240,7 +238,7 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
             ) : null}
             {a.kind === "transferSol" ? (
               <Row label={t.common.amount}>
-                <Mono data-testid="approve-amount">{formatUnits(a.lamports, SOL_DECIMALS)} SOL</Mono>
+                <Mono data-testid="approve-amount">{formatAsset(a.lamports, SOL_DECIMALS, null, lang)}</Mono>
               </Row>
             ) : null}
             {a.kind !== "updateAgentLimits" ? (

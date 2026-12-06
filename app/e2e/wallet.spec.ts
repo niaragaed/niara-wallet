@@ -284,7 +284,7 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await expect(a.getByTestId("agent-done")).toHaveText("Agent saved");
   const item = a.locator(`[data-testid=agent-item][data-agent="${agent.publicKey.toBase58()}"]`);
   await expect(item).toHaveAttribute("data-status", "active");
-  await expect(item).toContainText("5 USDT");
+  await expect(item).toContainText("US$ 5.00 USDT");
 
   // The owner names the agent: a label it signs, shown only once the signature verifies.
   await expect(item.getByTestId("agent-name")).toHaveCount(0);
@@ -300,7 +300,7 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await a.getByTestId("agent-cap").fill("12");
   await a.getByTestId("agent-save").click();
   await expect(a.getByTestId("agent-done")).toHaveText("Agent saved");
-  await expect(item).toContainText("6 USDT");
+  await expect(item).toContainText("US$ 6.00 USDT");
 
   // The agent pays within its limits with its own key (agent_transfer)...
   const payAsAgent = async (amount: bigint) =>
@@ -336,10 +336,10 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   const link = new URLSearchParams(new URL(approveUrl).hash.slice(1)).get("a")!;
   // Links issued before, in the query (/approve?a=...), are still readable.
   await a.goto(`/approve?a=${link}`);
-  await expect(a.getByTestId("approve-headline")).toHaveText(`Pay 8 USDT to ${aliasB}`);
+  await expect(a.getByTestId("approve-headline")).toHaveText(`Pay US$ 8.00 USDT to ${aliasB}`);
   await a.goto("/");
   await a.goto(`/approve#a=${link}`);
-  await expect(a.getByTestId("approve-headline")).toHaveText(`Pay 8 USDT to ${aliasB}`);
+  await expect(a.getByTestId("approve-headline")).toHaveText(`Pay US$ 8.00 USDT to ${aliasB}`);
   await expect(a.getByTestId("approve-agent")).toHaveText(agent.publicKey.toBase58());
   await expect(a.getByTestId("approve-agent-status")).toHaveAttribute("data-status", "registered");
   await a.getByTestId("approve-confirm").click();
