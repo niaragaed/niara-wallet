@@ -190,7 +190,7 @@ programs/niara_wallet/   Anchor 1.2.2 program (webauthn.rs, actions.rs, instruct
 client/                  TypeScript helpers: PDAs, action encoding, instruction builders, passkey signing
 app/                     Next.js web app and relayer (devnet), see app/README.md
 mcp/                     MCP server niara-agent, see mcp/README.md
-scripts/                 build and test wrappers, init-config.ts, fund-faucet.ts, create-test-mints.ts, payload_vectors.py
+scripts/                 build and test wrappers, init-config.ts, create-test-mints.ts (the app's faucet top-up is app/scripts/fund-faucet.ts), payload_vectors.py
 docs/                    technical-reference.md (program, threat model, connector), devnet-deploy.md
 ```
 

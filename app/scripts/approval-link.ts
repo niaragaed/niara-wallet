@@ -29,6 +29,12 @@ for (let i = 0; i < argv.length; i++) {
   if (a.startsWith("--")) opts[a.slice(2)] = argv[++i] ?? usage(`${a} needs a value`);
   else keypairPath = a;
 }
+// --usdt <amount> (before W4) is kept: the same as --amount <amount> --currency USDT.
+if (opts.usdt !== undefined) {
+  if (opts.amount !== undefined || (opts.currency !== undefined && opts.currency.toUpperCase() !== "USDT")) usage("--usdt is --amount with --currency USDT; give one or the other");
+  opts.amount = opts.usdt;
+  opts.currency = "USDT";
+}
 if (!keypairPath || !opts.wallet || !opts.to || !opts.amount) usage("missing arguments");
 const currency = currencyOfCode(opts.currency ?? "USDT") ?? usage(`--currency must be one of the allowlisted currencies`);
 const meta = await readMintMeta(new Connection(opts.url ?? "https://api.devnet.solana.com", "confirmed"), currency.mint);

@@ -18,14 +18,15 @@ const wallet = Keypair.generate().publicKey;
 const payer = Keypair.generate().publicKey;
 const ata = associatedTokenAddress(wallet, MINT, T22);
 const token: ExpectedPayment = { reference: ref, recipient: wallet, asset: { kind: "token", mint: MINT, tokenProgram: T22 }, amount: 5_000_000n };
-const pays = (amount: bigint, o: { to?: PublicKey; mint?: PublicKey; withRef?: boolean; err?: unknown } = {}) => {
+const SPL = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+const pays = (amount: bigint, o: { to?: PublicKey; mint?: PublicKey; withRef?: boolean; err?: unknown; programId?: PublicKey } = {}) => {
   const to = o.to ?? ata;
   return fakeTx({
     keys: [payer, to, ...(o.withRef === false ? [] : [ref])],
     err: o.err,
     tokens: [
-      { index: 0, mint: o.mint ?? MINT, owner: payer, pre: 9_000_000n, post: 9_000_000n - amount },
-      { index: 1, mint: o.mint ?? MINT, owner: wallet, pre: 1n, post: 1n + amount },
+      { index: 0, mint: o.mint ?? MINT, owner: payer, pre: 9_000_000n, post: 9_000_000n - amount, programId: o.programId },
+      { index: 1, mint: o.mint ?? MINT, owner: wallet, pre: 1n, post: 1n + amount, programId: o.programId },
     ],
   });
 };
@@ -53,6 +54,27 @@ test("anything else is not a payment", () => {
   assert.equal(validPayment(pays(5_000_000n, { err: { InstructionError: [0, "x"] } }), token), null, "failed");
   // A link that fixes no amount: any positive credit to the right account counts.
   assert.ok(validPayment(pays(1n), { ...token, amount: null }));
+});
+
+test("the wrong mint is refused, whatever else is right", () => {
+  // Another allowlisted-looking mint, the same amount, to the account derived for that other mint.
+  const other = Keypair.generate().publicKey;
+  assert.equal(validPayment(pays(5_000_000n, { mint: other, to: associatedTokenAddress(wallet, other, T22) }), token), null);
+  // The right mint's account credited, but the balance is of another mint.
+  assert.equal(validPayment(pays(5_000_000n, { mint: other }), token), null);
+});
+
+test("the wrong token program is refused: the credited balance must be of the mint's program", () => {
+  // The RPC names the token program of each balance: SPL Token where the mint is Token-2022.
+  assert.equal(validPayment(pays(5_000_000n, { programId: SPL }), token), null, "SPL balance, Token-2022 expected");
+  assert.ok(validPayment(pays(5_000_000n, { programId: T22 }), token), "the mint's program");
+  // A classic SPL mint: the account is derived with SPL Token, and a Token-2022 balance there is refused.
+  const classic: ExpectedPayment = { ...token, asset: { kind: "token", mint: MINT, tokenProgram: SPL } };
+  const splAta = associatedTokenAddress(wallet, MINT, SPL);
+  assert.ok(validPayment(pays(5_000_000n, { to: splAta, programId: SPL }), classic), "classic SPL payment");
+  assert.equal(validPayment(pays(5_000_000n, { to: splAta, programId: T22 }), classic), null, "Token-2022 balance, SPL expected");
+  // The Token-2022 account of the recipient does not count for a classic SPL payment.
+  assert.equal(validPayment(pays(5_000_000n, { to: ata, programId: SPL }), classic), null, "the other program's account");
 });
 
 test("SOL: the recipient's lamports must rise by exactly the amount", () => {

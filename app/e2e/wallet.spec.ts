@@ -54,7 +54,7 @@ async function onboard(page: Page, alias: string): Promise<PublicKey> {
 async function faucet(page: Page) {
   await page.getByTestId("faucet").click();
   await expect(page.getByText(/100 test USDT received/)).toBeVisible();
-  await expect(page.getByTestId("usdt-balance")).toHaveText("100");
+  await expect(page.getByTestId("usdt-balance")).toHaveText("US$ 100.00 USDT");
 }
 
 // The program client and approval code are TypeScript ES modules that Node runs
@@ -131,7 +131,7 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await a.goto("/pay");
   await a.getByTestId("pay-link").fill(chargeUrl);
   await a.getByTestId("pay-link-continue").click();
-  await expect(a.getByTestId("pay-amount")).toHaveText("12.5 USDT");
+  await expect(a.getByTestId("pay-amount")).toHaveText("US$ 12.50 USDT");
   await expect(a.getByTestId("pay-recipient")).toHaveText(walletB.toBase58());
   await expect(a.getByTestId("pay-recipient-alias")).toHaveText(aliasB);
   await expect(a.getByTestId("pay-message")).toHaveText("Lunch");
@@ -153,7 +153,7 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await b.goto("/charges");
   await expect(b.getByTestId("charges-transfer-note")).toBeVisible();
   if (await b.getByTestId("charges-open").isVisible().catch(() => false)) await b.getByTestId("charges-open").click();
-  const paidRow = b.getByTestId("charge-row").filter({ hasText: "12.5 USDT" });
+  const paidRow = b.getByTestId("charge-row").filter({ hasText: "US$ 12.50 USDT" });
   await expect(paidRow.getByTestId("charge-status")).toHaveText("Paid", { timeout: 60_000 });
   await expect(paidRow.getByTestId("tx-link")).toBeVisible();
   // The stored label matches the label hash the session key put on-chain.
@@ -322,8 +322,12 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
     walletA.toBase58(),
     "--to",
     walletB.toBase58(),
-    "--usdt",
+    "--amount",
     "8",
+    "--currency",
+    "USDT",
+    "--url",
+    RPC,
     "--note",
     "Hosting invoice over my limit",
   ]);
@@ -359,7 +363,7 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await expect(a.locator("[data-testid=activity-item][data-type=agent]")).toHaveCount(1);
   await expect(a.locator("[data-testid=activity-item][data-type=sent]").first()).toBeVisible();
   await b.goto("/");
-  await expect(b.getByTestId("usdt-balance")).toHaveText(String(126 + extra));
+  await expect(b.getByTestId("usdt-balance")).toHaveText(`US$ ${126 + extra}.00 USDT`);
   await expect(b.locator("[data-testid=activity-item][data-type=received]").first()).toBeVisible();
 
   // 9. A new device with the same (synced) passkey finds wallet A.

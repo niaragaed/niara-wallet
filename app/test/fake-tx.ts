@@ -5,14 +5,21 @@ export interface FakeTx {
   keys: PublicKey[];
   err?: unknown;
   lamports?: { pre: number[]; post: number[] };
-  tokens?: { index: number; mint: PublicKey; owner: PublicKey; pre: bigint; post: bigint }[];
+  /** programId: the token program the RPC names for the balance (left out when undefined). */
+  tokens?: { index: number; mint: PublicKey; owner: PublicKey; pre: bigint; post: bigint; programId?: PublicKey }[];
   blockTime?: number;
 }
 
 export function fakeTx(t: FakeTx): VersionedTransactionResponse {
   const n = t.keys.length;
   const bal = (which: "pre" | "post") =>
-    (t.tokens ?? []).map((b) => ({ accountIndex: b.index, mint: b.mint.toBase58(), owner: b.owner.toBase58(), uiTokenAmount: { amount: String(b[which]), decimals: 6, uiAmount: null, uiAmountString: "" } }));
+    (t.tokens ?? []).map((b) => ({
+      accountIndex: b.index,
+      mint: b.mint.toBase58(),
+      owner: b.owner.toBase58(),
+      ...(b.programId ? { programId: b.programId.toBase58() } : {}),
+      uiTokenAmount: { amount: String(b[which]), decimals: 6, uiAmount: null, uiAmountString: "" },
+    }));
   return {
     slot: 1,
     blockTime: t.blockTime ?? 1_800_000_000,

@@ -94,7 +94,7 @@ An agent's approval link is about 560 characters, and a multi-device link longer
 - The short link authorizes nothing: the page it opens decodes and verifies the same signed request as before, and the program checks it again. Unlike the full link, the request is stored on the server for that time.
 - The multi-device panels and the approve share box show the short link when the server makes one, else the full link. Pasting a short link in Setup works too.
 
-To make one: `node app/scripts/approval-link.ts <agent.json> --wallet <w> --to <r> --amount 8 [--currency USDC] --note "…"`.
+To make one: `node app/scripts/approval-link.ts <agent.json> --wallet <w> --to <r> --amount 8 [--currency USDC] --note "…"` (`--usdt 8`, the form from before W4, is still accepted: it means `--amount 8 --currency USDT`).
 
 ## Browser RPC proxy (`/api/rpc`)
 
@@ -134,7 +134,7 @@ End-to-end tests run in Chrome with a virtual WebAuthn authenticator. See [e2e/R
 To fill the faucet, run this locally with a key that holds the test token or is its mint authority (the devnet deployer is the mint authority of the four "Niara test" tokens; see [docs/devnet-deploy.md](../docs/devnet-deploy.md#w4-test-mints-2026-12-05)):
 
 ```bash
-node scripts/fund-faucet.ts <source-keypair.json> --faucet <FAUCET public key> --token USDC --amount 1000 --sol 0.2 [--mint] --dry-run
+node app/scripts/fund-faucet.ts <source-keypair.json> --faucet <FAUCET public key> --token USDC --amount 1000 --sol 0.2 [--mint] --dry-run
 ```
 
 `--token` is USDT (default), USDC, EURC, EURCV or BRS. The transaction is always simulated; drop `--dry-run` to send.

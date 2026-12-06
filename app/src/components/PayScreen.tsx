@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { AtSign, ClipboardPaste, ScanLine, Users } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { SOL_DECIMALS } from "@/lib/config";
-import { chargeCurrencies, currencyOfCode, currencyOfMint, type CurrencyCode } from "@/lib/currencies";
+import { chargeCurrencies, currencyOfCode, currencyOfMint, formatAmount, formatMoney, type CurrencyCode } from "@/lib/currencies";
 import { aliasesOf, fetchBalances, fetchMint, resolveAlias, connection, type TokenMeta } from "@/lib/chain";
 import { errorText } from "@/lib/error-text";
 import { associatedTokenAddress, decodeTokenAccount } from "@/lib/spl";
@@ -43,6 +43,12 @@ function symbolOf(token: TokenMeta | null): string {
   return currencyOfMint(token.mint)?.code ?? short(token.mint.toBase58());
 }
 
+/** An amount of the draft's asset: money for an allowlisted currency ("US$ 12.50 USDC"), else "1.5 SOL". */
+function amountText(units: bigint, decimals: number, token: TokenMeta | null, lang: "en" | "pt"): string {
+  const currency = token ? currencyOfMint(token.mint) : null;
+  return currency ? formatMoney(units, decimals, currency, lang) : `${formatAmount(units, decimals, lang)} ${symbolOf(token)}`;
+}
+
 /** SOL, or the mint of an allowlisted currency (lib/currencies.ts). */
 function assetMint(asset: CurrencyCode | "SOL") {
   return asset === "SOL" ? undefined : currencyOfCode(asset)?.mint;
@@ -61,7 +67,7 @@ const assetOptions = [
 ];
 
 export function PayScreen({ session }: { session: Session }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [tab, setTab] = useState<Tab>("paste");
   const [link, setLink] = useState("");
   const [aliasInput, setAliasInput] = useState("");
@@ -516,7 +522,7 @@ export function PayScreen({ session }: { session: Session }) {
             <Row label={t.pay.youPay}>
               {draft.fixedAmount !== null ? (
                 <Mono className="text-2xl font-semibold" data-testid="pay-amount">
-                  {formatUnits(draft.fixedAmount, decimals)} {symbolOf(draft.token)}
+                  {amountText(draft.fixedAmount, decimals, draft.token, lang)}
                 </Mono>
               ) : (
                 <span className="flex items-center justify-end gap-2">
@@ -561,7 +567,7 @@ export function PayScreen({ session }: { session: Session }) {
             {balance !== null ? (
               <Row label={t.home.balances}>
                 <Mono>
-                  {formatUnits(balance, decimals)} {symbolOf(draft.token)}
+                  {amountText(balance, decimals, draft.token, lang)}
                 </Mono>
               </Row>
             ) : null}

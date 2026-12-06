@@ -303,7 +303,7 @@ F=Gm7SMw1rRJcozGB72T7842etA3JhjtUBnxre5BzgdwhN
 node scripts/create-test-mints.ts $D --faucet $F          # simulation only
 node scripts/create-test-mints.ts $D --faucet $F --send   # what ran
 # later top-ups, any token (the deployer mints the four test tokens):
-node scripts/fund-faucet.ts $D --faucet $F --token EURC --amount 100000 --mint
+node app/scripts/fund-faucet.ts $D --faucet $F --token EURC --amount 100000 --mint
 ```
 
 The faucet route (`POST /api/faucet { wallet, currency }`) hands out 100 of any of the

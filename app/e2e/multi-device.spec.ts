@@ -95,7 +95,7 @@ test("1 device by default; 2 devices chosen at creation; daily single-device all
   const wallet = await onboard(a, `e2e-md-${run}`, 2);
   await expect(a.getByTestId("setup-banner")).toBeVisible();
   await a.getByTestId("faucet").click();
-  await expect(a.getByTestId("usdt-balance")).toHaveText("100");
+  await expect(a.getByTestId("usdt-balance")).toHaveText("US$ 100.00 USDT");
   await a.getByTestId("setup-continue").click();
   await expect(a.getByTestId("setup-devices")).toHaveAttribute("data-have", "1");
   const joinUrl = (await a.getByTestId("join-link-url").textContent())!.trim();
@@ -128,7 +128,7 @@ test("1 device by default; 2 devices chosen at creation; daily single-device all
   await a.getByTestId("policy-save").click(); // the threshold is still 1: this device alone sends it
   await expect(a.getByTestId("setup-done")).toBeVisible();
   await a.goto("/");
-  await expect(a.getByTestId("usdt-balance")).toHaveText("100");
+  await expect(a.getByTestId("usdt-balance")).toHaveText("US$ 100.00 USDT");
   await expect(a.getByTestId("setup-banner")).toHaveCount(0);
 
   // 3. Small payments with one device until the allowance; the next one needs both.

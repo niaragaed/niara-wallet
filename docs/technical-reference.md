@@ -433,7 +433,8 @@ client/                  TypeScript helpers (no Anchor runtime needed)
 app/                     Next.js web app (devnet), see app/README.md
 mcp/                     MCP server for AI agents (agent key, pay within limits), see "AI agent connector"
 scripts/                 build and test wrappers (memory-capped), init-config.ts,
-                         fund-faucet.ts, payload_vectors.py
+                         create-test-mints.ts, payload_vectors.py
+                         (the app's faucet top-up: app/scripts/fund-faucet.ts)
 ```
 
 ## Build and test

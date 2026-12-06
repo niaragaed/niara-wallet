@@ -1,8 +1,8 @@
 // Tops up the web app's faucet wallet on devnet with one test token of the charge
-// allowlist (app/src/lib/currencies.ts). Run locally; the source key never goes
+// allowlist (src/lib/currencies.ts). Run locally; the source key never goes
 // to Vercel. Devnet only.
 //
-//   node scripts/fund-faucet.ts <source-keypair.json> --faucet <faucet public key>
+//   node app/scripts/fund-faucet.ts <source-keypair.json> --faucet <faucet public key>
 //        [--token USDT] [--amount 1000] [--sol 0.2] [--mint] [--dry-run] [--url <devnet rpc>]
 //
 // --token  USDT (default; the Exchange's mock USDT), USDC, EURC, EURCV or BRS (the
@@ -26,7 +26,7 @@ import {
   TransactionInstruction,
   sendAndConfirmTransaction,
 } from "@solana/web3.js";
-import { CURRENCY_ORDER, currencyOfCode } from "../app/src/lib/currencies.ts";
+import { CURRENCY_ORDER, currencyOfCode } from "../src/lib/currencies.ts";
 
 const DEVNET_URL = "https://api.devnet.solana.com";
 const DEVNET_GENESIS_HASH = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
@@ -39,7 +39,7 @@ const TOKEN_PROGRAMS = [
 function usage(msg?: string): never {
   if (msg) console.error(`error: ${msg}`);
   console.error(
-    "usage: node scripts/fund-faucet.ts <source-keypair.json> --faucet <pubkey> [--token USDT] [--amount 1000] [--sol 0.2] [--mint] [--dry-run] [--url <devnet rpc>]",
+    "usage: node app/scripts/fund-faucet.ts <source-keypair.json> --faucet <pubkey> [--token USDT] [--amount 1000] [--sol 0.2] [--mint] [--dry-run] [--url <devnet rpc>]",
   );
   process.exit(2);
 }

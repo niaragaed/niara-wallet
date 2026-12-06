@@ -14,7 +14,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import { decodeProposal } from "../../../app/src/lib/approval.ts";
-import { defaultCurrency } from "../../../app/src/lib/currencies.ts";
+import { currencyOfCode, defaultCurrency } from "../../../app/src/lib/currencies.ts";
+import { TOKEN_PROGRAM_ID } from "../../../app/src/lib/config.ts";
+import { associatedTokenAddress, createAtaIdempotentIx, mintToIx } from "../../../app/src/lib/spl.ts";
 const USDT_MINT = defaultCurrency().mint;
 import { isOwnPayLink, parsePayQuery, payParams, transactionRequestLink } from "../../../app/src/lib/pay-request.ts";
 import { parseSolanaPayUrl } from "../../../app/src/lib/solana-pay.ts";
@@ -30,6 +32,7 @@ import {
   mintUsdt,
   ownerExecute,
   payWithReference,
+  send,
   SoftPasskey,
   policyOf,
   revokeAgent,
@@ -388,6 +391,49 @@ test("create_charge is in the allowlisted currencies only: SOL is refused (any a
   const r = await call("create_charge", { amount: "0.25", currency: "SOL" });
   assert.equal(r.isError, true);
   assert.match(r.text, /deposit/);
+});
+
+test("create_charge in USDC (a classic SPL Token mint): created on-chain in that mint, paid once, reported as USDC", async () => {
+  const usdc = currencyOfCode("USDC")!;
+  // The outsider gets test USDC from the local mint authority (SPL Token: the mint account's owner).
+  const authority = loadKeypair(authorityPath);
+  assert.ok((await c.getAccountInfo(usdc.mint))!.owner.equals(TOKEN_PROGRAM_ID), "the test USDC is classic SPL Token");
+  await send(
+    c,
+    [
+      createAtaIdempotentIx({ payer: payer.publicKey, owner: outsider.publicKey, mint: usdc.mint, tokenProgram: TOKEN_PROGRAM_ID }),
+      mintToIx({ mint: usdc.mint, destination: associatedTokenAddress(outsider.publicKey, usdc.mint, TOKEN_PROGRAM_ID), authority: authority.publicKey, amount: 20_000_000n, tokenProgram: TOKEN_PROGRAM_ID }),
+    ],
+    [payer, authority],
+  );
+
+  const r = await call("create_charge", { amount: "7.25", currency: "usdc", note: "tea" });
+  assert.equal(r.isError, undefined, r.text);
+  assert.equal(r.data.currency, "USDC");
+  assert.equal(r.data.mint, usdc.mint.toBase58());
+  const link = transactionRequestLink(r.data.url)!;
+  assert.equal(link.searchParams.get("spl-token"), usdc.mint.toBase58());
+  assert.equal(link.searchParams.get("amount"), "7.25");
+  const onChain = (await readCharge(c, wallet.address, new PublicKey(r.data.reference)))!;
+  assert.ok(onChain.mint.equals(usdc.mint));
+  assert.equal(onChain.amount, 7_250_000n);
+
+  await payByRequest(r.data.url, outsider);
+  const paid = await call("check_payment", { reference: r.data.reference });
+  assert.equal(paid.data.state, "paid", paid.text);
+  assert.equal(paid.data.asset, "USDC");
+  assert.equal(paid.data.amount, "7.25");
+  const usdcAta = associatedTokenAddress(wallet.address, usdc.mint, TOKEN_PROGRAM_ID);
+  assert.equal((await c.getTokenAccountBalance(usdcAta)).value.amount, "7250000");
+  // The wallet's status lists every charge currency's balance, USDC included.
+  const status = await call("wallet_status");
+  assert.match(status.text, /USDC/);
+
+  // Codes outside the allowlist, and a mainnet mint, are refused before anything is sent.
+  for (const currency of ["BRLA", "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"]) {
+    const bad = await call("create_charge", { amount: "1", currency });
+    assert.equal(bad.isError, true, currency);
+  }
 });
 
 test("a plain transfer with the reference is a deposit: the charge stays open", async () => {

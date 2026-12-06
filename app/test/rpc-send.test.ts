@@ -6,7 +6,7 @@ import { MAX_COMPUTE_UNIT_LIMIT, MAX_COMPUTE_UNIT_PRICE, MAX_SEND_TX_BYTES, chec
 import { checkRpcBody } from "../src/lib/rpc/allowlist.ts";
 import { SEND_PER_IP, SEND_PER_PAYER, checkSendOnChain, limitSend } from "../src/lib/server/rpc-send.ts";
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "../src/lib/config.ts";
-import { defaultCurrency } from "../src/lib/currencies.ts";
+import { chargeCurrencies, defaultCurrency } from "../src/lib/currencies.ts";
 import { DISC } from "../src/lib/accounts.ts";
 import { chargePda } from "../src/lib/niara.ts";
 import { STORE_MISSING_MESSAGE } from "../src/lib/server/rate-limit.ts";
@@ -141,6 +141,49 @@ test("the charge must exist and be open on chain, with the transaction's mint, a
   assert.equal(mint.ok === false && mint.status, 400);
   const rent = await checkChargeOnChain(await chainFor(chargeData({ amount: 5_000_000n, rentPayer: Keypair.generate().publicKey })), send);
   assert.equal(rent.ok === false && rent.status, 400);
+});
+
+test("every allowlisted mint is accepted, on either token program, when the program is the mint's owner", async () => {
+  const currencies = chargeCurrencies();
+  assert.deepEqual(currencies.map((c) => c.code), ["USDT", "USDC", "EURC", "EURCV", "BRS"]);
+  for (const c of currencies) {
+    for (const [program, other] of [[TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID], [TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID]] as const) {
+      const payer = Keypair.generate();
+      const tx = await payTx({ payer: payer.publicKey, recipient, reference, amount: 5_000_000n, mint: c.mint, tokenProgram: program });
+      tx.sign(payer);
+      const r = inspectPaySend(tx.serialize().toString("base64"));
+      assert.equal(r.ok, true, `${c.code} on ${program.toBase58()}`);
+      const send = (r as Extract<typeof r, { ok: true }>).send;
+      assert.ok(send.mint.equals(c.mint) && send.tokenProgram.equals(program));
+      const charge = chargeData({ amount: 5_000_000n, mint: c.mint, rentPayer: send.rentPayer });
+      assert.deepEqual(await checkChargeOnChain(await chainFor(charge, program, [c.mint]), send), { ok: true }, c.code);
+      // The transaction names the other program than the mint's owner: refused.
+      const wrong = await checkChargeOnChain(await chainFor(charge, other, [c.mint]), send);
+      assert.equal(wrong.ok === false && wrong.status, 400, `${c.code}: wrong token program`);
+      // The mint account is not a mint (owned by neither token program): refused.
+      const notMint = await checkChargeOnChain(await chainFor(charge, Keypair.generate().publicKey, [c.mint]), send);
+      assert.equal(notMint.ok === false && notMint.status, 400, `${c.code}: not a mint`);
+    }
+  }
+});
+
+test("any mint outside the cluster's allowlist is refused, mainnet mints included", async () => {
+  const outside = [
+    Keypair.generate().publicKey,
+    ...chargeCurrencies("mainnet-beta").map((c) => c.mint), // data only: never chargeable on devnet
+  ];
+  for (const mint of outside) {
+    for (const tokenProgram of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
+      const payer = Keypair.generate();
+      const tx = await payTx({ payer: payer.publicKey, recipient, reference, amount: 5_000_000n, mint, tokenProgram });
+      tx.sign(payer);
+      assert.match(why(tx.serialize().toString("base64")), /not one of the accepted charge currencies/, mint.toBase58());
+    }
+  }
+  // An allowlisted transaction whose charge on chain is in another mint: refused by the chain check.
+  const send = await sendOf();
+  const other = await checkChargeOnChain(await chainFor(chargeData({ amount: 5_000_000n, mint: chargeCurrencies()[1]!.mint, rentPayer: send.rentPayer })), send);
+  assert.equal(other.ok === false && other.status, 400);
 });
 
 test("an RPC failure on the chain check answers 503 and nothing is forwarded", async () => {

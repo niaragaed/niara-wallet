@@ -47,6 +47,17 @@ with JavaScript on and off for the platforms in `platforms.ts` (Chromium with ea
 agent and viewport). WalletConnect, MWA, Trezor and Ledger are unit-tested with mocks
 (`test/wallet-pay.test.ts`); only a real device proves them.
 
+`currencies.spec.ts` (local validator only; W4) uses one owner wallet: Home lists a balance per
+charge currency, USDT and USDC first, and the faucet gives the picked test token once per token per
+day (EURCV with its own 2 decimals); a **classic SPL Token USDC** charge paid by an injected Wallet
+Standard wallet (`signAndSendTransaction`); a **classic SPL Token EURC** charge paid through the
+**sign-only** path (the wallet has only `signTransaction`; the page sends the signed bytes through
+`/api/rpc`, as Trezor and Ledger do; the test checks the forwarded transaction is the wallet's and
+landed); a **Token-2022 USDT** charge, still paid (sign-only too); and a plain transfer of exactly a
+charge's amount, in its currency and carrying its reference, which is a deposit: the charge stays
+open on-chain, on `/c/` (checked in Portuguese) and in the owner's list, and is then paid through
+`/api/pay`. The injected wallets are in `test-wallet.ts`.
+
 Wallet creation is rate-limited per IP in the app's memory: running every spec against one
 `next start` can hit "Too many requests". Restart `next start` between long runs.
 
@@ -59,18 +70,20 @@ It can run against devnet or a local validator.
 ## Against a local validator (no devnet SOL needed)
 
 Use the Agave 4.x `solana-test-validator` (the program is an SBPF v3 binary; 3.0.x reports "Program is not deployed"). The validator loads the real program binary (`target/deploy/niara_wallet.so`)
-at its devnet address, plus two copies of devnet accounts:
+at its devnet address, plus copies of devnet accounts:
 
 - the deployed config (chain tag `solana:devnet`, both relying-party pairs);
-- the mock USDT mint, with its mint authority replaced by a throwaway local key.
+- every devnet charge-currency mint of `src/lib/currencies.ts` (the Token-2022 mock USDT and the SPL
+  Token "Niara test" USDC, EURC, EURCV and BRS), each with its mint authority replaced by one
+  throwaway local key.
 
-You get the config and mint copies with `solana account <address> --url devnet --output json-compact -o <file>`. For the mint, patch bytes 0..36 (`COption<Pubkey>` mint authority) to the local key.
+`local-validator.sh <work-dir>` does all of it (the mint list comes from `devnet-mints.ts`, which
+reads the allowlist). By hand: copy each account with `solana account <address> --url devnet
+--output json-compact -o <file>`; for a mint, patch bytes 0..36 (`COption<Pubkey>` mint authority)
+to the local key.
 
 ```bash
-solana-test-validator --reset --quiet --ledger /tmp/niara-ledger \
-  --upgradeable-program 62hYjowYhyhzWNTxMeoNi4fzABn6LaS3qvGeCfitXYSA ../../target/deploy/niara_wallet.so <any authority> \
-  --account ASijCij4LL39FnWPjYSUorwuikBgrkSwYJPHGVGmvasA config.json \
-  --account 8iWQ7VxYrkUv471vEoZ664eLwDzWinPiCJpRvcTUA24y mint.json
+bash local-validator.sh ~/niara-logs/e2e-local   # or solana-test-validator with --account for each copy
 
 npm ci && npx playwright install chromium
 node setup-local.ts <relayer.json> <faucet.json> <local-mint-authority.json>
@@ -89,7 +102,7 @@ npx playwright test
 You need:
 
 - a relayer key with about 0.1 devnet SOL;
-- a faucet funded with `scripts/fund-faucet.ts`.
+- a faucet funded with `app/scripts/fund-faucet.ts`.
 
 Start the app with `RELAYER_SECRET_KEY`, `FAUCET_SECRET_KEY` and the Upstash variables (a production build refuses to serve its rate-limited routes without them), and no RPC overrides. Then run:
 
