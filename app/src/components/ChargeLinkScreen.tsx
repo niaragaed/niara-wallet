@@ -62,7 +62,8 @@ export function ChargeLinkScreen({ handoff, children }: { handoff: ChargeLinkHan
   // Label and message: the server's verified ones, replaced by this browser's check once it has read the chain.
   const shown = open ?? server;
   // The server's handoff names an allowlisted mint (decodeHandoff refuses any other) and its decimals.
-  const amount = formatMoney(BigInt(server.amount), server.decimals, currencyOfMint(server.mint)!, lang);
+  const currency = currencyOfMint(server.mint)!;
+  const amount = formatMoney(BigInt(server.amount), server.decimals, currency, lang);
   const closed = checked.kind === "view" && checked.view.kind !== "open" ? checked.view.kind : null;
   const niaraFirst = ready && session !== null;
 
@@ -81,6 +82,12 @@ export function ChargeLinkScreen({ handoff, children }: { handoff: ChargeLinkHan
               <span className={`block font-mono text-xs ${handoff.alias ? "text-text-muted" : "text-text-primary"}`} title={server.wallet}>
                 {short(server.wallet, 6)}
               </span>
+            </dd>
+          </div>
+          <div>
+            <dt className="text-text-muted">{c.currency}</dt>
+            <dd className="text-text-primary" data-testid="charge-link-currency" data-code={currency.code}>
+              {c.payOnlyIn(t.home.tokenName(currency.name), currency.code)}
             </dd>
           </div>
           {/* The label is usually the payment key itself (Receive uses it): shown once, above. */}

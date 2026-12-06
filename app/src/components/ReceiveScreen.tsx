@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { CheckCircle2, Loader2 } from "lucide-react";
 import { Keypair, type PublicKey } from "@solana/web3.js";
-import { ChargeAmountError, chargeLimit, chargeUnits, defaultCurrency, formatMoney, type Currency } from "@/lib/currencies";
+import { ChargeAmountError, chargeCurrencies, chargeLimit, chargeUnits, defaultCurrency, formatMoney, type Currency } from "@/lib/currencies";
 import { aliasesOf, connection, fetchMint } from "@/lib/chain";
 import { encodeSolanaPayUrl } from "@/lib/solana-pay";
 import { PAY_ORIGIN, encodeTransactionRequest } from "@/lib/pay-request";
@@ -27,13 +27,71 @@ interface Charge {
   reference: PublicKey;
   amount: bigint;
   display: string;
+  code: string;
+}
+
+/**
+ * The charge's currency: one of the cluster's allowlist (lib/currencies.ts), nothing else. USDT and
+ * USDC first; EURC, EURCV and BRS under "Other currencies".
+ */
+function CurrencyPicker({ value, onChange, disabled }: { value: Currency; onChange: (c: Currency) => void; disabled: boolean }) {
+  const { t } = useI18n();
+  const all = chargeCurrencies();
+  const primary = all.filter((c) => c.primary);
+  const others = all.filter((c) => !c.primary);
+  const [open, setOpen] = useState(!value.primary);
+  const option = (c: Currency) => {
+    const on = c.code === value.code;
+    return (
+      <button
+        key={c.code}
+        type="button"
+        aria-pressed={on}
+        disabled={disabled}
+        onClick={() => onChange(c)}
+        className={`rounded-md border px-3 py-1.5 font-mono text-sm ${on ? "border-accent-blue bg-accent-blue/10 text-text-primary" : "border-border text-text-secondary hover:text-text-primary"}`}
+        data-testid={`charge-currency-${c.code}`}
+      >
+        {c.code}
+      </button>
+    );
+  };
+  return (
+    <fieldset className="space-y-1.5" data-testid="charge-currency">
+      <legend className="mb-1.5 text-sm text-text-secondary">{t.receive.currency}</legend>
+      <div className="flex flex-wrap items-center gap-2">
+        {primary.map(option)}
+        {others.length > 0 ? (
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-controls="charge-currency-others"
+            disabled={disabled}
+            onClick={() => setOpen(!open)}
+            className="px-1 text-sm text-accent-cyan hover:underline"
+            data-testid="charge-currency-more"
+          >
+            {t.receive.otherCurrencies}
+          </button>
+        ) : null}
+      </div>
+      {open && others.length > 0 ? (
+        <div id="charge-currency-others" role="group" aria-label={t.receive.otherCurrencies} className="flex flex-wrap gap-2">
+          {others.map(option)}
+        </div>
+      ) : null}
+      <p className="text-xs text-text-muted" data-testid="charge-currency-hint">
+        {t.receive.currencyHint(t.home.tokenName(value.name), value.code)}
+      </p>
+    </fieldset>
+  );
 }
 
 type Outcome = { state: "paid" | "revoked"; signature: string } | null;
 
 export function ReceiveScreen({ session }: { session: Session }) {
   const { t, lang } = useI18n();
-  const [currency] = useState<Currency>(defaultCurrency);
+  const [currency, setCurrency] = useState<Currency>(defaultCurrency);
   const [alias, setAlias] = useState<string | null>(null);
   const [showAlias, setShowAlias] = useState(true);
   const [amount, setAmount] = useState("");
@@ -130,7 +188,7 @@ export function ReceiveScreen({ session }: { session: Session }) {
     } finally {
       setCreating(false);
     }
-    setCharge({ requestUrl, reference, amount: units, display });
+    setCharge({ requestUrl, reference, amount: units, display, code: currency.code });
   }
 
   return (
@@ -166,6 +224,14 @@ export function ReceiveScreen({ session }: { session: Session }) {
           {!charge ? (
             <div className="space-y-4">
               <p className="text-sm text-text-secondary">{t.receive.chargeText}</p>
+              <CurrencyPicker
+                value={currency}
+                onChange={(c) => {
+                  setCurrency(c);
+                  setError(null);
+                }}
+                disabled={creating}
+              />
               <Field label={`${t.common.amount} (${currency.code})`}>
                 <Input
                   inputMode="decimal"
@@ -202,7 +268,7 @@ export function ReceiveScreen({ session }: { session: Session }) {
                   {/* The primary share: the charge link, which any payer can open (Niara or any Solana Pay wallet). */}
                   <div className="w-full space-y-2 rounded-md border border-accent-blue/40 bg-accent-blue/5 p-3">
                     <p className="text-sm font-medium text-text-primary">{t.receive.shortLink}</p>
-                    <ShareLink url={`${window.location.origin}/c/${charge.reference.toBase58()}`} message={t.receive.shareText} qr={false} testId="charge-short-link" />
+                    <ShareLink url={`${window.location.origin}/c/${charge.reference.toBase58()}`} message={t.receive.shareText(charge.code)} qr={false} testId="charge-short-link" />
                     <p className="mt-2 text-xs text-text-muted" data-testid="charge-who-can-pay">{t.receive.whoCanPay}</p>
                   </div>
                   {/* Secondary: the raw solana: request, for QR readers and apps that open it; never a Send-field value. */}

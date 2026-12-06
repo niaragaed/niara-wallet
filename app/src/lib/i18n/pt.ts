@@ -131,7 +131,7 @@ export const pt: Dictionary = {
   home: {
     balances: "Saldos",
     sol: "SOL",
-    // Token names are kept as named on-chain ("Niara test USDC"); only the mock USDT label is translated.
+    // The devnet test tokens are named "<code> (test)" (lib/currencies.ts); only "(test)" is translated.
     tokenName: (name: string) => name.replace("(test)", "(teste)"),
     solReserve: (reserve: string) => `${reserve} SOL ficam reservados para o aluguel da carteira e não podem ser enviados.`,
     noTokenAccount: (code: string) => `Ainda sem conta de ${code}`,
@@ -213,7 +213,7 @@ export const pt: Dictionary = {
     staticText: "Só o seu endereço (e chave de pagamento): quem paga escolhe o valor. O que chega assim é um depósito, não uma cobrança: não entra na sua lista de cobranças e nunca fecha uma. Para pedir um valor exato, crie uma Cobrança.",
     showAlias: "Mostrar minha chave de pagamento no QR",
     chargeTitle: "Cobrar",
-    chargeText: "Peça um valor exato em USDT de teste. A cobrança é criada na blockchain: só pode ser paga uma vez, pela Niara ou por uma carteira Solana Pay, e fecha quando é paga ou revogada.",
+    chargeText: "Peça um valor exato numa moeda. A cobrança é criada na blockchain: só pode ser paga uma vez, pela Niara ou por uma carteira Solana Pay, e fecha quando é paga ou revogada.",
     amountPlaceholder: "10,00",
     messagePlaceholder: "Café e bolo",
     overLimit: (max: string) => `Uma cobrança nesta moeda é de no máximo ${max}.`,
@@ -225,7 +225,7 @@ export const pt: Dictionary = {
     privacyHint: "Não coloque documentos pessoais (CPF, endereço) na mensagem: qualquer pessoa com o link pode ler.",
     shortLink: "Link da cobrança (não expira): funciona na Niara Wallet e em qualquer carteira Solana Pay",
     whoCanPay: "Quem pode pagar: no computador, as extensões Phantom, Solflare, Backpack, MetaMask, OKX, Coinbase, Binance e Trust Wallet, a Ledger (Chrome, Edge, Opera) e o Trezor; no celular ou tablet, Phantom, Solflare, Backpack e outras carteiras Solana (abrindo o link no app ou escaneando o QR), e Tangem e Kraken Wallet pelo WalletConnect. Consoles e TVs: escaneie o QR com o celular. A MetaMask funciona só na mainnet, não nesta rede de teste.",
-    shareText: "Pedido de pagamento (Niara Wallet, USDT de teste):",
+    shareText: (code: string) => `Pedido de pagamento (Niara Wallet, ${code} de teste):`,
     paid: "Pago",
     paidText: (amount: string) => `${amount} recebido.`,
     newCharge: "Nova cobrança",
@@ -233,7 +233,10 @@ export const pt: Dictionary = {
     requestHint: "Para leitores de QR e apps compatíveis. Não é um endereço: não cole no campo Enviar.",
     requestHelp: "Funciona com a Phantom e outras carteiras Solana Pay: a carteira pede à Niara a transação exata, você só aprova.",
     revokedText: "Esta cobrança foi revogada.",
-    phantomNote: "Phantom: use \"Cobrar\" (ela não consegue montar transferências de USDT de teste a partir deste QR).",
+    phantomNote: "Phantom: use \"Cobrar\" (ela não consegue montar transferências de tokens de teste a partir deste QR).",
+    currency: "Moeda",
+    otherCurrencies: "Outras moedas",
+    currencyHint: (name: string, code: string) => `Cobrança em ${name}. Quem paga, paga só em ${code}.`,
   },
   pay: {
     title: "Pagar",
@@ -512,6 +515,8 @@ export const pt: Dictionary = {
     asks: "pede",
     to: "Para",
     note: "Mensagem",
+    currency: "Moeda",
+    payOnlyIn: (name: string, code: string) => `${name}. Pague só em ${code}: outro token não paga esta cobrança.`,
     status: "Situação",
     open: "Aguardando pagamento",
     checking: "Verificando a cobrança na blockchain…",

@@ -218,17 +218,22 @@ export function fiatSymbol(fiat: Fiat): string {
 }
 
 /**
- * An amount in the reader's number format, with the fiat symbol and the token code:
- * en "US$ 1,234.5 USDC", pt "US$ 1.234,5 USDC"; "€ 9,5 EURC" in pt.
+ * An amount as money in the reader's number format, with the fiat symbol and the token code, and at
+ * least two decimal places (all of them when the amount has more): en "US$ 1,234.50 USDC",
+ * pt "US$ 1.234,50 USDC"; "€ 9,50 EURC" and "R$ 0,000001 BRS" in pt. Exact (no floating point).
  */
 export function formatMoney(units: bigint, decimals: number, currency: Pick<Currency, "code" | "fiat">, lang: "en" | "pt"): string {
-  return `${SYMBOL[currency.fiat]} ${formatAmount(units, decimals, lang)} ${currency.code}`;
+  const [whole, frac = ""] = formatUnits(units, decimals).split(".");
+  const en = `${whole}.${frac.padEnd(Math.min(2, decimals), "0")}`.replace(/\.$/, "");
+  return `${SYMBOL[currency.fiat]} ${toLang(en, lang)} ${currency.code}`;
 }
+
+/** en "1,234.5" to pt "1.234,5". */
+const toLang = (en: string, lang: "en" | "pt") => (lang === "pt" ? en.replace(/[.,]/g, (c) => (c === "," ? "." : ",")) : en);
 
 /** The number only, in the reader's format: en 1,234.5; pt 1.234,5. Exact (no floating point). */
 export function formatAmount(units: bigint, decimals: number, lang: "en" | "pt"): string {
-  const en = formatUnits(units, decimals);
-  return lang === "pt" ? en.replace(/[.,]/g, (c) => (c === "," ? "." : ",")) : en;
+  return toLang(formatUnits(units, decimals), lang);
 }
 
 /** A plain decimal for a URL (no thousands separators): 1234.5. */

@@ -285,7 +285,13 @@ export function ChargesScreen({ session }: { session: Session }) {
             const s = row && row !== "error" ? row.state : null;
             const status = s ? s.state : "checking";
             return (
-              <li key={c.reference} data-testid="charge-row" data-reference={c.reference} data-status={status} data-label={row && row !== "error" ? (row.labelOk ? "ok" : "mismatch") : "checking"}>
+              <li
+                key={c.reference}
+                data-testid="charge-row"
+                data-reference={c.reference}
+                data-status={status}
+                data-code={s && s.state !== "none" ? (currencyOfMint(s.mint)?.code ?? "not-accepted") : undefined}
+                data-label={row && row !== "error" ? (row.labelOk ? "ok" : "mismatch") : "checking"}>
                 <Card>
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
