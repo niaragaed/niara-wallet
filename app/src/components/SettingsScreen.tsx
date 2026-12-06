@@ -8,6 +8,7 @@
 // Removing a device: the open charges it created are first signed again by THIS device (one
 // passkey tap at most, then the 12-hour session key), so payers can still verify them once the
 // device is gone; only then is the removal sent. If that step fails, nothing is removed.
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { History, MonitorSmartphone, Plus, Trash2 } from "lucide-react";
 import { connection, fetchWallet } from "@/lib/chain";
@@ -18,11 +19,10 @@ import { errorText } from "@/lib/error-text";
 import { MAX_PASSKEYS, type WalletAction } from "@/lib/niara";
 import { NeedsApproval, prepareRemoval, runOwnerAction } from "@/lib/owner";
 import type { Session } from "@/lib/session";
-import { DelegationsCard } from "./DelegationsCard";
 import { useI18n } from "./providers";
 import { PolicyForm, SetupBanner, type SetPolicy } from "./policy";
 import { CosignPanel, ShareLink } from "./share";
-import { Button, Card, Mono, Notice, PageTitle, TxLink, short } from "./ui";
+import { Button, Card, Mono, Notice, PageTitle, TxLink, buttonClass, short } from "./ui";
 
 export function SettingsScreen({ session }: { session: Session }) {
   const { t, lang } = useI18n();
@@ -196,7 +196,12 @@ export function SettingsScreen({ session }: { session: Session }) {
         />
       </Card>
 
-      <DelegationsCard session={session} />
+      <Card title={t.allowance.open}>
+        <p className="mb-3 text-sm text-text-secondary">{t.allowance.settingsIntro}</p>
+        <Link href="/allowance" className={buttonClass("secondary")} data-testid="allowance-link">
+          {t.allowance.open}
+        </Link>
+      </Card>
     </div>
   );
 }

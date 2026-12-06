@@ -109,7 +109,7 @@ export function ActionDetails({ action, wallet, mint }: { action: WalletAction; 
       {a.kind === "approveDelegation" ? (
         <>
           <Row label={t.cosign.delegate}>
-            {chainTag ? <span className="block">{settlementAuthority(chainTag, a.delegate)?.name ?? t.settings.unknownAuthority}</span> : null}
+            {chainTag ? <span className="block">{settlementAuthority(chainTag, a.delegate)?.name ?? t.allowance.unknownAuthority}</span> : null}
             <Mono className="text-xs" data-testid="cosign-delegate">{a.delegate.toBase58()}</Mono>
           </Row>
           <Row label={t.cosign.tokenAccount}><Mono className="text-xs">{a.tokenAccount.toBase58()}</Mono></Row>

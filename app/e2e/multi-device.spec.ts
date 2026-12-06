@@ -229,12 +229,20 @@ test("removing a device keeps the open charges it created payable and ends its c
   await b.getByTestId("charge-create").click();
   await expect(b.getByText(/device that opened this session is no longer on the wallet|not on-chain any more|SessionDeviceRemoved|not registered on this wallet/i)).toBeVisible({ timeout: 60_000 });
 
-  // A token delegation to the allowlisted settlement authority (spec §4): granted with the
-  // warning, listed, then revoked with one device (the record closes).
+  // The trading allowance (E4b task B): a token delegation to the Exchange's settlement vault
+  // authority (spec §4), granted with the warning, listed, then revoked with one device (the
+  // record closes). Settings links to it.
   await a.goto("/settings");
+  await a.getByTestId("allowance-link").click();
+  await expect(a).toHaveURL(/\/allowance$/);
+  await expect(a.getByTestId("allowance-delegate")).toHaveText("84kn8YgJXxTVSRkBuNXLtxmeHDUiBMSSVzfgqzGmuu8U", { timeout: 30_000 });
+  await expect(a.getByTestId("delegation-days")).toHaveValue("7");
   await expect(a.getByTestId("delegations-empty")).toBeVisible({ timeout: 30_000 });
   await a.getByTestId("delegation-amount").fill("2");
-  await expect(a.getByTestId("delegation-warning")).toBeVisible();
+  await expect(a.getByTestId("delegation-warning")).toHaveText(
+    "the Exchange can settle any amount up to the amount granted, at any price, until the program checks each signed order",
+  );
+  await expect(a.getByTestId("allowance-summary")).toContainText("US$ 2.00 USDT");
   await a.getByTestId("delegation-grant").click();
   await expect(a.getByTestId("delegation-done")).toBeVisible({ timeout: 60_000 });
   await expect(a.getByTestId("delegation")).toHaveAttribute("data-status", "active", { timeout: 30_000 });

@@ -17,6 +17,7 @@ import type { PublicKey } from "@solana/web3.js";
 import type { Session } from "@/lib/session";
 import { useI18n } from "./providers";
 import { SetupBanner } from "./policy";
+import { AllowanceRenewalBanner } from "./TradingAllowanceScreen";
 import { Button, Card, CopyButton, Mono, Notice, TxLink, short } from "./ui";
 
 /** Decimals by mint, read from the mint accounts (the Home balances read every allowlisted one). */
@@ -168,6 +169,7 @@ export function HomeScreen({ session }: { session: Session }) {
   return (
     <div className="space-y-6">
       <SetupBanner wallet={session.wallet} />
+      <AllowanceRenewalBanner session={session} />
       {busy ? (
         <div data-testid="rpc-busy">
           <Notice kind="warning">{t.errors.rpcBusy}</Notice>
