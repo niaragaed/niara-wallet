@@ -4,7 +4,7 @@ import {
   PublicKey,
   type TransactionInstruction,
 } from "@solana/web3.js";
-import { USDT_MINT } from "./config.ts";
+import { chargeCurrencies, readMintMeta, type Currency } from "./currencies.ts";
 import { retryingFetch } from "./rpc/backoff.ts";
 import { dedupingFetch } from "./rpc/dedupe-fetch.ts";
 import { createMemo } from "./rpc/memo.ts";
@@ -20,7 +20,7 @@ import {
   type WalletAccount,
 } from "./accounts.ts";
 import { Reader, base58Encode, equalBytes } from "./bytes.ts";
-import { associatedTokenAddress, decodeMint, decodeTokenAccount, isTokenProgram } from "./spl.ts";
+import { associatedTokenAddress, decodeTokenAccount } from "./spl.ts";
 import { PROGRAM_ID, aliasPda, configPda, normalizeHandle } from "./niara.ts";
 import { toWire, type RelayResponse } from "./wire.ts";
 
@@ -95,23 +95,33 @@ const mintCache = new Map<string, TokenMeta>();
 export async function fetchMint(mint: PublicKey): Promise<TokenMeta> {
   const cached = mintCache.get(mint.toBase58());
   if (cached) return cached;
-  const info = await connection().getAccountInfo(mint);
-  if (!info || !isTokenProgram(info.owner)) throw new Error("token mint not found on devnet");
-  const meta = { mint, decimals: decodeMint(info.data).decimals, tokenProgram: info.owner };
+  // Decimals and the token program (the mint account's owner) come from the chain, never assumed.
+  const meta = await readMintMeta(connection(), mint);
   mintCache.set(mint.toBase58(), meta);
   return meta;
 }
 
-export async function usdtMeta(): Promise<TokenMeta> {
-  return fetchMint(USDT_MINT);
+/** One allowlisted charge currency's balance in a wallet. */
+export interface TokenBalance {
+  currency: Currency;
+  meta: TokenMeta;
+  /** The wallet's associated token account for this mint (and its token program). */
+  account: PublicKey;
+  /** null: the account does not exist yet. */
+  amount: bigint | null;
 }
 
 export interface Balances {
   lamports: bigint;
   /** Lamports the wallet must keep to stay rent-exempt. */
   rentReserve: bigint;
-  usdt: bigint | null;
-  usdtAccount: PublicKey;
+  /** Every allowlisted currency (currencies.ts), in display order: USDT and USDC first. */
+  tokens: TokenBalance[];
+}
+
+/** The balance of `code` in `b`, or undefined when that currency is not allowlisted here. */
+export function balanceOf(b: Balances, code: Currency["code"]): TokenBalance | undefined {
+  return b.tokens.find((x) => x.currency.code === code);
 }
 
 export function fetchBalances(wallet: PublicKey): Promise<Balances> {
@@ -119,19 +129,22 @@ export function fetchBalances(wallet: PublicKey): Promise<Balances> {
 }
 
 async function readBalances(wallet: PublicKey): Promise<Balances> {
-  const usdt = await usdtMeta();
-  const usdtAccount = associatedTokenAddress(wallet, usdt.mint, usdt.tokenProgram);
+  const currencies = chargeCurrencies();
+  const metas = await Promise.all(currencies.map((cur) => fetchMint(cur.mint)));
+  const accounts = metas.map((m) => associatedTokenAddress(wallet, m.mint, m.tokenProgram));
   const c = connection();
   const [infos, reserve] = await Promise.all([
-    c.getMultipleAccountsInfo([wallet, usdtAccount]),
+    c.getMultipleAccountsInfo([wallet, ...accounts]),
     c.getMinimumBalanceForRentExemption(SIZE.wallet),
   ]);
-  const [w, t] = infos;
+  const [w, ...ts] = infos;
   return {
     lamports: BigInt(w?.lamports ?? 0),
     rentReserve: BigInt(reserve),
-    usdt: t ? decodeTokenAccount(t.data).amount : null,
-    usdtAccount,
+    tokens: currencies.map((currency, i) => {
+      const t = ts[i];
+      return { currency, meta: metas[i]!, account: accounts[i]!, amount: t ? decodeTokenAccount(t.data).amount : null };
+    }),
   };
 }
 

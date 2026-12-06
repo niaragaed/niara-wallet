@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { Keypair } from "@solana/web3.js";
 import { ApprovalError, decodeProposal, encodeProposal, type Proposal } from "../src/lib/approval.ts";
 import { fromBase64Url, toBase64Url } from "../src/lib/bytes.ts";
-import { USDT_MINT } from "../src/lib/config.ts";
+import { defaultCurrency } from "../src/lib/currencies.ts";
+const USDT_MINT = defaultCurrency().mint;
 
 const agent = Keypair.generate();
 const wallet = Keypair.generate().publicKey;

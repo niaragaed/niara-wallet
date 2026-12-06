@@ -1,4 +1,5 @@
-// Solana Pay transaction request endpoint for on-chain test-USDT charges
+// Solana Pay transaction request endpoint for on-chain charges in the allowlisted currencies
+// (lib/currencies.ts)
 // (https://docs.solanapay.com/spec#specification-transaction-request).
 //   GET  -> { label, icon }
 //   POST { account } -> { transaction, message }: pay_charge for the open charge account
@@ -10,7 +11,7 @@
 // is no transfer link for a charge. Stateless apart from the chain (and the store, only to tell an
 // old charge apart). CORS is open, as the spec requires for wallets.
 import { NextResponse } from "next/server";
-import { PayRequestError, parsePayParams } from "@/lib/pay-request";
+import { PayRequestError, parsePayQuery } from "@/lib/pay-request";
 import { buildPayTransaction, parseAccount } from "@/lib/server/pay-transaction";
 import { clientIp, ensureDevnet, serverConnection } from "@/lib/server/env";
 import { STORE_MISSING_MESSAGE, hit, sharedStoreMissing } from "@/lib/server/rate-limit";
@@ -62,7 +63,7 @@ export async function POST(request: Request) {
   let account;
   let params;
   try {
-    params = parsePayParams(new URL(request.url).searchParams);
+    params = parsePayQuery(new URL(request.url).searchParams);
     const text = await request.text();
     if (text.length > MAX_BODY_BYTES) return fail("too-large", "Request body too large", 413);
     let body: { account?: unknown };

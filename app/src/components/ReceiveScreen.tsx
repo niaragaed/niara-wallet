@@ -4,13 +4,12 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { CheckCircle2, Loader2 } from "lucide-react";
 import { Keypair, type PublicKey } from "@solana/web3.js";
-import { USDT_DECIMALS, USDT_SYMBOL } from "@/lib/config";
-import { aliasesOf, connection } from "@/lib/chain";
+import { ChargeAmountError, chargeLimit, chargeUnits, defaultCurrency, formatMoney, type Currency } from "@/lib/currencies";
+import { aliasesOf, connection, fetchMint } from "@/lib/chain";
 import { encodeSolanaPayUrl } from "@/lib/solana-pay";
 import { PAY_ORIGIN, encodeTransactionRequest } from "@/lib/pay-request";
 import { payOriginFor } from "@/lib/charge-link";
 import { startPolling } from "@/lib/rpc/poll";
-import { formatUnits, toBaseUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
 import { chargeState } from "@/lib/charge-chain";
 import { createCharge, hasChargeSession } from "@/lib/charges-client";
@@ -21,7 +20,7 @@ import { Button, Card, CopyButton, Field, Input, Mono, Notice, PageTitle, TxLink
 import { ReceiveTabs } from "./ReceiveTabs";
 import { ShareLink } from "./share";
 
-/** A charge just created on-chain (test USDT). */
+/** A charge just created on-chain, in an allowlisted currency. */
 interface Charge {
   /** Transaction request built by /api/pay: pay_charge, the only way to pay a charge. */
   requestUrl: string;
@@ -33,7 +32,8 @@ interface Charge {
 type Outcome = { state: "paid" | "revoked"; signature: string } | null;
 
 export function ReceiveScreen({ session }: { session: Session }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const [currency] = useState<Currency>(defaultCurrency);
   const [alias, setAlias] = useState<string | null>(null);
   const [showAlias, setShowAlias] = useState(true);
   const [amount, setAmount] = useState("");
@@ -90,21 +90,31 @@ export function ReceiveScreen({ session }: { session: Session }) {
   async function create() {
     setError(null);
     setOutcome(null);
+    // Decimals come from the mint account (cached after the first read).
+    let decimals: number;
+    try {
+      decimals = (await fetchMint(currency.mint)).decimals;
+    } catch (e) {
+      setError(errorText(e, t));
+      return;
+    }
     let units: bigint;
     try {
-      units = toBaseUnits(amount.replace(",", "."), USDT_DECIMALS);
-      if (units <= 0n) throw new Error();
-    } catch {
-      setError(t.receive.amountRequired);
+      // Typed in the reader's format: "12,5" (pt) or "12.5" (en); thousands separators are not accepted.
+      units = chargeUnits(amount.trim().replace(",", "."), currency, decimals);
+    } catch (e) {
+      setError(e instanceof ChargeAmountError && e.code === "over-limit" ? t.receive.overLimit(formatMoney(chargeLimit(currency.fiat) * 10n ** BigInt(decimals), decimals, currency, lang)) : t.receive.amountRequired);
       return;
     }
     const reference = Keypair.generate().publicKey;
     const label = alias ?? "Niara Wallet";
     const note = message.trim();
-    const display = `${formatUnits(units, USDT_DECIMALS)} ${USDT_SYMBOL}`;
+    const display = formatMoney(units, decimals, currency, lang);
     // The same request as the charge link's page (/c/<reference>): PAY_ORIGIN, or this app on localhost.
     const requestUrl = encodeTransactionRequest(payOriginFor(window.location.origin, PAY_ORIGIN), {
       recipient: session.wallet,
+      currency,
+      decimals,
       amount: units,
       reference,
       label,
@@ -113,7 +123,7 @@ export function ReceiveScreen({ session }: { session: Session }) {
     // Created on-chain with this device's charges session key (one passkey tap first if there is none).
     setCreating(true);
     try {
-      await createCharge(session, { reference, amount: units, label, message: note });
+      await createCharge(session, { reference, currency, decimals, amount: units, label, message: note });
     } catch (e) {
       setError(errorText(e, t));
       return;
@@ -156,7 +166,7 @@ export function ReceiveScreen({ session }: { session: Session }) {
           {!charge ? (
             <div className="space-y-4">
               <p className="text-sm text-text-secondary">{t.receive.chargeText}</p>
-              <Field label={`${t.common.amount} (${USDT_SYMBOL})`}>
+              <Field label={`${t.common.amount} (${currency.code})`}>
                 <Input
                   inputMode="decimal"
                   value={amount}

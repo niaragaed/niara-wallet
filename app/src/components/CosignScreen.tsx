@@ -7,7 +7,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import type { PublicKey } from "@solana/web3.js";
-import { SOL_DECIMALS, USDT_MINT, USDT_SYMBOL } from "@/lib/config";
+import { SOL_DECIMALS } from "@/lib/config";
+import { currencyOfMint } from "@/lib/currencies";
 import { aliasesOf, configInfo, fetchMint } from "@/lib/chain";
 import type { WalletAccount } from "@/lib/accounts";
 import { equalBytes, hex } from "@/lib/bytes";
@@ -61,7 +62,7 @@ export function ActionDetails({ action, wallet }: { action: WalletAction; wallet
     };
   }, [action]);
 
-  const symbol = (m: PublicKey) => (m.equals(USDT_MINT) ? USDT_SYMBOL : short(m.toBase58()));
+  const symbol = (m: PublicKey) => currencyOfMint(m)?.code ?? short(m.toBase58());
   const amount = (m: PublicKey, v: bigint) => {
     const d = decimals.get(m.toBase58());
     return d === undefined ? `${v} (base units) ${symbol(m)}` : `${formatUnits(v, d)} ${symbol(m)}`;

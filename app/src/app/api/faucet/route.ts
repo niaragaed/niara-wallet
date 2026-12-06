@@ -3,8 +3,8 @@
 // The faucet key only holds a balance; it is never a mint authority.
 import { NextResponse } from "next/server";
 import { PublicKey } from "@solana/web3.js";
-import { FAUCET_AMOUNT_USDT, USDT_DECIMALS, USDT_MINT } from "@/lib/config";
-import { associatedTokenAddress, createAtaIdempotentIx, decodeTokenAccount, isTokenProgram, transferCheckedIx } from "@/lib/spl";
+import { NotAMintError, defaultCurrency, readMintMeta } from "@/lib/currencies";
+import { associatedTokenAddress, createAtaIdempotentIx, decodeTokenAccount, transferCheckedIx } from "@/lib/spl";
 import type { RelayResponse } from "@/lib/wire";
 import { RelayRejected } from "@/lib/server/relay-policy";
 import { clientIp, ensureDevnet, isNiaraWallet, secretKeypair, serverConnection } from "@/lib/server/env";
@@ -16,7 +16,9 @@ import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const AMOUNT = BigInt(FAUCET_AMOUNT_USDT) * 10n ** BigInt(USDT_DECIMALS);
+/** Whole units sent per request; base units use the decimals read from the mint. */
+const FAUCET_AMOUNT = 100;
+const USDT_MINT = defaultCurrency().mint;
 /** Fee + one token account's rent. */
 const MAX_SPEND_LAMPORTS = 5_000_000;
 
@@ -29,7 +31,7 @@ function fail(code: string, error: string, status: number) {
 export async function GET() {
   const faucet = secretKeypair("FAUCET_SECRET_KEY");
   return NextResponse.json(
-    { faucet: faucet?.publicKey.toBase58() ?? null, amount: FAUCET_AMOUNT_USDT, mint: USDT_MINT.toBase58() },
+    { faucet: faucet?.publicKey.toBase58() ?? null, amount: FAUCET_AMOUNT, mint: USDT_MINT.toBase58() },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
@@ -64,9 +66,15 @@ export async function POST(request: Request) {
     const marker = await freeMarker(connection, "faucet", wallet, 1);
     if (!marker) return fail("daily-cap", "This wallet already received test USDT today; come back tomorrow (UTC)", 429);
 
-    const mintInfo = await connection.getAccountInfo(USDT_MINT);
-    if (!mintInfo || !isTokenProgram(mintInfo.owner)) return fail("bad-mint", "Test USDT mint not found on devnet", 502);
-    const tokenProgram = mintInfo.owner;
+    let meta;
+    try {
+      meta = await readMintMeta(connection, USDT_MINT);
+    } catch (e) {
+      if (e instanceof NotAMintError) return fail("bad-mint", "Test USDT mint not found on devnet", 502);
+      throw e;
+    }
+    const { tokenProgram, decimals } = meta;
+    const AMOUNT = BigInt(FAUCET_AMOUNT) * 10n ** BigInt(decimals);
     const source = associatedTokenAddress(faucet.publicKey, USDT_MINT, tokenProgram);
     const sourceInfo = await connection.getAccountInfo(source);
     if (!sourceInfo || decodeTokenAccount(sourceInfo.data).amount < AMOUNT) {
@@ -83,7 +91,7 @@ export async function POST(request: Request) {
           destination: associatedTokenAddress(wallet, USDT_MINT, tokenProgram),
           owner: faucet.publicKey,
           amount: AMOUNT,
-          decimals: USDT_DECIMALS,
+          decimals,
           tokenProgram,
         }),
         markerInstruction(faucet.publicKey, marker),

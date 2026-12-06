@@ -15,7 +15,8 @@ import {
 import { base58Encode } from "../../app/src/lib/bytes.ts";
 import { DEVNET_GENESIS_HASH } from "../../app/src/lib/config.ts";
 import { agentPda } from "../../client/src/index.ts";
-import { associatedTokenAddress, decodeMint, decodeTokenAccount, isTokenProgram } from "../../app/src/lib/spl.ts";
+import { associatedTokenAddress, decodeTokenAccount } from "../../app/src/lib/spl.ts";
+import { readMintMeta, type MintMeta } from "../../app/src/lib/currencies.ts";
 import type { Settings } from "./settings.ts";
 
 /** Refuses anything that is not Solana devnet (or, for tests, the local validator when allowed). */
@@ -88,16 +89,11 @@ export async function isNiaraWallet(c: Connection, key: PublicKey): Promise<bool
   }
 }
 
-export interface MintMeta {
-  mint: PublicKey;
-  decimals: number;
-  tokenProgram: PublicKey;
-}
+export type { MintMeta };
 
-export async function fetchMintMeta(c: Connection, mint: PublicKey): Promise<MintMeta> {
-  const info = await c.getAccountInfo(mint);
-  if (!info || !isTokenProgram(info.owner)) throw new Error(`${mint.toBase58()} is not a token mint on this cluster`);
-  return { mint, decimals: decodeMint(info.data).decimals, tokenProgram: info.owner };
+/** Decimals and token program (the mint account's owner), from the chain (app/src/lib/currencies.ts). */
+export function fetchMintMeta(c: Connection, mint: PublicKey): Promise<MintMeta> {
+  return readMintMeta(c, mint);
 }
 
 /** Balance in base units; 0 when the owner has no token account yet. */

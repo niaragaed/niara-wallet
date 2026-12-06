@@ -1,5 +1,5 @@
-// Solana Pay transaction requests for test-USDT charges
-// (https://docs.solanapay.com/spec#specification-transaction-request):
+// Solana Pay transaction requests for on-chain charges in the allowlisted currencies
+// (currencies.ts; https://docs.solanapay.com/spec#specification-transaction-request):
 //
 //   solana:<url-encoded https://<app>/api/pay?recipient=&amount=&spl-token=&reference=&label=&message=>
 //
@@ -7,34 +7,47 @@
 // transfer request; with a transaction request the server builds the exact
 // transaction and the payer's wallet only signs it. Shared by the browser
 // (Receive, Pay) and the /api/pay route; no server-only imports.
+//
+// Two steps, because decimals come from the mint account and parsing a link reads nothing:
+//   parsePayQuery: the link's text (recipient, an allowlisted spl-token, a plain decimal amount, one
+//                  reference, label and message);
+//   payParams:     with the decimals read from the mint, the amount in base units, checked against
+//                  the currency's limit.
 import { PublicKey } from "@solana/web3.js";
-import { USDT_DECIMALS, USDT_MINT } from "./config.ts";
-import { formatUnits, toBaseUnits } from "./units.ts";
+import { ChargeAmountError, chargeUnits, currencyOfMint, overLimitText, plainAmount, type Currency } from "./currencies.ts";
 
 export const PAY_PATH = "/api/pay";
 /** Production origin; the Pay screen also accepts the app's own origin (development). */
 export const PAY_ORIGIN = "https://wallet.niaraglobal.com";
-/** Largest charge the endpoint builds, in whole test USDT. */
-export const MAX_PAY_USDT = 10_000n;
 export const MAX_LABEL_LEN = 80;
 export const MAX_MESSAGE_LEN = 140;
 
 export class PayRequestError extends Error {
-  readonly code: "bad-recipient" | "bad-mint" | "bad-amount" | "bad-reference" | "bad-text" | "bad-account" | "not-a-wallet" | "no-usdt" | "insufficient-usdt" | "bad-mint-account" | "already-paid" | "rpc-unavailable" | "charge-cancelled" | "charge-mismatch" | "not-a-charge";
+  readonly code: "bad-recipient" | "bad-mint" | "bad-amount" | "bad-reference" | "bad-text" | "bad-account" | "not-a-wallet" | "no-token" | "insufficient-token" | "bad-mint-account" | "already-paid" | "rpc-unavailable" | "charge-cancelled" | "charge-mismatch" | "not-a-charge";
   constructor(code: PayRequestError["code"], message: string) {
     super(message);
     this.code = code;
   }
 }
 
-export interface PayParams {
+/** A /api/pay link as written: nothing read from the chain yet. */
+export interface PayQuery {
   /** A niara_wallet wallet (checked on-chain by the server). */
   recipient: PublicKey;
-  /** Base units (6 decimals). */
-  amount: bigint;
+  /** The link's spl-token: always an allowlisted charge currency. */
+  currency: Currency;
+  /** Plain decimal in whole units, as in the link. */
+  amount: string;
   reference: PublicKey;
   label?: string;
   message?: string;
+}
+
+export interface PayParams extends Omit<PayQuery, "amount"> {
+  /** Decimals of the mint, read from the mint account. */
+  decimals: number;
+  /** Base units of the mint. */
+  amount: bigint;
 }
 
 function key(s: string | null, code: PayRequestError["code"], what: string): PublicKey {
@@ -55,28 +68,37 @@ function text(v: string | null, max: number, what: string): string | undefined {
 }
 
 /** Validates the query of a /api/pay URL. Throws PayRequestError. */
-export function parsePayParams(q: URLSearchParams): PayParams {
+export function parsePayQuery(q: URLSearchParams): PayQuery {
   const recipient = key(q.get("recipient"), "bad-recipient", "recipient");
   const mint = key(q.get("spl-token"), "bad-mint", "spl-token");
-  if (!mint.equals(USDT_MINT)) throw new PayRequestError("bad-mint", "only the test USDT can be charged this way");
-  const raw = q.get("amount") ?? "";
-  if (!/^\d{1,12}(\.\d{1,6})?$/.test(raw)) throw new PayRequestError("bad-amount", "amount: a plain decimal with at most 6 decimals");
-  const amount = toBaseUnits(raw, USDT_DECIMALS);
-  if (amount <= 0n || amount > MAX_PAY_USDT * 10n ** BigInt(USDT_DECIMALS)) {
-    throw new PayRequestError("bad-amount", `amount must be above 0 and at most ${MAX_PAY_USDT} USDT`);
-  }
+  const currency = currencyOfMint(mint);
+  if (!currency) throw new PayRequestError("bad-mint", "this token cannot be charged: it is not one of the accepted currencies");
+  const amount = q.get("amount") ?? "";
+  if (!/^\d{1,12}(\.\d{1,18})?$/.test(amount)) throw new PayRequestError("bad-amount", "amount: a plain decimal number");
+  if (!/[1-9]/.test(amount)) throw new PayRequestError("bad-amount", "amount must be above 0");
+  if (overLimitText(amount, currency)) throw new PayRequestError("bad-amount", `amount must be at most the ${currency.code} limit`);
   const refs = q.getAll("reference");
   if (refs.length !== 1) throw new PayRequestError("bad-reference", "exactly one reference is required");
   const reference = key(refs[0]!, "bad-reference", "reference");
-  return { recipient, amount, reference, label: text(q.get("label"), MAX_LABEL_LEN, "label"), message: text(q.get("message"), MAX_MESSAGE_LEN, "message") };
+  return { recipient, currency, amount, reference, label: text(q.get("label"), MAX_LABEL_LEN, "label"), message: text(q.get("message"), MAX_MESSAGE_LEN, "message") };
+}
+
+/** The query with the mint's decimals: the amount in base units, within the currency's limit. Throws PayRequestError. */
+export function payParams(q: PayQuery, decimals: number): PayParams {
+  try {
+    return { ...q, decimals, amount: chargeUnits(q.amount, q.currency, decimals) };
+  } catch (e) {
+    if (e instanceof ChargeAmountError) throw new PayRequestError("bad-amount", e.message);
+    throw e;
+  }
 }
 
 /** The https link (not yet wrapped in solana:). */
 export function payLink(origin: string, p: PayParams): string {
   const q = new URLSearchParams();
   q.set("recipient", p.recipient.toBase58());
-  q.set("amount", formatUnits(p.amount, USDT_DECIMALS).replace(/,/g, ""));
-  q.set("spl-token", USDT_MINT.toBase58());
+  q.set("amount", plainAmount(p.amount, p.decimals));
+  q.set("spl-token", p.currency.mint.toBase58());
   q.set("reference", p.reference.toBase58());
   if (p.label) q.set("label", p.label);
   if (p.message) q.set("message", p.message);

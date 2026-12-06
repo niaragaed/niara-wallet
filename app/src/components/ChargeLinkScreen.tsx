@@ -11,13 +11,12 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import { CheckCircle2, Loader2, XCircle } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
-import { connection } from "@/lib/chain";
+import { connection, fetchMint } from "@/lib/chain";
 import { chargeState } from "@/lib/charge-chain";
 import { browserView, chargeRequest, payOriginFor, samePayment, type ChargeLinkHandoff, type ChargeLinkView, type OpenChargeView } from "@/lib/charge-link";
-import { USDT_DECIMALS, USDT_SYMBOL } from "@/lib/config";
+import { currencyOfMint, formatMoney } from "@/lib/currencies";
 import { PAY_ORIGIN } from "@/lib/pay-request";
 import { startPolling } from "@/lib/rpc/poll";
-import { formatUnits } from "@/lib/units";
 import { useI18n, useSession } from "./providers";
 import { Card, Mono, Notice, short } from "./ui";
 
@@ -26,7 +25,7 @@ const WalletPay = dynamic(() => import("./charge-link/WalletPay"), { ssr: false 
 type Checked = { kind: "checking" } | { kind: "failed" } | { kind: "view"; view: ChargeLinkView };
 
 export function ChargeLinkScreen({ handoff, children }: { handoff: ChargeLinkHandoff; children?: ReactNode }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const c = t.chargeLink;
   const { ready, session } = useSession();
   const server = handoff.view;
@@ -40,7 +39,7 @@ export function ChargeLinkScreen({ handoff, children }: { handoff: ChargeLinkHan
     const reference = new PublicKey(server.reference);
     const tick = async () => {
       try {
-        const view = await browserView(server, await chargeState(connection(), wallet, reference));
+        const view = await browserView(server, await chargeState(connection(), wallet, reference), fetchMint);
         if (!live) return;
         // An open charge must be exactly the payment the server read (it cannot change on-chain).
         setChecked(view.kind === "open" && !samePayment(view, server) ? { kind: "failed" } : { kind: "view", view });
@@ -62,7 +61,8 @@ export function ChargeLinkScreen({ handoff, children }: { handoff: ChargeLinkHan
   const requestUrl = useMemo(() => (open ? chargeRequest(payOriginFor(window.location.origin, PAY_ORIGIN), open) : null), [open]);
   // Label and message: the server's verified ones, replaced by this browser's check once it has read the chain.
   const shown = open ?? server;
-  const amount = `${formatUnits(BigInt(server.amount), USDT_DECIMALS)} ${USDT_SYMBOL}`;
+  // The server's handoff names an allowlisted mint (decodeHandoff refuses any other) and its decimals.
+  const amount = formatMoney(BigInt(server.amount), server.decimals, currencyOfMint(server.mint)!, lang);
   const closed = checked.kind === "view" && checked.view.kind !== "open" ? checked.view.kind : null;
   const niaraFirst = ready && session !== null;
 
@@ -115,7 +115,7 @@ export function ChargeLinkScreen({ handoff, children }: { handoff: ChargeLinkHan
         </Notice>
       ) : closed ? (
         <Notice kind="error">
-          <span data-testid="charge-link-gone">{closed === "not-usdt" ? c.notUsdtText : closed === "old" ? c.oldText : c.missingText}</span>
+          <span data-testid="charge-link-gone">{closed === "not-accepted" ? c.notAcceptedText : closed === "old" ? c.oldText : c.missingText}</span>
         </Notice>
       ) : checked.kind === "failed" ? (
         <Notice kind="warning">

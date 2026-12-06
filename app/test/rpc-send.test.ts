@@ -5,7 +5,8 @@ import { ComputeBudgetProgram, Keypair, PublicKey, Transaction } from "@solana/w
 import { MAX_COMPUTE_UNIT_LIMIT, MAX_COMPUTE_UNIT_PRICE, MAX_SEND_TX_BYTES, checkChargeOnChain, inspectPaySend } from "../src/lib/rpc/send-policy.ts";
 import { checkRpcBody } from "../src/lib/rpc/allowlist.ts";
 import { SEND_PER_IP, SEND_PER_PAYER, checkSendOnChain, limitSend } from "../src/lib/server/rpc-send.ts";
-import { TOKEN_2022_PROGRAM_ID, USDT_MINT } from "../src/lib/config.ts";
+import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "../src/lib/config.ts";
+import { defaultCurrency } from "../src/lib/currencies.ts";
 import { DISC } from "../src/lib/accounts.ts";
 import { chargePda } from "../src/lib/niara.ts";
 import { STORE_MISSING_MESSAGE } from "../src/lib/server/rate-limit.ts";
@@ -14,6 +15,7 @@ import { payTx } from "./helpers/pay-tx.ts";
 delete process.env.UPSTASH_REDIS_REST_URL;
 delete process.env.KV_REST_API_URL;
 
+const USDT_MINT = defaultCurrency().mint;
 const recipient = Keypair.generate().publicKey;
 const reference = Keypair.generate().publicKey;
 
@@ -83,7 +85,7 @@ test("refuses a payment whose accounts are not this charge's (mint, token accoun
     ["payer of the create", (tx) => (tx.instructions[0]!.keys[0]!.pubkey = other)],
     ["recipient (charge PDA no longer matches)", (tx) => (tx.instructions[0]!.keys[2]!.pubkey = other)],
   ];
-  for (const [name, edit] of cases) assert.match(why((await signed(edit)).b64), /accounts are not those|not a token program|only a charge payment|only the payer signs/, name);
+  for (const [name, edit] of cases) assert.match(why((await signed(edit)).b64), /accounts are not those|not a token program|only a charge payment|only the payer signs|not one of the accepted charge currencies/, name);
   // Token-2022 is a token program too, but its ATAs differ: a mix is refused.
   assert.match(why((await signed((tx) => (tx.instructions[0]!.keys[5]!.pubkey = TOKEN_2022_PROGRAM_ID))).b64), /accounts are not those/);
   assert.notEqual(USDT_MINT.toBase58(), other.toBase58());
@@ -105,9 +107,21 @@ const chargeData = (o: { amount: bigint; mint?: PublicKey; rentPayer: PublicKey 
     Buffer.from(new BigUint64Array([o.amount]).buffer), reference.toBuffer(), Buffer.alloc(32),
     Buffer.alloc(8), Buffer.from([2]), Keypair.generate().publicKey.toBuffer(), o.rentPayer.toBuffer(), Buffer.from([254]),
   ]);
-async function chainFor(data: Buffer | null) {
+/** A mint account (82 bytes, decimals at 44) owned by `owner`. */
+const mintData = (decimals = 6) => {
+  const d = Buffer.alloc(82);
+  d[44] = decimals;
+  return d;
+};
+/** The charge account `data` at any key except a mint, which is owned by `mintOwner` (null: no mint account). */
+async function chainFor(data: Buffer | null, mintOwner: PublicKey | null = TOKEN_PROGRAM_ID, mints: PublicKey[] = [USDT_MINT]) {
   const { PROGRAM_ID } = await import("../src/lib/niara.ts");
-  return { async getAccountInfo() { return data ? { owner: PROGRAM_ID, data, lamports: 1, executable: false } : null; } };
+  return {
+    async getAccountInfo(key: PublicKey) {
+      if (mints.some((m) => m.equals(key))) return mintOwner ? { owner: mintOwner, data: mintData(), lamports: 1, executable: false } : null;
+      return data ? { owner: PROGRAM_ID, data, lamports: 1, executable: false } : null;
+    },
+  };
 }
 const sendOf = async () => {
   const s = await signed();

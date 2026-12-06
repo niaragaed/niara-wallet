@@ -24,7 +24,9 @@ import {
 } from "../../../client/src/program.ts";
 import { ownerInstructions } from "../../../client/src/webauthn.ts";
 import { decodeAgentPolicy, decodeWallet } from "../../../app/src/lib/accounts.ts";
-import { TOKEN_2022_PROGRAM_ID, USDT_MINT } from "../../../app/src/lib/config.ts";
+import { TOKEN_2022_PROGRAM_ID } from "../../../app/src/lib/config.ts";
+import { defaultCurrency } from "../../../app/src/lib/currencies.ts";
+export const USDT_MINT = defaultCurrency().mint;
 import { associatedTokenAddress, createAtaIdempotentIx, decodeTokenAccount, mintToIx, transferCheckedIx } from "../../../app/src/lib/spl.ts";
 
 export const RPC = process.env.NIARA_TEST_RPC ?? "http://127.0.0.1:8899";

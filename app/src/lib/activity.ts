@@ -63,12 +63,12 @@ function accountKeys(tx: VersionedTransactionResponse): PublicKey[] {
   return [...msg.staticAccountKeys, ...(loaded?.writable ?? []), ...(loaded?.readonly ?? [])];
 }
 
-/** What one transaction means for `wallet` (`tokenAccount` is its USDT account). */
+/** What one transaction means for `wallet` (`tokenAccounts`: its accounts of the allowlisted currencies). */
 export function describeTransaction(
   tx: VersionedTransactionResponse,
   signature: string,
   wallet: PublicKey,
-  tokenAccount: PublicKey,
+  tokenAccounts: readonly PublicKey[],
 ): ActivityItem[] {
   const base = { signature, time: tx.blockTime ?? null, ok: !tx.meta?.err };
   const items: ActivityItem[] = [];
@@ -105,8 +105,7 @@ export function describeTransaction(
   // No transfer event: an incoming transfer from outside the program (faucet,
   // another wallet app). Use the balance change of the wallet's accounts.
   const keys = accountKeys(tx);
-  const ataIndex = keys.findIndex((k) => k.equals(tokenAccount));
-  if (ataIndex >= 0) {
+  for (const ataIndex of keys.flatMap((k, i) => (tokenAccounts.some((t) => t.equals(k)) ? [i] : []))) {
     const pre = tx.meta?.preTokenBalances?.find((b) => b.accountIndex === ataIndex);
     const post = tx.meta?.postTokenBalances?.find((b) => b.accountIndex === ataIndex);
     const delta = BigInt(post?.uiTokenAmount.amount ?? "0") - BigInt(pre?.uiTokenAmount.amount ?? "0");
@@ -138,16 +137,16 @@ export function describeTransaction(
 /** `c` defaults to the browser connection; the agent connector passes its own. */
 export async function fetchActivity(
   wallet: PublicKey,
-  tokenAccount: PublicKey,
+  tokenAccounts: readonly PublicKey[],
   limit = 15,
   c: Connection = connection(),
 ): Promise<ActivityItem[]> {
-  const [a, b] = await Promise.all([
+  const [a, ...b] = await Promise.all([
     c.getSignaturesForAddress(wallet, { limit }),
-    c.getSignaturesForAddress(tokenAccount, { limit }).catch(() => []),
+    ...tokenAccounts.map((t) => c.getSignaturesForAddress(t, { limit }).catch(() => [])),
   ]);
   const seen = new Set<string>();
-  const sigs = [...a, ...b]
+  const sigs = [...a, ...b.flat()]
     .filter((s) => (seen.has(s.signature) ? false : (seen.add(s.signature), true)))
     .sort((x, y) => (y.slot ?? 0) - (x.slot ?? 0))
     .slice(0, limit);
@@ -155,7 +154,7 @@ export async function fetchActivity(
   for (const s of sigs) {
     const tx = await c.getTransaction(s.signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
     if (!tx || tx.meta?.err) continue;
-    out.push(...describeTransaction(tx, s.signature, wallet, tokenAccount));
+    out.push(...describeTransaction(tx, s.signature, wallet, tokenAccounts));
   }
   return out;
 }

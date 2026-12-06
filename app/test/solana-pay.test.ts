@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { Keypair } from "@solana/web3.js";
 import { encodeSolanaPayUrl, parseSolanaPayUrl, SolanaPayError } from "../src/lib/solana-pay.ts";
 import { formatUnits, toBaseUnits } from "../src/lib/units.ts";
-import { USDT_MINT } from "../src/lib/config.ts";
+import { defaultCurrency } from "../src/lib/currencies.ts";
+
+const USDT_MINT = defaultCurrency().mint;
 
 const recipient = Keypair.generate().publicKey;
 const reference = Keypair.generate().publicKey;
@@ -47,10 +49,9 @@ test("invalid links are refused with a reason", () => {
 
 test("transaction requests are read only from Niara's own /api/pay", async () => {
   const { encodeTransactionRequest, PAY_ORIGIN } = await import("../src/lib/pay-request.ts");
-  const { USDT_MINT } = await import("../src/lib/config.ts");
   const { Keypair } = await import("@solana/web3.js");
   const reference = Keypair.generate().publicKey;
-  const p = { recipient, amount: 12_500_000n, reference, label: "maria", message: "Lunch" };
+  const p = { recipient, currency: defaultCurrency(), decimals: 6, amount: 12_500_000n, reference, label: "maria", message: "Lunch" };
   const url = encodeTransactionRequest(PAY_ORIGIN, p);
   const r = parseSolanaPayUrl(url, [PAY_ORIGIN]);
   assert.ok(r.recipient.equals(recipient) && r.splToken!.equals(USDT_MINT) && r.references[0]!.equals(reference));

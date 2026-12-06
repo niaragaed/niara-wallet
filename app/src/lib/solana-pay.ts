@@ -4,9 +4,7 @@
 // own /api/pay (see pay-request.ts): their parameters are read and paid
 // through the normal passkey flow. Any other host is refused.
 import { PublicKey } from "@solana/web3.js";
-import { USDT_DECIMALS, USDT_MINT } from "./config.ts";
-import { PayRequestError, isOwnPayLink, parsePayParams, transactionRequestLink } from "./pay-request.ts";
-import { formatUnits } from "./units.ts";
+import { PayRequestError, isOwnPayLink, parsePayQuery, transactionRequestLink } from "./pay-request.ts";
 
 export interface TransferRequest {
   recipient: PublicKey;
@@ -48,11 +46,12 @@ export function parseSolanaPayUrl(input: string, payOrigins: readonly string[] =
   if (link) {
     if (!isOwnPayLink(link, payOrigins)) throw new SolanaPayError("transaction-request", "transaction requests are only accepted from Niara Wallet");
     try {
-      const p = parsePayParams(link.searchParams);
+      // The amount stays as written: its decimals are checked against the mint by whoever pays it.
+      const p = parsePayQuery(link.searchParams);
       return {
         recipient: p.recipient,
-        amount: formatUnits(p.amount, USDT_DECIMALS).replace(/,/g, ""),
-        splToken: USDT_MINT,
+        amount: p.amount,
+        splToken: p.currency.mint,
         references: [p.reference],
         label: p.label,
         message: p.message,

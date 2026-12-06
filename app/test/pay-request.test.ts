@@ -1,21 +1,26 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Keypair, PublicKey, type Connection } from "@solana/web3.js";
-import { USDT_MINT } from "../src/lib/config.ts";
+import { TOKEN_2022_PROGRAM_ID } from "../src/lib/config.ts";
+import { defaultCurrency } from "../src/lib/currencies.ts";
 import { DISC, SIZE } from "../src/lib/accounts.ts";
 import { PROGRAM_ID } from "../src/lib/niara.ts";
 import {
   PayRequestError,
   encodeTransactionRequest,
   isOwnPayLink,
-  parsePayParams,
+  parsePayQuery,
   payLink,
+  payParams,
   transactionRequestLink,
 } from "../src/lib/pay-request.ts";
 import { ALREADY_PAID, CHARGE_CANCELLED, NOT_A_CHARGE, buildPayTransaction, openChargeFor, parseAccount, payMessage } from "../src/lib/server/pay-transaction.ts";
 import { base58Encode, concat } from "../src/lib/bytes.ts";
 import { chargePda } from "../src/lib/niara.ts";
 
+const USDT_MINT = defaultCurrency().mint;
+/** The mock USDT has 6 decimals (read from its mint by /api/pay; fixed here, as the fake mint below says). */
+const parsePayParams = (query: URLSearchParams) => payParams(parsePayQuery(query), 6);
 const recipient = Keypair.generate().publicKey;
 const reference = Keypair.generate().publicKey;
 const ORIGIN = "https://wallet.niaraglobal.com";
@@ -76,13 +81,16 @@ function fakeConnection(accounts: Map<string, { owner: PublicKey; data: Uint8Arr
 }
 
 test("the builder refuses a recipient that is not a Niara wallet", async () => {
-  const p = parsePayParams(q(good));
+  const p = parsePayQuery(q(good));
   const payer = Keypair.generate().publicKey;
-  await assert.rejects(buildPayTransaction(fakeConnection(new Map()), p, payer), (e: unknown) => e instanceof PayRequestError && e.code === "not-a-wallet");
+  const mint = new Uint8Array(82);
+  mint[44] = 6;
+  const usdt: [string, { owner: PublicKey; data: Uint8Array }] = [USDT_MINT.toBase58(), { owner: TOKEN_2022_PROGRAM_ID, data: mint }];
+  await assert.rejects(buildPayTransaction(fakeConnection(new Map([usdt])), p, payer), (e: unknown) => e instanceof PayRequestError && e.code === "not-a-wallet");
   // An account of the program that is not a Wallet (wrong discriminator) is refused too.
   const notWallet = new Uint8Array(SIZE.wallet);
   notWallet.set(DISC.alias, 0);
-  const accounts = new Map([[recipient.toBase58(), { owner: PROGRAM_ID, data: notWallet }]]);
+  const accounts = new Map([usdt, [recipient.toBase58(), { owner: PROGRAM_ID, data: notWallet }]]);
   await assert.rejects(buildPayTransaction(fakeConnection(accounts), p, payer), (e: unknown) => e instanceof PayRequestError && e.code === "not-a-wallet");
   await assert.rejects(buildPayTransaction(fakeConnection(accounts), p, recipient), PayRequestError);
   // The transaction it builds is checked on a local validator: test/integration/pay-request.integration.test.ts.

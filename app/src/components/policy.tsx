@@ -6,9 +6,10 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import Link from "next/link";
-import { SOL_DECIMALS, USDT_DECIMALS, USDT_MINT } from "@/lib/config";
+import { SOL_DECIMALS } from "@/lib/config";
+import { defaultCurrency } from "@/lib/currencies";
 import type { WalletAccount } from "@/lib/accounts";
-import { fetchWallet } from "@/lib/chain";
+import { fetchMint, fetchWallet } from "@/lib/chain";
 import { validatePolicy, type DailyAllowance, type WalletAction } from "@/lib/niara";
 import { usePendingSetup } from "@/lib/setup";
 import { formatUnits, toBaseUnits } from "@/lib/units";
@@ -25,6 +26,9 @@ function amount(s: string, decimals: number): bigint | null {
 }
 
 export type SetPolicy = Extract<WalletAction, { kind: "setPolicy" }>;
+
+/** The token whose daily allowance this form sets: USDT, the default currency (lib/currencies.ts). */
+const ALLOWANCE_MINT = defaultCurrency().mint;
 
 export function PolicyForm({
   wallet,
@@ -43,18 +47,37 @@ export function PolicyForm({
   onSubmit: (action: SetPolicy) => void;
 }) {
   const { t } = useI18n();
-  const current = wallet.allowances.find((a) => a.mint.equals(USDT_MINT));
+  const current = wallet.allowances.find((a) => a.mint.equals(ALLOWANCE_MINT));
   const [threshold, setThreshold] = useState(defaultThreshold);
-  const [usdt, setUsdt] = useState(prefill && wallet.approvalThreshold > 1 ? plain(current?.amount ?? 0n, USDT_DECIMALS) : "");
+  /** Decimals of the allowance mint, read from the chain (null until read). */
+  const [decimals, setDecimals] = useState<number | null>(null);
+  const [usdt, setUsdt] = useState("");
   const [sol, setSol] = useState(prefill && wallet.approvalThreshold > 1 ? plain(wallet.solDailyAllowance, SOL_DECIMALS) : "");
   const [error, setError] = useState<string | null>(null);
   const devices = wallet.passkeys.length;
-  const others = wallet.allowances.filter((a) => !a.mint.equals(USDT_MINT));
+  const others = wallet.allowances.filter((a) => !a.mint.equals(ALLOWANCE_MINT));
+
+  useEffect(() => {
+    let live = true;
+    fetchMint(ALLOWANCE_MINT).then(
+      (m) => {
+        if (!live) return;
+        setDecimals(m.decimals);
+        // Settings starts from the wallet's current allowance, once its decimals are known.
+        if (prefill && wallet.approvalThreshold > 1) setUsdt((v) => (v === "" ? plain(current?.amount ?? 0n, m.decimals) : v));
+      },
+      () => live && setError(t.errors.generic),
+    );
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   let usdtV: bigint | null = null;
   let solV: bigint | null = null;
   try {
-    usdtV = amount(usdt, USDT_DECIMALS);
+    usdtV = decimals === null ? null : amount(usdt, decimals);
     solV = amount(sol, SOL_DECIMALS);
   } catch {
     // shown on submit
@@ -64,15 +87,16 @@ export function PolicyForm({
     setError(null);
     let u: bigint | null;
     let s: bigint | null;
+    if (decimals === null) return setError(t.common.loading);
     try {
-      u = amount(usdt, USDT_DECIMALS);
+      u = amount(usdt, decimals);
       s = amount(sol, SOL_DECIMALS);
     } catch {
       return setError(t.policy.invalidAmount);
     }
     if (threshold > 1 && (u === null || s === null)) return setError(t.policy.typeAllowances);
     const allowances: DailyAllowance[] = [
-      ...(u ? [{ mint: USDT_MINT, amount: u }] : []),
+      ...(u ? [{ mint: ALLOWANCE_MINT, amount: u }] : []),
       ...others.map((a) => ({ mint: a.mint, amount: a.amount })),
     ];
     const action: SetPolicy = { kind: "setPolicy", threshold, solDailyAllowance: s ?? 0n, allowances };
@@ -117,7 +141,7 @@ export function PolicyForm({
         <span data-testid="policy-rule">
           {threshold > 1
             ? t.policy.rule(
-                usdtV === null ? "…" : formatUnits(usdtV, USDT_DECIMALS),
+                usdtV === null || decimals === null ? "…" : formatUnits(usdtV, decimals),
                 solV === null ? "…" : formatUnits(solV, SOL_DECIMALS),
                 threshold,
               )

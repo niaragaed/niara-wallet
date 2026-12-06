@@ -60,10 +60,10 @@ function withApp(app: (path: string, body: unknown) => Response | Promise<Respon
 }
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-test("create_charge refuses SOL and other tokens: a charge is test USDT; any amount is a deposit to the address", async () => {
+test("create_charge refuses SOL and tokens outside the allowlist; any amount is a deposit to the address", async () => {
   const { agent: a, requests } = withApp(() => json(500, {}));
-  for (const mint of ["SOL", Keypair.generate().publicKey.toBase58()]) {
-    await assert.rejects(() => a.createCharge({ amount: "1", mint }), (e: unknown) => e instanceof ConnectorError && /USDT/.test(e.message) && /deposit/.test(e.message), mint);
+  for (const currency of ["SOL", "BRLA", Keypair.generate().publicKey.toBase58()]) {
+    await assert.rejects(() => a.createCharge({ amount: "1", currency }), (e: unknown) => e instanceof ConnectorError && /USDT/.test(e.message) && /deposit/.test(e.message), currency);
   }
   assert.deepEqual(requests, []);
 });

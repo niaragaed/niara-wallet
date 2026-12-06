@@ -15,8 +15,8 @@ export type PayErrorCode =
   | "already-paid"
   | "cancelled"
   | "not-payable" // not an open charge, or the link does not match it
-  | "no-usdt"
-  | "insufficient-usdt"
+  | "no-token" // the payer has no account of the charge's currency
+  | "insufficient-token"
   | "wrong-network" // wallet on another cluster (mainnet), or the transaction failed preflight there
   | "unsupported" // the wallet cannot sign this transaction
   | "tampered" // /api/pay's answer or the signed bytes are not this charge's payment
@@ -45,8 +45,8 @@ const API_ERRORS: Record<string, PayErrorCode> = {
   "not-a-charge": "not-payable",
   "charge-mismatch": "not-payable",
   "charge-old": "not-payable",
-  "no-usdt": "no-usdt",
-  "insufficient-usdt": "insufficient-usdt",
+  "no-token": "no-token",
+  "insufficient-token": "insufficient-token",
   "bad-account": "not-payable",
 };
 
@@ -94,7 +94,7 @@ export function classifyWalletError(e: unknown): PayError {
   const text = `${String(err?.name ?? "")} ${String(err?.message ?? e ?? "")}`;
   if (err?.code === 4001 || /reject|denied|declin|cancel|closed|user abort|0x6985/i.test(text)) return new PayError("rejected", "the wallet did not approve");
   if (/blockhash not found|cluster|network|genesis|mainnet/i.test(text)) return new PayError("wrong-network", "the wallet is on another network");
-  if (/insufficient|0x1\b|no record of a prior credit/i.test(text)) return new PayError("insufficient-usdt", "not enough funds for this payment");
+  if (/insufficient|0x1\b|no record of a prior credit/i.test(text)) return new PayError("insufficient-token", "not enough funds for this payment");
   if (/AlreadyPaid|already/i.test(text)) return new PayError("already-paid", "this charge is already paid");
   if (/not supported|unsupported|version/i.test(text)) return new PayError("unsupported", "this wallet cannot sign this payment");
   return new PayError("failed", text.trim().slice(0, 200) || "the wallet failed");

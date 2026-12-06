@@ -5,11 +5,12 @@ import assert from "node:assert/strict";
 import { Keypair } from "@solana/web3.js";
 import { chargeRequest, payOriginFor, type OpenChargeView } from "../src/lib/charge-link.ts";
 import { PAY_ORIGIN } from "../src/lib/pay-request.ts";
+import { defaultCurrency } from "../src/lib/currencies.ts";
 import { requestOrigin, serverChargeQr } from "../src/lib/server/charge-qr.ts";
 import { buildCsp, WALLETCONNECT_CSP } from "../src/lib/security/csp.ts";
 import { memoryAuthorizationCache } from "../src/lib/wallets/mwa.ts";
 
-const view: OpenChargeView = { kind: "open", wallet: Keypair.generate().publicKey.toBase58(), reference: Keypair.generate().publicKey.toBase58(), amount: "12500000", label: "maria", message: "Lunch" };
+const view: OpenChargeView = { kind: "open", wallet: Keypair.generate().publicKey.toBase58(), reference: Keypair.generate().publicKey.toBase58(), amount: "12500000", mint: defaultCurrency().mint.toBase58(), code: "USDT", decimals: 6, label: "maria", message: "Lunch" };
 
 test("server QR: inline SVG of the same request string the browser builds", async () => {
   for (const origin of ["http://localhost:3000", "https://wallet.niaraglobal.com"]) {

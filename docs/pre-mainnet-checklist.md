@@ -1,7 +1,7 @@
 # Pre-mainnet checklist
 
 What has to change before Niara Wallet holds real value. Today the program, the app and the
-connector run on **Solana devnet only**, with a test USDT. Nothing here is audited.
+connector run on **Solana devnet only**, with test stablecoins (charge currencies: `app/src/lib/currencies.ts`). Nothing here is audited.
 
 - **Priority.** P0 blocks mainnet. P1 should be done before mainnet. P2 can follow soon after.
 - **Status.** *open*: not started or not finished. *done*: changed in this repository (the commit that

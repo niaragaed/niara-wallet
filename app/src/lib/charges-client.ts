@@ -24,7 +24,7 @@ import type { Session } from "./session.ts";
 import { contactMessage, verifiedContacts, type Contact, type ContactFields, type ContactOp } from "./contacts.ts";
 import { configInfo, connection, relay, relayerPubkey } from "./chain.ts";
 import { DISC } from "./accounts.ts";
-import { USDT_MINT } from "./config.ts";
+import { checkChargeUnits, isChargeMint, type Currency } from "./currencies.ts";
 import {
   PROGRAM_ID,
   chargeSessionPda,
@@ -161,6 +161,7 @@ async function sendWithSession(session: Session, key: ChargeSessionKey, op: Sess
 
 export interface NewCharge {
   reference: PublicKey;
+  currency: Currency;
   amount: bigint;
   label: string;
   message: string;
@@ -168,17 +169,25 @@ export interface NewCharge {
 }
 
 /**
- * Creates a test-USDT charge on-chain with the session key (one passkey tap first if there is no
- * session), then lists it with its label and message. The reference is fresh for every charge.
+ * Creates a charge on-chain in an allowlisted currency (currencies.ts) with the session key (one
+ * passkey tap first if there is no session), then lists it with its label and message. The amount
+ * is in base units of the currency's mint, whose decimals the caller read from the mint account;
+ * it is checked again here against the currency's limit. The reference is fresh for every charge.
  */
-export async function createCharge(session: Session, p: { reference: PublicKey; amount: bigint; label: string; message: string }): Promise<NewCharge> {
+export async function createCharge(
+  session: Session,
+  p: { reference: PublicKey; currency: Currency; decimals: number; amount: bigint; label: string; message: string },
+): Promise<NewCharge> {
+  if (!isChargeMint(p.currency.mint)) throw new Error(`${p.currency.code} is not an accepted charge currency`);
+  checkChargeUnits(p.amount, p.currency, p.decimals);
+  const mint = p.currency.mint;
   const key = await sessionKeyFor(session);
   const hash = await labelHash(p.label, p.message);
-  const signature = await sendWithSession(session, key, { op: "create", reference: p.reference, mint: USDT_MINT, amount: p.amount, labelHash: hash }, (payer, authority) =>
-    createChargeIx({ payer, signer: payer, wallet: session.wallet, authority, reference: p.reference, mint: USDT_MINT, amount: p.amount, labelHash: hash }),
+  const signature = await sendWithSession(session, key, { op: "create", reference: p.reference, mint, amount: p.amount, labelHash: hash }, (payer, authority) =>
+    createChargeIx({ payer, signer: payer, wallet: session.wallet, authority, reference: p.reference, mint, amount: p.amount, labelHash: hash }),
   );
   await call<{ charge: ChargeIndex }>("/api/charges", { method: "POST", body: { wallet: session.wallet.toBase58(), reference: p.reference.toBase58(), label: p.label, message: p.message } });
-  return { ...p, signature };
+  return { reference: p.reference, currency: p.currency, amount: p.amount, label: p.label, message: p.message, signature };
 }
 
 /**

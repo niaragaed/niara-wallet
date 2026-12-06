@@ -14,8 +14,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import { decodeProposal } from "../../../app/src/lib/approval.ts";
-import { USDT_MINT } from "../../../app/src/lib/config.ts";
-import { isOwnPayLink, parsePayParams, transactionRequestLink } from "../../../app/src/lib/pay-request.ts";
+import { defaultCurrency } from "../../../app/src/lib/currencies.ts";
+const USDT_MINT = defaultCurrency().mint;
+import { isOwnPayLink, parsePayQuery, payParams, transactionRequestLink } from "../../../app/src/lib/pay-request.ts";
 import { parseSolanaPayUrl } from "../../../app/src/lib/solana-pay.ts";
 import { fullPath, isShortLink, newShortId, parseFullLink, shortLinkTtl, type ShortTarget } from "../../../app/src/lib/short-link.ts";
 import {
@@ -315,7 +316,7 @@ test("when the app cannot make a short link, the full approval link is used", as
 
 /** The payer's wallet (Phantom) asks the app for the transaction, signs and sends it. */
 async function payByRequest(url: string, from: Keypair): Promise<string> {
-  const params = parsePayParams(transactionRequestLink(url)!.searchParams);
+  const params = parsePayQuery(transactionRequestLink(url)!.searchParams);
   const built = await buildPayTransaction(c, params, from.publicKey);
   const tx = Transaction.from(Buffer.from(built.transaction, "base64"));
   tx.partialSign(from);
@@ -336,7 +337,7 @@ test("create_charge creates the charge on-chain with the agent's key and returns
   assert.ok(d.url.startsWith(`solana:${encodeURIComponent(`${APP}/api/pay?`)}`), d.url);
   const link = transactionRequestLink(d.url)!;
   assert.ok(isOwnPayLink(link, [APP]));
-  const pay = parsePayParams(link.searchParams);
+  const pay = payParams(parsePayQuery(link.searchParams), 6);
   assert.ok(pay.recipient.equals(wallet.address));
   assert.equal(pay.amount, USDT(12.5));
   assert.equal(pay.reference.toBase58(), d.reference);
@@ -380,11 +381,11 @@ test("create_charge creates the charge on-chain with the agent's key and returns
   assert.ok((await c.getBalance(agent)) > agentBefore, "the rent went back to the agent");
 
   // Paying again: the app builds nothing, and the program refuses a replayed pay_charge.
-  await assert.rejects(buildPayTransaction(c, pay, outsider.publicKey), (e: unknown) => e instanceof PayRequestError && e.code === "already-paid");
+  await assert.rejects(buildPayTransaction(c, parsePayQuery(link.searchParams), outsider.publicKey), (e: unknown) => e instanceof PayRequestError && e.code === "already-paid");
 });
 
-test("create_charge is test USDT only: SOL is refused (any amount or SOL is a deposit to the address)", async () => {
-  const r = await call("create_charge", { amount: "0.25", mint: "SOL" });
+test("create_charge is in the allowlisted currencies only: SOL is refused (any amount or SOL is a deposit to the address)", async () => {
+  const r = await call("create_charge", { amount: "0.25", currency: "SOL" });
   assert.equal(r.isError, true);
   assert.match(r.text, /deposit/);
 });
@@ -406,7 +407,7 @@ test("the wallet's agent pays another Niara wallet's charge with agent_pay_charg
   const charge = async (amount: number) => {
     const reference = Keypair.generate().publicKey;
     await ownerExecute(c, payer, merchant, { kind: "createCharge", reference, mint: USDT_MINT, amount: USDT(amount), labelHash: await labelHash("shop", "") });
-    return { reference, url: encodeTransactionRequest(APP, { recipient: merchant.address, amount: USDT(amount), reference, label: "shop" }) };
+    return { reference, url: encodeTransactionRequest(APP, { recipient: merchant.address, currency: defaultCurrency(), decimals: 6, amount: USDT(amount), reference, label: "shop" }) };
   };
 
   // Over the daily cap: no approval link for a plain transfer (it would only be a deposit); the charge link instead.

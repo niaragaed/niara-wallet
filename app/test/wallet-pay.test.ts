@@ -98,8 +98,8 @@ test("wallet rejects: a clear 'rejected' code; second attempt on a paid charge: 
   await assert.rejects(requestPayment(target, payer.publicKey, paid.f), (e: PayError) => e.code === "already-paid");
   const gone = payApi(async () => ({ status: 410, body: { error: "charge-cancelled", message: "cancelled" } }));
   await assert.rejects(requestPayment(target, payer.publicKey, gone.f), (e: PayError) => e.code === "cancelled");
-  const poor = payApi(async () => ({ status: 400, body: { error: "insufficient-usdt", message: "not enough" } }));
-  await assert.rejects(requestPayment(target, payer.publicKey, poor.f), (e: PayError) => e.code === "insufficient-usdt");
+  const poor = payApi(async () => ({ status: 400, body: { error: "insufficient-token", message: "not enough" } }));
+  await assert.rejects(requestPayment(target, payer.publicKey, poor.f), (e: PayError) => e.code === "insufficient-token");
 });
 
 test("wallet errors in plain categories", () => {

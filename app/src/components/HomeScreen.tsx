@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowDownLeft, ArrowUpRight, Bot, Droplets, RefreshCw, Sparkles } from "lucide-react";
-import { SOL_DECIMALS, USDT_DECIMALS, USDT_MINT, USDT_SYMBOL, explorerAddress } from "@/lib/config";
+import { SOL_DECIMALS, explorerAddress } from "@/lib/config";
+import { currencyOfMint, formatAmount, formatMoney } from "@/lib/currencies";
 import { aliasesOf, fetchBalances, invalidateChainCache, requestFaucet, type Balances } from "@/lib/chain";
 import { fetchActivity, type ActivityItem } from "@/lib/activity";
 import { errorText, isRpcBusy } from "@/lib/error-text";
@@ -18,18 +19,21 @@ import { useI18n } from "./providers";
 import { SetupBanner } from "./policy";
 import { Button, Card, CopyButton, Mono, Notice, TxLink, short } from "./ui";
 
-export function tokenLabel(mint: PublicKey | null): { symbol: string; decimals: number | null } {
-  if (mint === null) return { symbol: "SOL", decimals: SOL_DECIMALS };
-  if (mint.equals(USDT_MINT)) return { symbol: USDT_SYMBOL, decimals: USDT_DECIMALS };
-  return { symbol: short(mint.toBase58()), decimals: null };
+/** Decimals by mint, read from the mint accounts (the Home balances read every allowlisted one). */
+type Decimals = ReadonlyMap<string, number>;
+
+/**
+ * SOL; an allowlisted currency with its symbol (US$, €, R$) and the mint's decimals; any other token
+ * in base units with its short address (never named as a currency).
+ */
+function amountText(mint: PublicKey | null, amount: bigint, decimals: Decimals, lang: "en" | "pt"): string {
+  if (mint === null) return `${formatAmount(amount, SOL_DECIMALS, lang)} SOL`;
+  const currency = currencyOfMint(mint);
+  const d = decimals.get(mint.toBase58());
+  return currency && d !== undefined ? formatMoney(amount, d, currency, lang) : `${amount} ${short(mint.toBase58())}`;
 }
 
-function amountText(mint: PublicKey | null, amount: bigint): string {
-  const { symbol, decimals } = tokenLabel(mint);
-  return decimals === null ? `${amount} ${symbol}` : `${formatUnits(amount, decimals)} ${symbol}`;
-}
-
-function ActivityRow({ item }: { item: ActivityItem }) {
+function ActivityRow({ item, decimals }: { item: ActivityItem; decimals: Decimals }) {
   const { t, lang } = useI18n();
   const when = item.time ? new Date(item.time * 1000).toLocaleString(lang === "pt" ? "pt-BR" : "en-US") : "";
   let icon = <Sparkles className="h-4 w-4 text-accent-violet" aria-hidden="true" />;
@@ -41,19 +45,19 @@ function ActivityRow({ item }: { item: ActivityItem }) {
       icon = <ArrowUpRight className="h-4 w-4 text-negative" aria-hidden="true" />;
       title = t.activity.sent;
       detail = `${t.activity.to} ${short(item.counterparty.toBase58())}`;
-      amount = `−${amountText(item.mint, item.amount)}`;
+      amount = `−${amountText(item.mint, item.amount, decimals, lang)}`;
       break;
     case "received":
       icon = <ArrowDownLeft className="h-4 w-4 text-positive" aria-hidden="true" />;
       title = t.activity.received;
       detail = item.counterparty ? `${t.activity.from} ${short(item.counterparty.toBase58())}` : null;
-      amount = `+${amountText(item.mint, item.amount)}`;
+      amount = `+${amountText(item.mint, item.amount, decimals, lang)}`;
       break;
     case "agent":
       icon = <Bot className="h-4 w-4 text-accent-cyan" aria-hidden="true" />;
       title = t.activity.agentPaid;
       detail = `${t.activity.to} ${short(item.counterparty.toBase58())} · ${t.activity.by} ${short(item.agent.toBase58())}`;
-      amount = `−${amountText(item.mint, item.amount)}`;
+      amount = `−${amountText(item.mint, item.amount, decimals, lang)}`;
       break;
     case "action":
       title = t.activity.actions[item.kind];
@@ -80,7 +84,7 @@ function ActivityRow({ item }: { item: ActivityItem }) {
 }
 
 export function HomeScreen({ session }: { session: Session }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [balances, setBalances] = useState<Balances | null>(null);
   const [aliases, setAliases] = useState<AliasAccount[] | null>(null);
   const [activity, setActivity] = useState<ActivityItem[] | null>(null);
@@ -90,7 +94,7 @@ export function HomeScreen({ session }: { session: Session }) {
 
   const fetchHome = useCallback(async () => {
     const b = await fetchBalances(session.wallet);
-    const [a, act] = await Promise.all([aliasesOf(session.wallet).catch(() => []), fetchActivity(session.wallet, b.usdtAccount)]);
+    const [a, act] = await Promise.all([aliasesOf(session.wallet).catch(() => []), fetchActivity(session.wallet, b.tokens.map((x) => x.account))]);
     return { b, a, act };
   }, [session.wallet]);
 
@@ -158,6 +162,7 @@ export function HomeScreen({ session }: { session: Session }) {
   }
 
   const wallet = session.wallet.toBase58();
+  const decimalsByMint: Decimals = new Map((balances?.tokens ?? []).map((b) => [b.meta.mint.toBase58(), b.meta.decimals]));
   const spendable = balances ? (balances.lamports > balances.rentReserve ? balances.lamports - balances.rentReserve : 0n) : null;
 
   return (
@@ -172,13 +177,24 @@ export function HomeScreen({ session }: { session: Session }) {
       <div className="grid gap-6 md:grid-cols-2">
         <Card title={t.home.balances}>
           <dl className="space-y-4">
-            <div>
-              <dt className="text-sm text-text-muted">{t.home.usdt}</dt>
-              <dd className="text-3xl font-semibold" data-testid="usdt-balance">
-                <Mono>{balances ? (balances.usdt === null ? "0" : formatUnits(balances.usdt, USDT_DECIMALS)) : "…"}</Mono>
-              </dd>
-              {balances && balances.usdt === null ? <p className="text-xs text-text-muted">{t.home.noUsdtAccount}</p> : null}
-            </div>
+            {/* Every allowlisted currency (lib/currencies.ts), USDT and USDC first. */}
+            {balances ? (
+              balances.tokens.map((b) => (
+                <div key={b.currency.code} data-testid="token-balance" data-code={b.currency.code}>
+                  <dt className="text-sm text-text-muted">{t.home.tokenName(b.currency.name)}</dt>
+                  <dd className={b.currency.primary ? "text-3xl font-semibold" : "text-xl font-semibold"} data-testid={`${b.currency.code.toLowerCase()}-balance`}>
+                    <Mono>{formatMoney(b.amount ?? 0n, b.meta.decimals, b.currency, lang)}</Mono>
+                  </dd>
+                  {b.amount === null ? <p className="text-xs text-text-muted">{t.home.noTokenAccount(b.currency.code)}</p> : null}
+                </div>
+              ))
+            ) : (
+              <div>
+                <dd className="text-3xl font-semibold" data-testid="balances-loading">
+                  <Mono>…</Mono>
+                </dd>
+              </div>
+            )}
             <div>
               <dt className="text-sm text-text-muted">{t.home.sol}</dt>
               <dd className="text-xl" data-testid="sol-balance">
@@ -265,7 +281,7 @@ export function HomeScreen({ session }: { session: Session }) {
         ) : (
           <ul>
             {activity.map((item, i) => (
-              <ActivityRow key={`${item.signature}-${i}`} item={item} />
+              <ActivityRow key={`${item.signature}-${i}`} item={item} decimals={decimalsByMint} />
             ))}
           </ul>
         )}

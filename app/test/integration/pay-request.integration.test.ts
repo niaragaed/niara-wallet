@@ -6,14 +6,16 @@ import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Connection, Keypair, PublicKey, Transaction, sendAndConfirmTransaction, type TransactionInstruction } from "@solana/web3.js";
-import { TOKEN_2022_PROGRAM_ID, USDT_MINT } from "../../src/lib/config.ts";
+import { TOKEN_2022_PROGRAM_ID } from "../../src/lib/config.ts";
+import { defaultCurrency } from "../../src/lib/currencies.ts";
 import { PROGRAM_ID, chargePda, payChargeIx } from "../../src/lib/niara.ts";
-import { PayRequestError, encodeTransactionRequest, parsePayParams, transactionRequestLink, type PayParams } from "../../src/lib/pay-request.ts";
+import { PayRequestError, encodeTransactionRequest, parsePayQuery, transactionRequestLink, type PayQuery } from "../../src/lib/pay-request.ts";
 import { buildPayTransaction } from "../../src/lib/server/pay-transaction.ts";
 import { chargeState, labelHash } from "../../src/lib/charge-chain.ts";
 import { associatedTokenAddress, createAtaIdempotentIx, decodeTokenAccount, mintToIx } from "../../src/lib/spl.ts";
 import { createWallet, ownerExecute, type TestWallet } from "../../../mcp/test/integration/helpers.ts";
 
+const USDT_MINT = defaultCurrency().mint;
 const RPC = process.env.NIARA_TEST_RPC ?? "http://127.0.0.1:8899";
 const authorityPath = process.env.NIARA_TEST_MINT_AUTHORITY;
 if (!authorityPath) throw new Error("set NIARA_TEST_MINT_AUTHORITY (run through `npm run test:integration`)");
@@ -40,9 +42,9 @@ async function airdrop(to: PublicKey, sol: number) {
 }
 
 /** What a wallet app does: GET the link, POST { account }, decode the transaction. */
-function params(recipient: PublicKey, amount: string, reference = Keypair.generate().publicKey): PayParams {
-  const url = encodeTransactionRequest("https://wallet.niaraglobal.com", { recipient, amount: USDT(Number(amount)), reference, label: "it" });
-  return parsePayParams(transactionRequestLink(url)!.searchParams);
+function params(recipient: PublicKey, amount: string, reference = Keypair.generate().publicKey): PayQuery {
+  const url = encodeTransactionRequest("https://wallet.niaraglobal.com", { recipient, currency: defaultCurrency(), decimals: 6, amount: USDT(Number(amount)), reference, label: "it" });
+  return parsePayQuery(transactionRequestLink(url)!.searchParams);
 }
 
 /** The owner opens a charge on-chain (the funder pays its rent). Returns the reference. */
@@ -130,18 +132,18 @@ test("a recipient that is not a niara_wallet PDA is refused", async () => {
 });
 
 test("a wrong mint and an absurd amount are refused before anything is built", () => {
-  const q = transactionRequestLink(encodeTransactionRequest("https://wallet.niaraglobal.com", { recipient: wallet, amount: USDT(1), reference: Keypair.generate().publicKey }))!.searchParams;
+  const q = transactionRequestLink(encodeTransactionRequest("https://wallet.niaraglobal.com", { recipient: wallet, currency: defaultCurrency(), decimals: 6, amount: USDT(1), reference: Keypair.generate().publicKey }))!.searchParams;
   const wrongMint = new URLSearchParams(q);
   wrongMint.set("spl-token", Keypair.generate().publicKey.toBase58());
-  assert.throws(() => parsePayParams(wrongMint), refused("bad-mint"));
+  assert.throws(() => parsePayQuery(wrongMint), refused("bad-mint"));
   for (const amount of ["10000.000001", "123456789012", "0"]) {
     const absurd = new URLSearchParams(q);
     absurd.set("amount", amount);
-    assert.throws(() => parsePayParams(absurd), refused("bad-amount"));
+    assert.throws(() => parsePayQuery(absurd), refused("bad-amount"));
   }
 });
 
 test("a payer without enough test USDT gets a clear refusal", async () => {
-  await assert.rejects(buildPayTransaction(c, params(wallet, "100", await openCharge("100")), buyer.publicKey), refused("insufficient-usdt"));
-  await assert.rejects(buildPayTransaction(c, params(wallet, "1", await openCharge("1")), Keypair.generate().publicKey), refused("no-usdt"));
+  await assert.rejects(buildPayTransaction(c, params(wallet, "100", await openCharge("100")), buyer.publicKey), refused("insufficient-token"));
+  await assert.rejects(buildPayTransaction(c, params(wallet, "1", await openCharge("1")), Keypair.generate().publicKey), refused("no-token"));
 });

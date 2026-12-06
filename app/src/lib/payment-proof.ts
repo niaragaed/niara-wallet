@@ -8,7 +8,11 @@
 //   2. credits exactly the expected amount of the expected asset to the expected recipient
 //      account: for a token, the recipient's associated token account for that mint (balance
 //      change from preTokenBalances to postTokenBalances, which also covers a transferChecked
-//      made by the Niara program through CPI); for SOL, the recipient's lamports.
+//      made by the Niara program through CPI), held by the expected token program (the mint
+//      account's owner, SPL Token or Token-2022: the caller reads it, never assumes it); for SOL,
+//      the recipient's lamports.
+// A charge is never proven here: it is paid only by pay_charge, and its state comes from the chain
+// (charge-chain.ts), whose mint the readers check against the charge allowlist (currencies.ts).
 // A successful transaction that lists the reference but does not meet 2 is reported as
 // "reference used, payment not valid" and never as paid. Failed transactions are ignored.
 //
@@ -96,7 +100,10 @@ export function validPayment(tx: TxLike, exp: ExpectedPayment): Omit<PaymentFoun
   if (i < 0) return null;
   const amountAt = (list: typeof meta.preTokenBalances, n: number) =>
     BigInt(list?.find((b) => b.accountIndex === n && b.mint === mint)?.uiTokenAmount.amount ?? "0");
-  if (!meta.postTokenBalances?.some((b) => b.accountIndex === i && b.mint === mint)) return null;
+  const post = meta.postTokenBalances?.find((b) => b.accountIndex === i && b.mint === mint);
+  if (!post) return null;
+  // The balance names its token program: it must be the mint's (an account of the other program is not this asset).
+  if (post.programId !== undefined && post.programId !== exp.asset.tokenProgram.toBase58()) return null;
   const credited = amountAt(meta.postTokenBalances, i) - amountAt(meta.preTokenBalances, i);
   if (!ok(credited)) return null;
   const debited = (meta.preTokenBalances ?? []).find(

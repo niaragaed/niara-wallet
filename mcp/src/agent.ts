@@ -18,7 +18,8 @@ import { approvalPolicy } from "../../app/src/lib/accounts.ts";
 import { whatsappShareUrl } from "../../app/src/lib/cosign.ts";
 import { PAY_ORIGIN, encodeTransactionRequest } from "../../app/src/lib/pay-request.ts";
 import { requiredApprovals } from "../../client/src/index.ts";
-import { SOL_DECIMALS, USDT_DECIMALS, explorerAddress, explorerTx } from "../../app/src/lib/config.ts";
+import { SOL_DECIMALS, explorerAddress, explorerTx } from "../../app/src/lib/config.ts";
+import { ChargeAmountError, chargeCurrencies, chargeLimit, chargeUnits, currencyOfCode, currencyOfMint, type Currency } from "../../app/src/lib/currencies.ts";
 import { describeTxError } from "../../app/src/lib/program-errors.ts";
 import { requestShortLink } from "../../app/src/lib/short-link.ts";
 import { associatedTokenAddress, createAtaIdempotentIx } from "../../app/src/lib/spl.ts";
@@ -44,7 +45,7 @@ import {
 import { checkAgentPayment, type PolicyDecision } from "./policy.ts";
 import { qrBlock } from "./qr.ts";
 import type { Settings } from "./settings.ts";
-import { buildIntent, normalizeAmount, parseAsset, TargetError, type Asset } from "./target.ts";
+import { buildIntent, normalizeAmount, TargetError, type Asset } from "./target.ts";
 
 import { ConnectorError, type ToolOutput } from "./errors.ts";
 
@@ -159,12 +160,14 @@ export class NiaraAgent {
     return wallet;
   }
 
-  private async usdt(): Promise<MintMeta> {
-    return fetchMintMeta(this.connection, this.settings.usdtMint);
+  /** Every allowlisted currency's mint (decimals and token program read from the chain), in display order. */
+  private currencyMetas(): Promise<{ currency: Currency; meta: MintMeta }[]> {
+    return Promise.all(chargeCurrencies().map(async (currency) => ({ currency, meta: await fetchMintMeta(this.connection, currency.mint) })));
   }
 
+  /** The code of an allowlisted currency; any other token by its short address (never named as a currency). */
   private symbol(mint: PublicKey): string {
-    return mint.equals(this.settings.usdtMint) ? "USDT" : short(mint);
+    return currencyOfMint(mint)?.code ?? short(mint);
   }
 
   private tokenText(amount: bigint, meta: MintMeta): string {
@@ -177,19 +180,21 @@ export class NiaraAgent {
     const wallet = await this.wallet();
     const c = this.connection;
     const now = Math.floor(Date.now() / 1000);
-    const [policy, aliases, walletLamports, agentLamports, usdt, delegations] = await Promise.all([
+    const [policy, aliases, walletLamports, agentLamports, listed, delegations] = await Promise.all([
       fetchAgentPolicy(c, wallet, this.agentKey),
       aliasesOf(c, wallet).catch(() => []),
       c.getBalance(wallet),
       c.getBalance(this.agentKey),
-      this.usdt(),
+      this.currencyMetas(),
       fetchDelegations(c, wallet, DEVNET_CHAIN_TAG, now).catch(() => null),
     ]);
 
-    // Balances: USDT, SOL and every token the policy lists.
-    const metas = new Map<string, MintMeta>([[usdt.mint.toBase58(), usdt]]);
+    // Balances: SOL, every allowlisted currency (USDT and USDC first), and every other token the policy lists.
+    const metas = new Map<string, MintMeta>(listed.map((l) => [l.meta.mint.toBase58(), l.meta]));
     for (const m of policy?.mints ?? []) {
-      if (!metas.has(m.mint.toBase58())) metas.set(m.mint.toBase58(), await fetchMintMeta(c, m.mint).catch(() => usdt));
+      if (metas.has(m.mint.toBase58())) continue;
+      const meta = await fetchMintMeta(c, m.mint).catch(() => null);
+      if (meta) metas.set(m.mint.toBase58(), meta);
     }
     const balances: { asset: string; mint: string | null; amount: string }[] = [
       { asset: "SOL", mint: null, amount: formatUnits(BigInt(walletLamports), SOL_DECIMALS) },
@@ -212,7 +217,8 @@ export class NiaraAgent {
       const state = policy.revoked ? "REVOKED" : expired ? "EXPIRED" : "active";
       lines.push(`Agent policy: ${state}, expires ${iso(policy.expiresAt)}`);
       const mints = policy.mints.map((m, i) => {
-        const meta = metas.get(m.mint.toBase58())!;
+        // A policy mint that is not a readable mint is shown in base units (decimals 0).
+        const meta = metas.get(m.mint.toBase58()) ?? { mint: m.mint, decimals: 0, tokenProgram: m.mint };
         const spent = spentToday(policy, i, now);
         const left = m.dailyCap > spent ? m.dailyCap - spent : 0n;
         lines.push(
@@ -308,7 +314,7 @@ export class NiaraAgent {
     let intent;
     try {
       // Niara charge links (transaction requests to the app's /api/pay) are paid as the charge they name.
-      intent = buildIntent({ target: args.target, amount: args.amount, mint: args.mint }, this.settings.usdtMint, [PAY_ORIGIN, new URL(this.settings.appUrl).origin]);
+      intent = buildIntent({ target: args.target, amount: args.amount, mint: args.mint }, [PAY_ORIGIN, new URL(this.settings.appUrl).origin]);
     } catch (e) {
       if (e instanceof TargetError) throw new ConnectorError(e.message);
       throw e;
@@ -591,12 +597,13 @@ export class NiaraAgent {
   // ------------------------------------------------------------------ create_charge
 
   /**
-   * Creates a test-USDT charge ON-CHAIN, signed with this agent's own key (create_charge: the agent
+   * Creates a charge ON-CHAIN in an allowlisted currency (`currency`: a code such as "USDC", or the
+   * currency's mint; default USDT), signed with this agent's own key (create_charge: the agent
    * must be active on the wallet; it pays the fee and the charge's rent, which comes back when the
    * charge is paid or revoked). The link is a Solana Pay transaction request to the app's /api/pay,
    * which builds pay_charge: the only way to pay a charge. No transfer link is given for a charge.
    */
-  async createCharge(args: { amount: string | number; note?: string; mint?: string }): Promise<ToolOutput> {
+  async createCharge(args: { amount: string | number; note?: string; currency?: string }): Promise<ToolOutput> {
     const note = args.note?.trim() ?? "";
     if (note.length > MAX_NOTE) throw new ConnectorError(`note: at most ${MAX_NOTE} characters`);
     // Every charge has a fixed amount above zero ("any amount" is the plain wallet address, a deposit, never a charge).
@@ -604,25 +611,33 @@ export class NiaraAgent {
       throw new ConnectorError("create_charge needs an exact amount greater than zero.");
     }
     let amount: string;
-    let asset: Asset;
     try {
       amount = normalizeAmount(args.amount);
-      asset = args.mint ? parseAsset(args.mint, this.settings.usdtMint) : { kind: "token", mint: this.settings.usdtMint };
     } catch (e) {
       throw new ConnectorError(e instanceof Error ? e.message : "invalid arguments");
     }
-    if (asset.kind !== "token" || !asset.mint.equals(this.settings.usdtMint)) {
-      throw new ConnectorError('Charges are made in "USDT" (test USDT). To receive any amount or SOL, give the wallet address: that is a deposit, not a charge.');
+    // Zero is refused before anything is read from the chain.
+    if (!/[1-9]/.test(amount)) throw new ConnectorError("The amount must be greater than zero.");
+    // Only the allowlist (app/src/lib/currencies.ts) is chargeable: by code, or by the currency's own mint.
+    const wanted = args.currency?.trim() || "USDT";
+    const currency = currencyOfCode(wanted) ?? currencyOfMint(wanted);
+    if (!currency) {
+      const codes = chargeCurrencies().map((x) => x.code).join(", ");
+      throw new ConnectorError(`Charges are made in ${codes} only ("${wanted}" is not one of them). To receive any amount, SOL or another token, give the wallet address: that is a deposit, not a charge.`);
     }
+    const c = this.connection;
+    // Decimals and the token program come from the mint account.
+    const mint = await fetchMintMeta(c, currency.mint);
     let units: bigint;
     try {
-      units = toBaseUnits(amount, USDT_DECIMALS);
-    } catch {
-      throw new ConnectorError(`amount: at most ${USDT_DECIMALS} decimal places`);
+      units = chargeUnits(amount, currency, mint.decimals);
+    } catch (e) {
+      if (e instanceof ChargeAmountError && e.code === "over-limit") {
+        throw new ConnectorError(`A charge in ${currency.code} is at most ${chargeLimit(currency.fiat)} ${currency.code}. No charge was created.`);
+      }
+      throw new ConnectorError(`amount: a decimal above zero with at most ${mint.decimals} decimal places for ${currency.code}`);
     }
-    if (units <= 0n) throw new ConnectorError("The amount must be greater than zero.");
     const wallet = await this.wallet();
-    const c = this.connection;
     const agentLamports = BigInt(await c.getBalance(this.agentKey));
     if (agentLamports < LOW_AGENT_LAMPORTS) {
       throw new ConnectorError(
@@ -632,14 +647,13 @@ export class NiaraAgent {
 
     const reference = Keypair.generate().publicKey;
     const label = "Niara Wallet";
-    const usdt = await this.usdt();
     const ix = await createChargeIx({
       payer: this.agentKey,
       signer: this.agentKey,
       wallet,
       authority: agentPda(wallet, this.agentKey),
       reference,
-      mint: usdt.mint,
+      mint: mint.mint,
       amount: units,
       labelHash: await labelHash(label, note),
     });
@@ -663,15 +677,15 @@ export class NiaraAgent {
     const listed = await this.listCharge(wallet, reference, label, note);
     const warnings: string[] = [];
     if (listed) warnings.push(`The charge is on-chain and payable, but it is not in the owner's charge list yet (${listed}).`);
-    if (!(await tokenBalance(c, wallet, usdt)).exists) {
-      warnings.push("The wallet has no USDT account yet; the payer's wallet creates it when paying.");
+    if (!(await tokenBalance(c, wallet, mint)).exists) {
+      warnings.push(`The wallet has no ${currency.code} account yet; the payer's wallet creates it when paying.`);
     }
-    const url = encodeTransactionRequest(this.settings.appUrl, { recipient: wallet, amount: units, reference, label, message: note || undefined });
+    const url = encodeTransactionRequest(this.settings.appUrl, { recipient: wallet, currency, decimals: mint.decimals, amount: units, reference, label, message: note || undefined });
     const chargeLink = `${this.settings.appUrl.replace(/\/+$/, "")}/c/${reference.toBase58()}`;
     const png = await QRCode.toDataURL(url, { errorCorrectionLevel: url.length > 300 ? "L" : "M", margin: 2, width: 360 });
     return {
       text: [
-        `Charge created on-chain: ${amount} USDT to ${wallet.toBase58()}${note ? ` (${note})` : ""}.`,
+        `Charge created on-chain: ${formatUnits(units, mint.decimals)} ${currency.code} (${currency.name}) to ${wallet.toBase58()}${note ? ` (${note})` : ""}.`,
         `Charge link to share (never expires; it closes on-chain when paid or revoked): ${chargeLink}`,
         "The charge link is a page the payer opens in a browser; give this link to the payer. Who can pay it: on a computer, the Phantom, Solflare, Backpack, MetaMask, OKX, Coinbase, Binance and Trust Wallet extensions, Ledger (Chrome, Edge, Opera over USB) and Trezor; on a phone or tablet, Phantom, Solflare, Backpack and other Solana wallets (opening the link in the wallet app, or scanning the QR), Tangem and Kraken Wallet through WalletConnect, and the Niara Wallet. Game consoles and TVs pay by scanning the QR with a phone. MetaMask works on mainnet only, not on devnet.",
         `Solana Pay request (the QR's content, for wallets' QR readers; it is not an address, do not paste it in a wallet's Send field): ${url}`,
@@ -688,7 +702,9 @@ export class NiaraAgent {
         listed: listed === null,
         chargeLink,
         amount,
-        asset: "USDT",
+        asset: currency.code,
+        currency: currency.code,
+        mint: currency.mint.toBase58(),
         wallet: wallet.toBase58(),
         signature,
         qrPngDataUrl: png,
@@ -731,17 +747,20 @@ export class NiaraAgent {
     }
     const wallet = await this.wallet();
     const s = await chargeState(this.connection, wallet, reference);
-    const usdt = s.state === "open" || s.state === "paid" ? await this.usdt() : null;
-    const fmt = (amount: bigint, mint: PublicKey) => (usdt && mint.equals(usdt.mint) ? this.tokenText(amount, usdt) : `${amount} base units of ${short(mint)}`);
+    // The amount in the charge's own currency, with the decimals read from its mint. A charge whose mint
+    // is not allowlisted is never named as a currency (no Niara path creates one).
+    const meta = (s.state === "open" || s.state === "paid") && currencyOfMint(s.mint) ? await fetchMintMeta(this.connection, s.mint) : null;
+    const amountOf = (amount: bigint) => (meta ? formatUnits(amount, meta.decimals) : amount.toString());
+    const fmt = (amount: bigint, mint: PublicKey) => (meta ? this.tokenText(amount, meta) : `${amount} base units of ${short(mint)} (not an accepted charge currency)`);
     if (s.state === "open") {
       return {
         text: `NOT PAID yet. The charge of ${fmt(s.amount, s.mint)} is open on-chain. Check again in a few seconds.`,
-        data: { found: false, state: "open", amount: formatUnits(s.amount, usdt!.decimals), mint: s.mint.toBase58() },
+        data: { found: false, state: "open", amount: amountOf(s.amount), asset: this.symbol(s.mint), mint: s.mint.toBase58() },
       };
     }
     if (s.state === "paid") {
       const first = {
-        amount: formatUnits(s.amount, usdt!.decimals),
+        amount: amountOf(s.amount),
         asset: this.symbol(s.mint),
         mint: s.mint.toBase58(),
         from: s.payer.toBase58(),
@@ -786,23 +805,26 @@ export class NiaraAgent {
   async recentActivity(limitArg?: number): Promise<ToolOutput> {
     const limit = Math.min(Math.max(Math.trunc(limitArg ?? 10), 1), 20);
     const wallet = await this.wallet();
-    const usdt = await this.usdt();
-    const items = await fetchActivity(wallet, associatedTokenAddress(wallet, usdt.mint, usdt.tokenProgram), limit, this.connection);
-    const rows = await Promise.all(items.map((i) => this.activityRow(i, usdt)));
+    const listed = await this.currencyMetas();
+    const accounts = listed.map((l) => associatedTokenAddress(wallet, l.meta.mint, l.meta.tokenProgram));
+    const items = await fetchActivity(wallet, accounts, limit, this.connection);
+    const metas = new Map(listed.map((l) => [l.meta.mint.toBase58(), l.meta]));
+    const rows = await Promise.all(items.map((i) => this.activityRow(i, metas)));
     return {
       text: rows.length ? rows.map((r) => r.line).join("\n") : "No activity yet.",
       data: { wallet: wallet.toBase58(), explorer: explorerAddress(wallet.toBase58()), activity: rows.map((r) => r.data) },
     };
   }
 
-  private async activityRow(i: ActivityItem, usdt: MintMeta): Promise<{ line: string; data: Record<string, unknown> }> {
+  private async activityRow(i: ActivityItem, metas: ReadonlyMap<string, MintMeta>): Promise<{ line: string; data: Record<string, unknown> }> {
     const when = i.time ? iso(i.time) : "unknown time";
     const base = { type: i.type, time: i.time ? iso(i.time) : null, signature: i.signature, explorer: explorerTx(i.signature) };
     if (i.type === "created") return { line: `${when} wallet created ${base.explorer}`, data: base };
     if (i.type === "action") return { line: `${when} owner action: ${i.kind} ${base.explorer}`, data: { ...base, kind: i.kind } };
-    const decimals = i.mint === null ? SOL_DECIMALS : i.mint.equals(usdt.mint) ? usdt.decimals : (await fetchMintMeta(this.connection, i.mint).catch(() => usdt)).decimals;
+    const meta = i.mint === null ? null : (metas.get(i.mint.toBase58()) ?? (await fetchMintMeta(this.connection, i.mint).catch(() => null)));
     const asset = i.mint === null ? "SOL" : this.symbol(i.mint);
-    const amount = formatUnits(i.amount, decimals);
+    // An unreadable mint: base units, said so.
+    const amount = i.mint === null ? formatUnits(i.amount, SOL_DECIMALS) : meta ? formatUnits(i.amount, meta.decimals) : `${i.amount} base units`;
     const verb = i.type === "received" ? `received ${amount} ${asset} from` : `${i.type === "agent" ? "agent sent" : "sent"} ${amount} ${asset} to`;
     const who = i.counterparty ? i.counterparty.toBase58() : "unknown";
     return {

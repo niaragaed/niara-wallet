@@ -2,6 +2,7 @@
 // optional asset. Everything here is pure; resolving an alias needs the chain and lives in chain.ts.
 import { PublicKey } from "@solana/web3.js";
 import { parseSolanaPayUrl, SolanaPayError, type TransferRequest } from "../../app/src/lib/solana-pay.ts";
+import { chargeCurrencies, currencyOfCode, defaultCurrency } from "../../app/src/lib/currencies.ts";
 
 export class TargetError extends Error {}
 
@@ -55,13 +56,16 @@ export function sameAsset(a: Asset, b: Asset): boolean {
   return a.kind === "sol" ? b.kind === "sol" : b.kind === "token" && a.mint.equals(b.mint);
 }
 
-/** "SOL", "USDT" (the configured test USDT) or a mint address. */
-export function parseAsset(input: string, usdt: PublicKey): Asset {
+const CODES = () => chargeCurrencies().map((c) => c.code).join(", ");
+
+/** "SOL", the code of an allowlisted currency ("USDT", "USDC", ..., app/src/lib/currencies.ts) or a mint address. */
+export function parseAsset(input: string): Asset {
   const s = input.trim();
   if (/^sol$/i.test(s)) return { kind: "sol" };
-  if (/^usdt$/i.test(s)) return { kind: "token", mint: usdt };
+  const listed = currencyOfCode(s);
+  if (listed) return { kind: "token", mint: listed.mint };
   const mint = asKey(s);
-  if (!mint) throw new TargetError('mint must be "SOL", "USDT" or a token mint address');
+  if (!mint) throw new TargetError(`mint must be "SOL", one of ${CODES()}, or a token mint address`);
   return { kind: "token", mint };
 }
 
@@ -87,13 +91,13 @@ export interface PaymentIntent {
 /**
  * Combines the `pay` arguments. A link is never trusted over the explicit arguments: an amount or
  * asset in the link that disagrees with what the model passed (and the user confirmed) is an error.
- * Without an explicit asset, a plain alias or address means USDT and a link means what the link says
+ * Without an explicit asset, a plain alias or address means USDT (the default currency) and a link means what the link says
  * (no spl-token = SOL, per the Solana Pay spec).
  */
-export function buildIntent(p: { target: string; amount: string | number; mint?: string }, usdt: PublicKey, payOrigins: readonly string[] = []): PaymentIntent {
+export function buildIntent(p: { target: string; amount: string | number; mint?: string }, payOrigins: readonly string[] = []): PaymentIntent {
   const target = parseTarget(p.target, payOrigins);
   const amount = normalizeAmount(p.amount);
-  const explicit = p.mint !== undefined && p.mint.trim() !== "" ? parseAsset(p.mint, usdt) : null;
+  const explicit = p.mint !== undefined && p.mint.trim() !== "" ? parseAsset(p.mint) : null;
   let asset: Asset;
   let reference: PublicKey | null = null;
   if (target.kind === "url") {
@@ -108,7 +112,7 @@ export function buildIntent(p: { target: string; amount: string | number; mint?:
     asset = fromLink;
     reference = req.references[0] ?? null;
   } else {
-    asset = explicit ?? { kind: "token", mint: usdt };
+    asset = explicit ?? { kind: "token", mint: defaultCurrency().mint };
   }
   return { target, amount, asset, reference };
 }

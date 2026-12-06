@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { Keypair, PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 import { planRelay, RelayRejected, type PolicyContext } from "../src/lib/server/relay-policy.ts";
 import { createAtaIdempotentIx } from "../src/lib/spl.ts";
-import { COMPUTE_BUDGET_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, USDT_MINT } from "../src/lib/config.ts";
+import { COMPUTE_BUDGET_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "../src/lib/config.ts";
+import { defaultCurrency } from "../src/lib/currencies.ts";
+const USDT_MINT = defaultCurrency().mint;
 import { createChargeIx, createWalletIx, delegationPda, executeIx, expireDelegationIx, revokeChargeIx, secp256r1Instruction, walletPda, type WalletAction } from "../src/lib/niara.ts";
 
 const relayer = Keypair.generate().publicKey;

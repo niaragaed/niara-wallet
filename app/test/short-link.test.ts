@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { Keypair } from "@solana/web3.js";
 import { encodeProposal, type Proposal } from "../src/lib/approval.ts";
 import { encodeCosign } from "../src/lib/cosign.ts";
-import { USDT_MINT } from "../src/lib/config.ts";
+import { defaultCurrency } from "../src/lib/currencies.ts";
+const USDT_MINT = defaultCurrency().mint;
 import {
   SHORT_ID_RE,
   SHORT_MAX_TTL_SEC,

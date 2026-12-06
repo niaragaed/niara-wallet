@@ -16,12 +16,12 @@
 import { PublicKey, Transaction, type Connection } from "@solana/web3.js";
 import { DISC, isWalletSize } from "../accounts.ts";
 import { equalBytes } from "../bytes.ts";
-import { USDT_DECIMALS, USDT_MINT } from "../config.ts";
 import { PROGRAM_ID, payChargeIx } from "../niara.ts";
 import { chargeState, readCharge } from "../charge-chain.ts";
 import { formatUnits } from "../units.ts";
-import { PayRequestError, type PayParams } from "../pay-request.ts";
-import { associatedTokenAddress, createAtaIdempotentIx, decodeMint, decodeTokenAccount, isTokenProgram } from "../spl.ts";
+import { readMintMeta, type MintMeta } from "../currencies.ts";
+import { PayRequestError, payParams, type PayParams, type PayQuery } from "../pay-request.ts";
+import { associatedTokenAddress, createAtaIdempotentIx, decodeTokenAccount } from "../spl.ts";
 
 /** True if `key` is an existing niara_wallet Wallet account (a PDA of the program). */
 export async function isWalletAccount(connection: Connection, key: PublicKey): Promise<boolean> {
@@ -45,7 +45,7 @@ export function parseAccount(v: unknown): PublicKey {
 
 /** The optional Solana Pay `message` of the POST response, which wallets show to the payer. */
 export function payMessage(p: PayParams): string {
-  const base = `Paying ${formatUnits(p.amount, USDT_DECIMALS)} USDT to Niara Wallet`;
+  const base = `Paying ${formatUnits(p.amount, p.decimals)} ${p.currency.code} to Niara Wallet`;
   const note = p.message ?? p.label;
   return note ? `${base}: ${note}` : base;
 }
@@ -70,7 +70,7 @@ export async function openChargeFor(connection: Connection, p: PayParams) {
   try {
     const open = await readCharge(connection, p.recipient, p.reference);
     if (open) {
-      if (open.amount !== p.amount || !open.mint.equals(USDT_MINT)) throw new PayRequestError("charge-mismatch", CHARGE_MISMATCH);
+      if (open.amount !== p.amount || !open.mint.equals(p.currency.mint)) throw new PayRequestError("charge-mismatch", CHARGE_MISMATCH);
       return open;
     }
     const s = await chargeState(connection, p.recipient, p.reference);
@@ -84,29 +84,42 @@ export async function openChargeFor(connection: Connection, p: PayParams) {
   throw new PayRequestError("not-a-charge", NOT_A_CHARGE);
 }
 
-export async function buildPayTransaction(connection: Connection, p: PayParams, payer: PublicKey): Promise<BuiltPayment> {
-  if (payer.equals(p.recipient)) throw new PayRequestError("bad-account", "the payer cannot pay itself");
-  const [mintInfo, recipientOk] = await Promise.all([connection.getAccountInfo(USDT_MINT), isWalletAccount(connection, p.recipient)]);
-  if (!recipientOk) throw new PayRequestError("not-a-wallet", "the recipient is not a Niara wallet");
-  if (!mintInfo || !isTokenProgram(mintInfo.owner) || decodeMint(mintInfo.data).decimals !== USDT_DECIMALS) {
-    throw new PayRequestError("bad-mint-account", "the test USDT mint was not found on this cluster");
+/** The mint of an allowlisted currency, read from the chain: decimals and token program (its owner). */
+export async function chargeMint(connection: Connection, q: Pick<PayQuery, "currency">): Promise<MintMeta> {
+  try {
+    return await readMintMeta(connection, q.currency.mint);
+  } catch (e) {
+    console.error("pay: could not read the mint", e);
+    throw new PayRequestError("bad-mint-account", `the ${q.currency.code} mint was not found on this cluster`);
   }
-  const tokenProgram = mintInfo.owner;
+}
+
+/**
+ * The unsigned pay_charge transaction for the charge a /api/pay link names. The amount is read with
+ * the mint's own decimals and the token program is the mint account's owner (SPL Token or
+ * Token-2022), both from the chain.
+ */
+export async function buildPayTransaction(connection: Connection, q: PayQuery, payer: PublicKey): Promise<BuiltPayment> {
+  if (payer.equals(q.recipient)) throw new PayRequestError("bad-account", "the payer cannot pay itself");
+  const [mint, recipientOk] = await Promise.all([chargeMint(connection, q), isWalletAccount(connection, q.recipient)]);
+  if (!recipientOk) throw new PayRequestError("not-a-wallet", "the recipient is not a Niara wallet");
+  const p: PayParams = payParams(q, mint.decimals);
+  const { tokenProgram } = mint;
   const charge = await openChargeFor(connection, p);
-  const source = associatedTokenAddress(payer, USDT_MINT, tokenProgram);
-  const destination = associatedTokenAddress(p.recipient, USDT_MINT, tokenProgram);
+  const source = associatedTokenAddress(payer, p.currency.mint, tokenProgram);
+  const destination = associatedTokenAddress(p.recipient, p.currency.mint, tokenProgram);
 
   const sourceInfo = await connection.getAccountInfo(source);
-  if (!sourceInfo) throw new PayRequestError("no-usdt", "this wallet has no test USDT");
+  if (!sourceInfo) throw new PayRequestError("no-token", `this wallet has no ${p.currency.code}`);
   const balance = decodeTokenAccount(sourceInfo.data).amount;
-  if (balance < p.amount) throw new PayRequestError("insufficient-usdt", "not enough test USDT in this wallet");
+  if (balance < p.amount) throw new PayRequestError("insufficient-token", `not enough ${p.currency.code} in this wallet`);
 
   const pay = await payChargeIx({
     payer,
     wallet: p.recipient,
     reference: p.reference,
     rentPayer: charge.rentPayer,
-    mint: USDT_MINT,
+    mint: p.currency.mint,
     source,
     destination,
     tokenProgram,
@@ -115,7 +128,7 @@ export async function buildPayTransaction(connection: Connection, p: PayParams, 
 
   const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
   const tx = new Transaction({ feePayer: payer, blockhash, lastValidBlockHeight });
-  tx.add(createAtaIdempotentIx({ payer, owner: p.recipient, mint: USDT_MINT, tokenProgram }), pay);
+  tx.add(createAtaIdempotentIx({ payer, owner: p.recipient, mint: p.currency.mint, tokenProgram }), pay);
   const transaction = tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64");
   return { transaction, message: payMessage(p) };
 }

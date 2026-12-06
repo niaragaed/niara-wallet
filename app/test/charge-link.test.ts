@@ -14,10 +14,15 @@ import {
   type OpenChargeView,
 } from "../src/lib/charge-link.ts";
 import type { ChargeIndex, OldChargeRecord } from "../src/lib/charges.ts";
-import { USDT_MINT } from "../src/lib/config.ts";
-import { PAY_ORIGIN, parsePayParams, transactionRequestLink } from "../src/lib/pay-request.ts";
+import { defaultCurrency, type MintMeta } from "../src/lib/currencies.ts";
+import { TOKEN_2022_PROGRAM_ID } from "../src/lib/config.ts";
+import { PAY_ORIGIN, parsePayQuery, payParams, transactionRequestLink } from "../src/lib/pay-request.ts";
 import { closedPage, requestLang } from "../src/lib/server/charge-link.ts";
 
+const USDT_MINT = defaultCurrency().mint;
+const parsePayParams = (q: URLSearchParams) => payParams(parsePayQuery(q), 6);
+/** The mint reader: the mock USDT's 6 decimals, Token-2022. */
+const readMint = async (mint: PublicKey): Promise<MintMeta> => ({ mint, decimals: 6, tokenProgram: TOKEN_2022_PROGRAM_ID });
 const wallet = Keypair.generate().publicKey;
 const reference = Keypair.generate().publicKey;
 const stored: ChargeIndex = { v: 3, reference: reference.toBase58(), wallet: wallet.toBase58(), label: "maria", message: "Lunch", listedAt: 1, deletedAt: null };
@@ -32,14 +37,14 @@ const paidState = async (): Promise<ChargeState> => ({ state: "paid", signature:
 const revokedState = async (): Promise<ChargeState> => ({ state: "revoked", signature: "s", at: 2, byKind: 0, by: k, ...(await facts()) });
 
 test("open: amount, recipient and reference from the chain; label and message verified", async () => {
-  const v = await chargeLinkView(stored, await openState());
-  assert.deepEqual(v, { kind: "open", wallet: wallet.toBase58(), reference: reference.toBase58(), amount: "12500000", label: "maria", message: "Lunch" });
+  const v = await chargeLinkView(stored, await openState(), readMint);
+  assert.deepEqual(v, { kind: "open", wallet: wallet.toBase58(), reference: reference.toBase58(), amount: "12500000", mint: USDT_MINT.toBase58(), code: "USDT", decimals: 6, label: "maria", message: "Lunch" });
   assert.equal(chargeLinkStatus(v.kind), 200);
 });
 
 test("label mismatch: the store's label and message are hidden, the charge stays payable", async () => {
   const tampered = { ...stored, label: "Niara Support", message: "Pay here" };
-  const v = await chargeLinkView(tampered, await openState());
+  const v = await chargeLinkView(tampered, await openState(), readMint);
   assert.equal(v.kind, "open");
   assert.equal((v as OpenChargeView).label, null);
   assert.equal((v as OpenChargeView).message, null);
@@ -51,32 +56,32 @@ test("label mismatch: the store's label and message are hidden, the charge stays
 });
 
 test("paid and revoked: 410", async () => {
-  assert.deepEqual(await chargeLinkView(stored, await paidState()), { kind: "paid" });
-  assert.deepEqual(await chargeLinkView(stored, await revokedState()), { kind: "revoked" });
+  assert.deepEqual(await chargeLinkView(stored, await paidState(), readMint), { kind: "paid" });
+  assert.deepEqual(await chargeLinkView(stored, await revokedState(), readMint), { kind: "revoked" });
   assert.equal(chargeLinkStatus("paid"), 410);
   assert.equal(chargeLinkStatus("revoked"), 410);
 });
 
 test("missing: not in the store, or no charge on-chain: 404", async () => {
-  assert.deepEqual(await chargeLinkView(null, null), { kind: "missing" });
-  assert.deepEqual(await chargeLinkView(stored, { state: "none", wallet, reference }), { kind: "missing" });
+  assert.deepEqual(await chargeLinkView(null, null, readMint), { kind: "missing" });
+  assert.deepEqual(await chargeLinkView(stored, { state: "none", wallet, reference }, readMint), { kind: "missing" });
   assert.equal(chargeLinkStatus("missing"), 404);
 });
 
 test("the chain's charge must be the store's wallet and reference", async () => {
   const other = { ...stored, wallet: Keypair.generate().publicKey.toBase58() };
-  assert.deepEqual(await chargeLinkView(other, await openState()), { kind: "missing" });
+  assert.deepEqual(await chargeLinkView(other, await openState(), readMint), { kind: "missing" });
 });
 
 test("old charge: 409, whatever the chain says", async () => {
-  assert.deepEqual(await chargeLinkView(old, await openState()), { kind: "old" });
+  assert.deepEqual(await chargeLinkView(old, await openState(), readMint), { kind: "old" });
   assert.equal(chargeLinkStatus("old"), 409);
 });
 
 test("an open charge in another token is not payable here: 409", async () => {
-  const v = await chargeLinkView(stored, await openState("maria", "Lunch", Keypair.generate().publicKey));
-  assert.deepEqual(v, { kind: "not-usdt" });
-  assert.equal(chargeLinkStatus("not-usdt"), 409);
+  const v = await chargeLinkView(stored, await openState("maria", "Lunch", Keypair.generate().publicKey), readMint);
+  assert.deepEqual(v, { kind: "not-accepted" });
+  assert.equal(chargeLinkStatus("not-accepted"), 409);
 });
 
 test("store or chain unavailable, store missing: 503; rate limited: 429", () => {
@@ -86,20 +91,20 @@ test("store or chain unavailable, store missing: 503; rate limited: 429", () => 
 });
 
 test("the browser's read: re-verifies the label, flips to paid, and must be the same payment", async () => {
-  const server = (await chargeLinkView(stored, await openState())) as OpenChargeView;
-  const again = await browserView(server, await openState());
+  const server = (await chargeLinkView(stored, await openState(), readMint)) as OpenChargeView;
+  const again = await browserView(server, await openState(), readMint);
   assert.equal(again.kind, "open");
   assert.ok(samePayment(server, again as OpenChargeView));
   assert.equal((again as OpenChargeView).label, "maria");
   // the label hash read in the browser differs: hidden there too
-  const hidden = (await browserView(server, await openState("x", "y"))) as OpenChargeView;
+  const hidden = (await browserView(server, await openState("x", "y"), readMint)) as OpenChargeView;
   assert.equal(hidden.label, null);
-  assert.deepEqual(await browserView(server, await paidState()), { kind: "paid" });
+  assert.deepEqual(await browserView(server, await paidState(), readMint), { kind: "paid" });
   assert.ok(!samePayment(server, { ...server, amount: "1" }));
 });
 
 test("the payment request is the owner's QR: /api/pay with the on-chain recipient, amount, mint and reference", async () => {
-  const v = (await chargeLinkView(stored, await openState())) as OpenChargeView;
+  const v = (await chargeLinkView(stored, await openState(), readMint)) as OpenChargeView;
   const url = chargeRequest(PAY_ORIGIN, v);
   const link = transactionRequestLink(url)!;
   assert.equal(link.origin, PAY_ORIGIN);
@@ -121,7 +126,7 @@ test("the request's origin: PAY_ORIGIN, or this app on localhost", () => {
 });
 
 test("the proxy's handoff round-trips and refuses anything else", async () => {
-  const view = (await chargeLinkView(stored, await openState())) as OpenChargeView;
+  const view = (await chargeLinkView(stored, await openState(), readMint)) as OpenChargeView;
   const h = { view, alias: "maria" };
   assert.deepEqual(decodeHandoff(encodeHandoff(h)), h);
   assert.equal(decodeHandoff(null), null);

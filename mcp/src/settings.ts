@@ -7,8 +7,6 @@
 //   NIARA_APP_URL                 where approval links point (default https://wallet.niaraglobal.com)
 //   NIARA_AGENT_HOME              folder of key.json (default ~/.niara-agent)
 //   NIARA_ALLOW_LOCAL_VALIDATOR   "1": accept a local validator (127.0.0.1) instead of devnet; for tests
-import { USDT_MINT } from "../../app/src/lib/config.ts";
-
 export const DEFAULT_RPC_URL = "https://api.devnet.solana.com";
 export const DEFAULT_APP_URL = "https://wallet.niaraglobal.com";
 
@@ -18,7 +16,6 @@ export interface Settings {
   /** Raw NIARA_WALLET value (address or alias), if set. */
   wallet: string | undefined;
   allowLocalValidator: boolean;
-  usdtMint: typeof USDT_MINT;
 }
 
 const trimmed = (v: string | undefined) => (v && v.trim() !== "" ? v.trim() : undefined);
@@ -46,5 +43,5 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
   if (allowLocalValidator && !isLocalUrl(rpcUrl)) {
     throw new Error("NIARA_ALLOW_LOCAL_VALIDATOR=1 only works with an RPC on 127.0.0.1 or localhost");
   }
-  return { rpcUrl, appUrl, wallet: trimmed(env.NIARA_WALLET), allowLocalValidator, usdtMint: USDT_MINT };
+  return { rpcUrl, appUrl, wallet: trimmed(env.NIARA_WALLET), allowLocalValidator };
 }

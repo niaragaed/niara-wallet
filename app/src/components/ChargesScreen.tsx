@@ -13,21 +13,22 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { Keypair, PublicKey } from "@solana/web3.js";
-import { connection } from "@/lib/chain";
-import { SOL_DECIMALS, USDT_MINT, USDT_DECIMALS, USDT_SYMBOL } from "@/lib/config";
+import { connection, fetchMint } from "@/lib/chain";
+import { SOL_DECIMALS } from "@/lib/config";
+import { currencyOfMint, formatAmount, formatMoney } from "@/lib/currencies";
 import { isOldCharge, type StoredCharge } from "@/lib/charges";
 import { chargeState, labelMatches, type ChargeState } from "@/lib/charge-chain";
 import { cachedReader } from "@/lib/charge-verify";
 import { ChargesApiError, createCharge, fetchAgentNames, fetchCharges, openChargesSession, removeCharge, resumeListSession, revokeCharge } from "@/lib/charges-client";
 import { errorText } from "@/lib/error-text";
 import { startPolling } from "@/lib/rpc/poll";
-import { formatUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
 import { useI18n } from "./providers";
 import { Button, Card, CopyButton, Mono, Notice, PageTitle, TxLink, short } from "./ui";
 import { ReceiveTabs } from "./ReceiveTabs";
 
-type Row = { state: ChargeState; labelOk: boolean } | "error";
+/** `decimals`: read from the mint account; null when the mint is not an allowlisted currency (never shown as one). */
+type Row = { state: ChargeState; labelOk: boolean; decimals: number | null } | "error";
 
 export function ChargesScreen({ session }: { session: Session }) {
   const { t, lang } = useI18n();
@@ -73,7 +74,8 @@ export function ChargesScreen({ session }: { session: Session }) {
     try {
       const state = await chargeState(connection(), new PublicKey(c.wallet), new PublicKey(c.reference));
       const labelOk = state.state === "none" ? false : await labelMatches(state.labelHash, c.label, c.message);
-      return [c.reference, { state, labelOk }];
+      const decimals = state.state !== "none" && currencyOfMint(state.mint) ? (await fetchMint(state.mint)).decimals : null;
+      return [c.reference, { state, labelOk, decimals }];
     } catch {
       return [c.reference, "error"];
     }
@@ -167,16 +169,20 @@ export function ChargesScreen({ session }: { session: Session }) {
     }
   }
 
-  /** An old charge of test USDT, created again on-chain under a new reference with the same amount, label and message. */
+  /** An old charge in an allowlisted currency, created again on-chain under a new reference with the same amount, label and message. */
   async function createAgain(c: StoredCharge) {
-    if (!isOldCharge(c) || c.mint !== USDT_MINT.toBase58()) return;
+    const currency = isOldCharge(c) && c.mint !== null ? currencyOfMint(c.mint) : null;
+    if (!isOldCharge(c) || !currency) return;
     if (!window.confirm(t.charges.createAgainConfirm(amountOld(c), c.label || c.message || short(c.reference, 6)))) return;
     setBusy(c.reference);
     setError(null);
     setNotice(null);
     setRecreated(null);
     try {
-      const fresh = await createCharge(session, { reference: Keypair.generate().publicKey, amount: BigInt(c.amount), label: c.label, message: c.message });
+      const { decimals } = await fetchMint(currency.mint);
+      // The stored amount was written with the mint's decimals of the time: they must still match.
+      if (decimals !== c.decimals) throw new Error(t.charges.decimalsChanged);
+      const fresh = await createCharge(session, { reference: Keypair.generate().publicKey, currency, decimals, amount: BigInt(c.amount), label: c.label, message: c.message });
       setRecreated({ from: c.reference, link: `${window.location.origin}/c/${fresh.reference.toBase58()}` });
       await load();
     } catch (e) {
@@ -186,9 +192,17 @@ export function ChargesScreen({ session }: { session: Session }) {
     }
   }
 
-  const symbolOf = (mint: string | null) => (mint === null ? "SOL" : mint === USDT_MINT.toBase58() ? USDT_SYMBOL : short(mint));
-  const amountOld = (c: StoredCharge) => (isOldCharge(c) ? `${formatUnits(BigInt(c.amount), c.mint === null ? SOL_DECIMALS : c.decimals)} ${symbolOf(c.mint)}` : "");
-  const amountOf = (s: Exclude<ChargeState, { state: "none" }>) => `${formatUnits(s.amount, USDT_DECIMALS)} ${symbolOf(s.mint.toBase58())}`;
+  // Old (store-only) records: SOL or a token with the decimals stored then; a mint outside the allowlist is not named as a currency.
+  const amountOld = (c: StoredCharge) => {
+    if (!isOldCharge(c)) return "";
+    if (c.mint === null) return `${formatAmount(BigInt(c.amount), SOL_DECIMALS, lang)} SOL`;
+    const currency = currencyOfMint(c.mint);
+    return currency ? formatMoney(BigInt(c.amount), c.decimals, currency, lang) : t.charges.notAccepted;
+  };
+  const amountOf = (s: Exclude<ChargeState, { state: "none" }>, decimals: number | null) => {
+    const currency = currencyOfMint(s.mint);
+    return currency && decimals !== null ? formatMoney(s.amount, decimals, currency, lang) : t.charges.notAccepted;
+  };
   const date = (sec: number) => new Date(sec * 1000).toLocaleString(lang === "pt" ? "pt-BR" : "en-US");
 
   return (
@@ -254,7 +268,7 @@ export function ChargesScreen({ session }: { session: Session }) {
                       </Notice>
                     </div>
                     <div className="mt-3 flex flex-wrap gap-2">
-                      {c.mint === USDT_MINT.toBase58() ? (
+                      {c.mint !== null && currencyOfMint(c.mint) ? (
                         <Button onClick={() => createAgain(c)} busy={busy === c.reference} disabled={busy !== null} data-testid="charge-create-again">
                           {t.charges.createAgain}
                         </Button>
@@ -276,7 +290,7 @@ export function ChargesScreen({ session }: { session: Session }) {
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
                       <p className="text-lg font-semibold">
-                        <Mono>{s && s.state !== "none" ? amountOf(s) : "…"}</Mono>
+                        <Mono data-testid="charge-amount-text">{s && s.state !== "none" && row !== "error" && row ? amountOf(s, row.decimals) : "…"}</Mono>
                       </p>
                       {row && row !== "error" && !row.labelOk ? (
                         <p className="text-sm text-text-secondary" data-testid="charge-label-mismatch">{t.charges.labelMismatch}</p>

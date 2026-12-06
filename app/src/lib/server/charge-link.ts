@@ -9,6 +9,7 @@ import { PublicKey } from "@solana/web3.js";
 import { DISC, SIZE, decodeAlias } from "../accounts.ts";
 import { base58Encode } from "../bytes.ts";
 import { chargeState } from "../charge-chain.ts";
+import { readMintMeta } from "../currencies.ts";
 import { isOldCharge } from "../charges.ts";
 import { chargeLinkStatus, chargeLinkView, isReference, type ChargeLinkHandoff, type ChargeLinkKind } from "../charge-link.ts";
 import { en } from "../i18n/en.ts";
@@ -43,7 +44,7 @@ export async function resolveChargeLink(request: Request, reference: string): Pr
     if (!stored) return { kind: "missing" };
     await ensureDevnet();
     const state = isOldCharge(stored) ? null : await chargeState(serverConnection(), new PublicKey(stored.wallet), new PublicKey(reference));
-    const view = await chargeLinkView(stored, state);
+    const view = await chargeLinkView(stored, state, (mint) => readMintMeta(serverConnection(), mint));
     if (view.kind !== "open") return { kind: view.kind };
     // The payment key is a name for the recipient read from the chain; without it the page shows the address.
     const alias = await aliasOf(new PublicKey(view.wallet)).catch(() => null);
@@ -70,12 +71,12 @@ export function closedPage(kind: Exclude<ChargeLinkKind, "open">, lang: "en" | "
     revoked: [t.revokedTitle, t.revokedText],
     missing: [t.missingTitle, t.missingText],
     old: [t.oldTitle, t.oldText],
-    "not-usdt": [t.notUsdtTitle, t.notUsdtText],
+    "not-accepted": [t.notAcceptedTitle, t.notAcceptedText],
     "rate-limited": [t.rateLimitedTitle, t.rateLimitedText],
     unavailable: [t.unavailableTitle, t.unavailableText],
     "store-missing": [t.unavailableTitle, t.unavailableText],
   }[kind];
-  const tone = kind === "paid" ? "#16c784" : kind === "revoked" || kind === "old" || kind === "not-usdt" ? "#f6465d" : "#f0b90b";
+  const tone = kind === "paid" ? "#16c784" : kind === "revoked" || kind === "old" || kind === "not-accepted" ? "#f6465d" : "#f0b90b";
   const html = `<!doctype html>
 <html lang="${lang === "pt" ? "pt-BR" : "en"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
 <title>${esc(title)} · Niara Wallet</title>

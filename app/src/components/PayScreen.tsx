@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AtSign, ClipboardPaste, ScanLine, Users } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
-import { SOL_DECIMALS, USDT_MINT, USDT_SYMBOL } from "@/lib/config";
+import { SOL_DECIMALS } from "@/lib/config";
+import { chargeCurrencies, currencyOfCode, currencyOfMint, type CurrencyCode } from "@/lib/currencies";
 import { aliasesOf, fetchBalances, fetchMint, resolveAlias, connection, type TokenMeta } from "@/lib/chain";
 import { errorText } from "@/lib/error-text";
 import { associatedTokenAddress, decodeTokenAccount } from "@/lib/spl";
@@ -39,15 +40,32 @@ interface Draft {
 
 function symbolOf(token: TokenMeta | null): string {
   if (!token) return "SOL";
-  return token.mint.equals(USDT_MINT) ? USDT_SYMBOL : short(token.mint.toBase58());
+  return currencyOfMint(token.mint)?.code ?? short(token.mint.toBase58());
 }
+
+/** SOL, or the mint of an allowlisted currency (lib/currencies.ts). */
+function assetMint(asset: CurrencyCode | "SOL") {
+  return asset === "SOL" ? undefined : currencyOfCode(asset)?.mint;
+}
+
+/** The assets a payment to a payment key or contact can be in: the allowlisted currencies (USDT and USDC first), then SOL. */
+const assetOptions = [
+  ...chargeCurrencies().map((c) => (
+    <option key={c.code} value={c.code}>
+      {c.code}
+    </option>
+  )),
+  <option key="SOL" value="SOL">
+    SOL
+  </option>,
+];
 
 export function PayScreen({ session }: { session: Session }) {
   const { t } = useI18n();
   const [tab, setTab] = useState<Tab>("paste");
   const [link, setLink] = useState("");
   const [aliasInput, setAliasInput] = useState("");
-  const [aliasAsset, setAliasAsset] = useState<"USDT" | "SOL">("USDT");
+  const [aliasAsset, setAliasAsset] = useState<CurrencyCode | "SOL">("USDT");
   const [draft, setDraft] = useState<Draft | null>(null);
   const [amountInput, setAmountInput] = useState("");
   const [balance, setBalance] = useState<bigint | null>(null);
@@ -60,7 +78,7 @@ export function PayScreen({ session }: { session: Session }) {
   /** The owner's verified contacts (null: not loaded; "session": the charges session must be opened first). */
   const [contacts, setContacts] = useState<Contact[] | "session" | null>(null);
   const [contactId, setContactId] = useState("");
-  const [contactAsset, setContactAsset] = useState<"USDT" | "SOL">("USDT");
+  const [contactAsset, setContactAsset] = useState<CurrencyCode | "SOL">("USDT");
   const [contactBlocked, setContactBlocked] = useState<"alias-changed" | "alias-gone" | null>(null);
 
   // A charge carries a reference AND a fixed amount. A Niara charge lives on-chain: the charge
@@ -220,7 +238,7 @@ export function PayScreen({ session }: { session: Session }) {
         return;
       }
     }
-    await openRequest({ recipient: new PublicKey(c.address), references: [], splToken: contactAsset === "USDT" ? USDT_MINT : undefined }, c.kind === "alias" ? c.target : null, c.name);
+    await openRequest({ recipient: new PublicKey(c.address), references: [], splToken: assetMint(contactAsset) }, c.kind === "alias" ? c.target : null, c.name);
   }
 
   function readLink(text: string) {
@@ -256,7 +274,7 @@ export function PayScreen({ session }: { session: Session }) {
       setError(t.pay.aliasNotFound);
       return;
     }
-    openRequest({ recipient: a.wallet, references: [], splToken: aliasAsset === "USDT" ? USDT_MINT : undefined }, handle);
+    openRequest({ recipient: a.wallet, references: [], splToken: assetMint(aliasAsset) }, handle);
   }
 
   // Balance of the asset being paid.
@@ -405,13 +423,12 @@ export function PayScreen({ session }: { session: Session }) {
                 />
                 <select
                   value={aliasAsset}
-                  onChange={(e) => setAliasAsset(e.target.value as "USDT" | "SOL")}
+                  onChange={(e) => setAliasAsset(e.target.value as CurrencyCode | "SOL")}
                   className="rounded-md border border-border bg-bg-base px-3 text-text-primary"
                   aria-label={t.common.token}
                   data-testid="pay-alias-asset"
                 >
-                  <option value="USDT">USDT</option>
-                  <option value="SOL">SOL</option>
+                  {assetOptions}
                 </select>
               </div>
               <Button type="submit" disabled={aliasInput.trim().length < 3} data-testid="pay-alias-find">
@@ -464,13 +481,12 @@ export function PayScreen({ session }: { session: Session }) {
                     </select>
                     <select
                       value={contactAsset}
-                      onChange={(e) => setContactAsset(e.target.value as "USDT" | "SOL")}
+                      onChange={(e) => setContactAsset(e.target.value as CurrencyCode | "SOL")}
                       className="rounded-md border border-border bg-bg-base px-3 text-text-primary"
                       aria-label={t.common.token}
                       data-testid="pay-contact-asset"
                     >
-                      <option value="USDT">USDT</option>
-                      <option value="SOL">SOL</option>
+                      {assetOptions}
                     </select>
                   </div>
                   <Button type="submit" disabled={!contactId} data-testid="pay-contact-use">

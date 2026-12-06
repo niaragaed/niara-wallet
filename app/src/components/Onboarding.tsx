@@ -2,8 +2,9 @@
 
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { Fingerprint, KeyRound, ShieldCheck } from "lucide-react";
-import { CONFIGURED_ORIGINS, USDT_MINT, rpIdForHost } from "@/lib/config";
-import { fetchWallet, relay, relayerPubkey, resolveAlias, usdtMeta } from "@/lib/chain";
+import { CONFIGURED_ORIGINS, rpIdForHost } from "@/lib/config";
+import { defaultCurrency } from "@/lib/currencies";
+import { fetchMint, fetchWallet, relay, relayerPubkey, resolveAlias } from "@/lib/chain";
 import { aliasWarning } from "@/lib/alias-warning";
 import { equalBytes } from "@/lib/bytes";
 import { errorText } from "@/lib/error-text";
@@ -79,10 +80,10 @@ export function Onboarding() {
       const pk = await createPasskey(host.rpId, name.trim() || t.onboarding.namePlaceholder);
       setStep("wallet");
       const wallet = await walletPda(pk.pubkey);
-      const [payer, usdt] = await Promise.all([relayerPubkey(), usdtMeta()]);
+      const [payer, usdt] = await Promise.all([relayerPubkey(), fetchMint(defaultCurrency().mint)]);
       const sig = await relay([
         await createWalletIx({ payer, passkey: { pubkey: pk.pubkey, credentialIdHash: pk.credentialIdHash } }),
-        createAtaIdempotentIx({ payer, owner: wallet, mint: USDT_MINT, tokenProgram: usdt.tokenProgram }),
+        createAtaIdempotentIx({ payer, owner: wallet, mint: usdt.mint, tokenProgram: usdt.tokenProgram }),
       ]);
       // Kept pending until the payment key step is done or skipped. If the tab
       // closes now, "I already have a wallet" finds it again from the passkey.

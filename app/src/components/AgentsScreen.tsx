@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Bot, Plus } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
-import { USDT_MINT, USDT_SYMBOL } from "@/lib/config";
+import { chargeCurrencies, currencyOfCode, currencyOfMint, type CurrencyCode } from "@/lib/currencies";
 import { agentsOf, connection, fetchMint, resolveAlias, type AgentEntry } from "@/lib/chain";
 import { aliasWarning } from "@/lib/alias-warning";
 import { fetchAgentNames, setAgentName } from "@/lib/charges-client";
@@ -26,7 +26,8 @@ const EXPIRY_DAYS = [1, 7, 30, 90];
 interface FormState {
   editing: PublicKey | null;
   agent: string;
-  mintChoice: "usdt" | "custom";
+  /** An allowlisted currency, or a custom mint (the policy is per mint, any token). */
+  mintChoice: CurrencyCode | "custom";
   customMint: string;
   perPayment: string;
   dailyCap: string;
@@ -37,7 +38,7 @@ interface FormState {
 const emptyForm: FormState = {
   editing: null,
   agent: "",
-  mintChoice: "usdt",
+  mintChoice: "USDT",
   customMint: "",
   perPayment: "",
   dailyCap: "",
@@ -144,19 +145,19 @@ export function AgentsScreen({ session }: { session: Session }) {
     };
   }, [fetchAgents, t]);
 
-  const symbol = (mint: PublicKey) => (mint.equals(USDT_MINT) ? USDT_SYMBOL : short(mint.toBase58()));
+  const symbol = (mint: PublicKey) => currencyOfMint(mint)?.code ?? short(mint.toBase58());
   const fmt = (mint: PublicKey, v: bigint) => `${formatUnits(v, decimals.get(mint.toBase58()) ?? 0)} ${symbol(mint)}`;
   const date = (sec: bigint) => new Date(Number(sec) * 1000).toLocaleString(lang === "pt" ? "pt-BR" : "en-US");
 
   function edit(a: AgentEntry) {
     const m = a.policy.mints[0]!;
     const d = decimals.get(m.mint.toBase58()) ?? 0;
-    const isUsdt = m.mint.equals(USDT_MINT);
+    const listed = currencyOfMint(m.mint);
     setForm({
       editing: a.policy.agent,
       agent: a.policy.agent.toBase58(),
-      mintChoice: isUsdt ? "usdt" : "custom",
-      customMint: isUsdt ? "" : m.mint.toBase58(),
+      mintChoice: listed ? listed.code : "custom",
+      customMint: listed ? "" : m.mint.toBase58(),
       perPayment: formatUnits(m.maxPerPayment, d).replace(/,/g, ""),
       dailyCap: formatUnits(m.dailyCap, d).replace(/,/g, ""),
       recipients: a.policy.recipients.map((r) => r.toBase58()).join("\n"),
@@ -174,7 +175,7 @@ export function AgentsScreen({ session }: { session: Session }) {
     const agent = parseKey(form.agent);
     if (!agent) return setError(t.agents.invalidKey);
     if (!form.editing && !PublicKey.isOnCurve(agent.toBytes())) return setError(t.agents.offCurve);
-    const mint = form.mintChoice === "usdt" ? USDT_MINT : parseKey(form.customMint);
+    const mint = form.mintChoice === "custom" ? parseKey(form.customMint) : (currencyOfCode(form.mintChoice)?.mint ?? null);
     if (!mint) return setError(t.agents.invalidKey);
 
     setBusy("save");
@@ -280,10 +281,14 @@ export function AgentsScreen({ session }: { session: Session }) {
             <Field label={t.agents.mint}>
               <select
                 value={form.mintChoice}
-                onChange={(e) => setForm({ ...form, mintChoice: e.target.value as "usdt" | "custom" })}
+                onChange={(e) => setForm({ ...form, mintChoice: e.target.value as FormState["mintChoice"] })}
                 className="w-full rounded-md border border-border bg-bg-base px-3 py-2.5 text-text-primary"
               >
-                <option value="usdt">USDT (test)</option>
+                {chargeCurrencies().map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.name}
+                  </option>
+                ))}
                 <option value="custom">{t.agents.customMint}</option>
               </select>
             </Field>

@@ -1,6 +1,6 @@
 # Security policy
 
-Niara Wallet runs on **Solana devnet only** today, with a test USDT that has no value. It has
+Niara Wallet runs on **Solana devnet only** today, with test stablecoins that have no value. It has
 **not been audited**. Do not use it with real funds. What has to change before mainnet is listed
 in [docs/pre-mainnet-checklist.md](docs/pre-mainnet-checklist.md).
 
@@ -28,6 +28,12 @@ In scope:
   `62hYjowYhyhzWNTxMeoNi4fzABn6LaS3qvGeCfitXYSA`): passkey (WebAuthn / secp256r1) verification,
   the owner actions, the approval threshold and daily allowances, agent limits, payment aliases,
   on-chain charges and charges session keys.
+- **The charge currency allowlist** (`app/src/lib/currencies.ts`): one list per cluster, the only
+  way a token becomes chargeable. It replaces the old "charges only in USDT" rule. A charge, a
+  `/api/pay` transaction, a send through `/api/rpc` or a `/c/` page in a token outside the list,
+  a token program other than the mint account's owner, or an amount above the currency's limit,
+  is a finding. The mainnet entries are data only, each copied from the issuer's page cited next
+  to it; a mainnet mint used on devnet is a finding too.
 - **The web app** (`app/`, served at https://wallet.niaraglobal.com on devnet): the relayer
   (`/api/relay`), `/api/pay`, the RPC proxy, the charge list (on-chain charges; the store keeps labels),
   approval and multi-device links, short links, and what the pages show before a passkey signs.
@@ -37,7 +43,7 @@ In scope:
 Out of scope:
 
 - anything that needs a compromised device, passkey provider or operating system;
-- the test USDT and the faucet having no value (they are devnet test assets by design);
+- the devnet test tokens and the faucet having no value (they are devnet test assets by design);
 - denial of service by volume against the public devnet RPC or the hosting provider;
 - findings in third-party services (Solana devnet, Upstash, Vercel) themselves: report those to
   their owners.

@@ -37,13 +37,13 @@ test("parseTarget rejects everything else", () => {
 });
 
 test("parseAsset", () => {
-  assert.deepEqual(parseAsset("sol", USDT), { kind: "sol" });
-  assert.deepEqual(parseAsset(" SOL ", USDT), { kind: "sol" });
-  assert.ok(parseAsset("usdt", USDT).kind === "token");
+  assert.deepEqual(parseAsset("sol"), { kind: "sol" });
+  assert.deepEqual(parseAsset(" SOL "), { kind: "sol" });
+  assert.ok(parseAsset("usdt").kind === "token");
   const other = Keypair.generate().publicKey;
-  const t = parseAsset(other.toBase58(), USDT);
+  const t = parseAsset(other.toBase58());
   assert.ok(t.kind === "token" && t.mint.equals(other));
-  assert.throws(() => parseAsset("dollars", USDT), TargetError);
+  assert.throws(() => parseAsset("dollars"), TargetError);
 });
 
 test("normalizeAmount", () => {
@@ -56,27 +56,27 @@ test("normalizeAmount", () => {
 });
 
 test("buildIntent: alias or address means USDT unless told otherwise", () => {
-  const i = buildIntent({ target: "maria", amount: "5" }, USDT);
+  const i = buildIntent({ target: "maria", amount: "5" });
   assert.ok(i.asset.kind === "token" && i.asset.mint.equals(USDT) && i.reference === null);
-  const s = buildIntent({ target: alice.toBase58(), amount: 1, mint: "SOL" }, USDT);
+  const s = buildIntent({ target: alice.toBase58(), amount: 1, mint: "SOL" });
   assert.equal(s.asset.kind, "sol");
   assert.equal(s.amount, "1");
 });
 
 test("buildIntent: a link supplies the asset and the reference", () => {
-  const token = buildIntent({ target: `solana:${alice.toBase58()}?amount=3&spl-token=${USDT.toBase58()}&reference=${ref.toBase58()}`, amount: "3.00" }, USDT);
+  const token = buildIntent({ target: `solana:${alice.toBase58()}?amount=3&spl-token=${USDT.toBase58()}&reference=${ref.toBase58()}`, amount: "3.00" });
   assert.ok(token.asset.kind === "token" && token.asset.mint.equals(USDT));
   assert.ok(token.reference?.equals(ref));
   // No spl-token in the link means SOL (Solana Pay), never silently USDT.
-  const sol = buildIntent({ target: `solana:${alice.toBase58()}?amount=0.5`, amount: "0.5" }, USDT);
+  const sol = buildIntent({ target: `solana:${alice.toBase58()}?amount=0.5`, amount: "0.5" });
   assert.equal(sol.asset.kind, "sol");
   // A link without an amount takes the argument.
-  assert.equal(buildIntent({ target: `solana:${alice.toBase58()}`, amount: "2", mint: "SOL" }, USDT).amount, "2");
+  assert.equal(buildIntent({ target: `solana:${alice.toBase58()}`, amount: "2", mint: "SOL" }).amount, "2");
 });
 
 test("buildIntent: a link that disagrees with the arguments is refused", () => {
   const url = `solana:${alice.toBase58()}?amount=3&spl-token=${USDT.toBase58()}`;
-  assert.throws(() => buildIntent({ target: url, amount: "30" }, USDT), /link asks for 3/);
-  assert.throws(() => buildIntent({ target: url, amount: "3", mint: "SOL" }, USDT), /does not match the asset/);
-  assert.throws(() => buildIntent({ target: `solana:${alice.toBase58()}?amount=1`, amount: "1", mint: "USDT" }, USDT), /does not match the asset/);
+  assert.throws(() => buildIntent({ target: url, amount: "30" }), /link asks for 3/);
+  assert.throws(() => buildIntent({ target: url, amount: "3", mint: "SOL" }), /does not match the asset/);
+  assert.throws(() => buildIntent({ target: `solana:${alice.toBase58()}?amount=1`, amount: "1", mint: "USDT" }), /does not match the asset/);
 });

@@ -600,13 +600,17 @@ one) is open (M2).
 | CD1 | Card: what an escrow hold and release looks like per merchant authorization (amount, expiry, partial capture) | §15.4 | open | code (after legal audit) |
 | T1 | Whether to build a Tempo version, and when | §15.5 | open | founder |
 | T2 | Every Tempo protocol detail in §15.5 | §15.5 | to confirm against docs.tempo.xyz before building | code |
+| CC1 | Charge currencies: one allowlist per cluster; USDT and USDC the defaults, EURC, EURCV and BRS also; BRLA out until its issuer publishes an official Solana mint; replaces "charges only in USDT" | §15.7 | **decided** (founder, 2026-12-05) / built | founder |
+| CC2 | Niara's own fees: USDT preferred, USDC accepted | §15.7 | **decided** (founder, 2026-12-05) | founder |
+| CC3 | Per-currency charge limits, configurable: USD 10,000; EUR 9,000; BRL 50,000 by default | §15.7 | **decided** (founder, 2026-12-05) / built | founder |
 
 ---
 
 ## 15. Addendum, 2026-12-01: founder decisions
 
-Decided by the founder on 2026-12-01. These are decisions and designs; only on-chain charges
-(§15.1, §15.6) are built, and on devnet since 2026-12-04.
+Decided by the founder on 2026-12-01 (§15.7 on 2026-12-05). These are decisions and designs; only
+on-chain charges (§15.1, §15.6) and their currencies (§15.7) are built, and on devnet since
+2026-12-04.
 
 ### 15.1 On-chain charges (decided)
 
@@ -861,3 +865,47 @@ agent connector always generate a fresh reference.
 **Decided here:** OC1 (whoever signs as payer pays the rent of an agent's charge, normally the agent
 itself, and gets it back on pay or revoke); OC2 (seeds `["charge", wallet, reference]`); OC3 (old
 records are shown as old and are not payable).
+
+### 15.7 Charge currencies (W4, decided 2026-12-05)
+
+**Decision (founder).** Charges are no longer USDT only. The rule "charges only in USDT" is
+replaced by **one allowlist per cluster**, in one module (`app/src/lib/currencies.ts`), which every
+path reads: charge creation (the app, the MCP connector and its agent), `/api/pay`, the `/api/rpc`
+send policy (`app/src/lib/rpc/send-policy.ts`), the payment proof (`app/src/lib/payment-proof.ts`),
+the `/c/` page, the owner's charge screen and the Home balances. Nothing outside the allowlist is
+chargeable, payable as a charge, or shown as a charge currency.
+
+- **Currencies.** USDT and USDC are the defaults, shown first. EURC, EURCV and BRS are also
+  accepted ("Other currencies"). BRLA stays out until its issuer publishes an official Solana mint.
+- **Niara's own fees:** USDT preferred, USDC accepted. No path charges a Niara fee yet; the
+  settlement delegation (§4) stays in USDT.
+- **Deposits.** A plain transfer, or an exchange withdrawal, to a wallet is a deposit and never
+  closes a charge, in any currency: a charge is paid only by `pay_charge` (or `PayCharge`,
+  `agent_pay_charge`), which closes the charge account (§15.1).
+- **Mainnet entries are data only.** Each mint is copied from the issuer's own page, cited next to
+  the entry; an entry with no issuer page is left out. They are never used on devnet (the app and
+  the connector refuse any genesis but devnet's), and a test checks that no mainnet mint is in the
+  devnet list.
+
+  | Code | Fiat | Mainnet mint | Issuer page |
+  |---|---|---|---|
+  | USDT | USD | `Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB` | Tether, https://tether.to/en/supported-protocols/ |
+  | USDC | USD | `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v` | Circle, https://developers.circle.com/stablecoins/usdc-contract-addresses |
+  | EURC | EUR | `HzwqbKZw8HxMN6bF2yFZNrht3c2iXXzpKcFu7uBEDKtr` | Circle, https://developers.circle.com/stablecoins/eurc-contract-addresses |
+  | EURCV | EUR | `DghpMkatCiUsofbTmid3M3kAbDTPqDwKiYHnudXeGG52` | SG-FORGE, https://www.sgforge.com/product/coinvertible/ |
+  | BRS | BRL | `BRSxQRUaGswjLs7ewcH7uXj3r7SgmfKSSLLXyCKHZtUo` | Nora Finance, https://www.nora.finance/brs |
+
+- **Devnet entries** are test tokens with no value: USDT is the Exchange's mock USDT
+  (Token-2022).
+- **Both token programs.** The token program is read from the mint account's owner (SPL Token or
+  Token-2022) at every use, never assumed. The send policy checks that the token program a
+  transaction names is the mint's owner; the payment proof checks the token program of the
+  credited balance. The program already accepts a mint of either (`check_mint`,
+  `mint::token_program = token_program`) and is not changed.
+- **Decimals come from the mint** account, never from the allowlist.
+- **Per-currency limits** replace `MAX_PAY_USDT`, in each currency's own units, configurable
+  (`NEXT_PUBLIC_CHARGE_LIMIT_USD`, `_EUR`, `_BRL`; public, since the browser checks them too).
+  Defaults: USD 10,000; EUR 9,000; BRL 50,000. `/api/pay`, the app and the connector refuse a
+  charge above its currency's limit.
+- **Agents.** The MCP `create_charge` takes a `currency` (default USDT); an agent's per-payment
+  maximum and daily cap stay per mint, as the program keeps them.

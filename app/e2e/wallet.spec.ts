@@ -126,7 +126,7 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   expect(iconRes.headers.get("content-type")).toBe("image/png");
   const noUsdt = await fetch(payApi, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ account: Keypair.generate().publicKey.toBase58() }) });
   expect(noUsdt.status).toBe(400);
-  expect((await noUsdt.json()).error).toBe("no-usdt");
+  expect((await noUsdt.json()).error).toBe("no-token");
 
   await a.goto("/pay");
   await a.getByTestId("pay-link").fill(chargeUrl);

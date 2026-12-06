@@ -7,7 +7,8 @@
 // signed decimals are not the mint's on-chain decimals. The agent's note is shown as unverified text.
 import { useEffect, useMemo, useState } from "react";
 import { Bot, ShieldAlert } from "lucide-react";
-import { SOL_DECIMALS, USDT_MINT, USDT_SYMBOL } from "@/lib/config";
+import { SOL_DECIMALS } from "@/lib/config";
+import { currencyOfMint } from "@/lib/currencies";
 import { aliasesOf, connection, fetchMint } from "@/lib/chain";
 import { decodeAgentPolicy } from "@/lib/accounts";
 import { buildApprovalView, checkDecimals, mintsOf, type ApprovalView } from "@/lib/approval-view";
@@ -119,7 +120,7 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
     };
   }, [proposal, session, planRound, t]);
 
-  const symbol = (mint: PublicKey) => (mint.equals(USDT_MINT) ? USDT_SYMBOL : short(mint.toBase58()));
+  const symbol = (mint: PublicKey) => currencyOfMint(mint)?.code ?? short(mint.toBase58());
   const date = (sec: bigint) => new Date(Number(sec) * 1000).toLocaleString(lang === "pt" ? "pt-BR" : "en-US");
 
   async function approve() {

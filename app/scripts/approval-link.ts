@@ -1,20 +1,22 @@
 // For agents: builds an approval link (/approve#a=...) asking the wallet owner
-// to approve a test USDT payment the agent's limits do not allow. The agent
-// signs the request with its own key, locally; the owner then signs the
-// payment with the passkey in the app.
+// to approve a payment in an allowlisted currency (src/lib/currencies.ts) that
+// the agent's limits do not allow. The agent signs the request with its own
+// key, locally; the owner then signs the payment with the passkey in the app.
+// The mint's decimals are read from devnet (--url).
 //
 //   node app/scripts/approval-link.ts <agent-keypair.json> --wallet <wallet> --to <recipient wallet>
-//        --usdt <amount> [--note "why"] [--reference <pubkey>] [--ttl 3600] [--base https://wallet.niaraglobal.com]
+//        --amount <amount> [--currency USDT] [--note "why"] [--reference <pubkey>] [--ttl 3600]
+//        [--base https://wallet.niaraglobal.com] [--url https://api.devnet.solana.com]
 import { readFileSync } from "node:fs";
-import { Keypair, PublicKey } from "@solana/web3.js";
+import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import { encodeProposal } from "../src/lib/approval.ts";
-import { USDT_DECIMALS, USDT_MINT } from "../src/lib/config.ts";
+import { currencyOfCode, readMintMeta } from "../src/lib/currencies.ts";
 import { toBaseUnits } from "../src/lib/units.ts";
 
 function usage(msg?: string): never {
   if (msg) console.error(`error: ${msg}`);
   console.error(
-    "usage: node app/scripts/approval-link.ts <agent-keypair.json> --wallet <wallet> --to <recipient> --usdt <amount> [--note text] [--reference key] [--ttl seconds] [--base url]",
+    "usage: node app/scripts/approval-link.ts <agent-keypair.json> --wallet <wallet> --to <recipient> --amount <amount> [--currency USDT] [--note text] [--reference key] [--ttl seconds] [--base url] [--url rpc]",
   );
   process.exit(2);
 }
@@ -27,7 +29,9 @@ for (let i = 0; i < argv.length; i++) {
   if (a.startsWith("--")) opts[a.slice(2)] = argv[++i] ?? usage(`${a} needs a value`);
   else keypairPath = a;
 }
-if (!keypairPath || !opts.wallet || !opts.to || !opts.usdt) usage("missing arguments");
+if (!keypairPath || !opts.wallet || !opts.to || !opts.amount) usage("missing arguments");
+const currency = currencyOfCode(opts.currency ?? "USDT") ?? usage(`--currency must be one of the allowlisted currencies`);
+const meta = await readMintMeta(new Connection(opts.url ?? "https://api.devnet.solana.com", "confirmed"), currency.mint);
 
 const raw = JSON.parse(readFileSync(keypairPath, "utf8")) as number[];
 const agent = Keypair.fromSecretKey(Uint8Array.from(raw));
@@ -38,10 +42,10 @@ const a = encodeProposal(
     agent: agent.publicKey,
     action: {
       kind: "transferToken",
-      mint: USDT_MINT,
+      mint: currency.mint,
       recipient: new PublicKey(opts.to),
-      amount: toBaseUnits(opts.usdt, USDT_DECIMALS),
-      decimals: USDT_DECIMALS,
+      amount: toBaseUnits(opts.amount, meta.decimals),
+      decimals: meta.decimals,
       reference: opts.reference ? new PublicKey(opts.reference) : null,
     },
     expiresAt: BigInt(Math.floor(Date.now() / 1000) + ttl),

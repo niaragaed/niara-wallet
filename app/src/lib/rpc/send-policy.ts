@@ -7,17 +7,20 @@
 //   3. instructions: up to two leading ComputeBudget instructions (SetComputeUnitLimit <= 400,000
 //      units, SetComputeUnitPrice <= 500,000 micro-lamports per unit: at most 0.0002 SOL of
 //      priority fee), each at most once, nothing else of that program; then the idempotent
-//      create of the recipient's USDT account (ATA program, data [1]); then pay_charge
+//      create of the recipient's token account (ATA program, data [1]); then pay_charge
 //      (niara_wallet program, discriminator + u64); nothing after it;
-//   4. accounts: the create's payer is the fee payer, its mint is the allowlisted USDT mint, its
-//      token program is Token or Token-2022, its account is the recipient's ATA; pay_charge's
-//      payer is the fee payer and the only signer, its charge is the PDA of (recipient, reference),
-//      its mint is USDT, source is the payer's ATA, destination the recipient's ATA, and the
-//      program, event authority and token program are the real ones;
-//   5. (on chain, checkChargeOnChain) the charge account exists, is open, and its mint, amount and
-//      rent payer are the ones the transaction carries.
+//   4. accounts: the create's payer is the fee payer, its mint is in the charge allowlist
+//      (currencies.ts: every allowlisted mint passes, nothing else does), its token program is
+//      Token or Token-2022, its account is the recipient's ATA; pay_charge's payer is the fee payer
+//      and the only signer, its charge is the PDA of (recipient, reference), its mint is the same
+//      mint, source is the payer's ATA, destination the recipient's ATA, and the program, event
+//      authority and token program are the real ones;
+//   5. (on chain, checkChargeOnChain) the mint account's owner is the token program the
+//      transaction names (read, never assumed), and the charge account exists, is open, and its
+//      mint, amount and rent payer are the ones the transaction carries.
 import { PublicKey, SystemProgram, Transaction, type TransactionInstruction } from "@solana/web3.js";
-import { ATA_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, USDT_MINT } from "../config.ts";
+import { ATA_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "../config.ts";
+import { NotAMintError, isChargeMint, readMintMeta } from "../currencies.ts";
 import { chargePda, eventAuthority, PROGRAM_ID } from "../niara.ts";
 import { associatedTokenAddress } from "../spl.ts";
 import { payChargeAmount, payChargeShape } from "../pay-shape.ts";
@@ -36,6 +39,10 @@ export interface PaySend {
   wallet: PublicKey;
   reference: PublicKey;
   charge: PublicKey;
+  /** An allowlisted charge mint. */
+  mint: PublicKey;
+  /** The token program the transaction names; checked against the mint account's owner on chain. */
+  tokenProgram: PublicKey;
   amount: bigint;
   rentPayer: PublicKey;
 }
@@ -97,16 +104,17 @@ export function inspectPaySend(base64: unknown): Inspected {
   if (!tokenProgram.equals(TOKEN_PROGRAM_ID) && !tokenProgram.equals(TOKEN_2022_PROGRAM_ID)) return no("the token program is not a token program");
   const wallet = create.keys[2]!.pubkey;
   const reference = pay.keys[6]!.pubkey;
-  const destination = associatedTokenAddress(wallet, USDT_MINT, tokenProgram);
+  const mint = create.keys[3]!.pubkey;
+  if (!isChargeMint(mint)) return no("the token is not one of the accepted charge currencies");
+  const destination = associatedTokenAddress(wallet, mint, tokenProgram);
   const accounts: [PublicKey, PublicKey][] = [
     [create.keys[0]!.pubkey, payer],
     [create.keys[1]!.pubkey, destination],
-    [create.keys[3]!.pubkey, USDT_MINT],
     [create.keys[4]!.pubkey, SystemProgram.programId],
     [pay.keys[0]!.pubkey, payer],
     [pay.keys[1]!.pubkey, chargePda(wallet, reference)],
-    [pay.keys[3]!.pubkey, USDT_MINT],
-    [pay.keys[4]!.pubkey, associatedTokenAddress(payer, USDT_MINT, tokenProgram)],
+    [pay.keys[3]!.pubkey, mint],
+    [pay.keys[4]!.pubkey, associatedTokenAddress(payer, mint, tokenProgram)],
     [pay.keys[5]!.pubkey, destination],
     [pay.keys[7]!.pubkey, tokenProgram],
     [pay.keys[8]!.pubkey, eventAuthority()],
@@ -116,16 +124,26 @@ export function inspectPaySend(base64: unknown): Inspected {
   if (!create.programId.equals(ATA_PROGRAM_ID) || pay.keys.some((k, i) => k.isSigner !== (i === 0))) return no(NOT_A_PAYMENT);
 
   const amount = payChargeAmount(body as unknown as Transaction);
-  return { ok: true, send: { payer, wallet, reference, charge: pay.keys[1]!.pubkey, amount, rentPayer: pay.keys[2]!.pubkey } };
+  return { ok: true, send: { payer, wallet, reference, charge: pay.keys[1]!.pubkey, mint, tokenProgram, amount, rentPayer: pay.keys[2]!.pubkey } };
 }
 
 export type OnChain = { ok: true } | { ok: false; status: 409 | 400; message: string };
 
 /** Step 5. Throws when the RPC fails (the caller answers 503: a send is never forwarded unchecked). */
 export async function checkChargeOnChain(chain: Pick<ChargeSource, "getAccountInfo">, send: PaySend): Promise<OnChain> {
+  if (!isChargeMint(send.mint)) return { ok: false, status: 400, message: "The token is not one of the accepted charge currencies" };
+  let tokenProgram: PublicKey;
+  try {
+    tokenProgram = (await readMintMeta(chain, send.mint)).tokenProgram;
+  } catch (e) {
+    // Not a mint of either token program is a refusal; an RPC failure is thrown on (503).
+    if (e instanceof NotAMintError) return { ok: false, status: 400, message: "The charge token's mint was not found on this cluster" };
+    throw e;
+  }
+  if (!tokenProgram.equals(send.tokenProgram)) return { ok: false, status: 400, message: "The token program is not the one that owns the mint" };
   const charge = await readCharge(chain, send.wallet, send.reference);
   if (!charge) return { ok: false, status: 409, message: "This is not an open charge: it is paid, cancelled or does not exist" };
-  if (!charge.mint.equals(USDT_MINT) || charge.amount !== send.amount || !charge.rentPayer.equals(send.rentPayer)) {
+  if (!charge.mint.equals(send.mint) || charge.amount !== send.amount || !charge.rentPayer.equals(send.rentPayer)) {
     return { ok: false, status: 400, message: "The payment does not match the open charge (mint, amount or rent payer)" };
   }
   return { ok: true };

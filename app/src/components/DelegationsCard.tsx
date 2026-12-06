@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Handshake } from "lucide-react";
 import { configInfo, connection, fetchMint, relay } from "@/lib/chain";
-import { USDT_DECIMALS, USDT_MINT } from "@/lib/config";
+import { defaultCurrency } from "@/lib/currencies";
 import { fetchDelegations, type WalletDelegation } from "@/lib/delegations";
 import { errorText } from "@/lib/error-text";
 import { MAX_DELEGATION_SEC, expireDelegationIx, settlementAuthorities, type SettlementAuthority, type WalletAction } from "@/lib/niara";
@@ -24,16 +24,21 @@ import { Button, Card, Field, Input, Mono, Notice, TxLink, short } from "./ui";
 const MAX_DAYS = MAX_DELEGATION_SEC / 86_400;
 const nowSec = () => Math.floor(Date.now() / 1000);
 
-/** The wallet's delegation records and the cluster's allowlist. */
+/** Settlement (Niara's own fees and services): USDT, the preferred fee currency (lib/currencies.ts). */
+const SETTLEMENT_MINT = defaultCurrency().mint;
+
+/** The wallet's delegation records, the cluster's allowlist, and the settlement mint (decimals and token program from the chain). */
 async function loadDelegations(wallet: Session["wallet"]) {
   const { chainTag } = await configInfo();
-  return { authorities: settlementAuthorities(chainTag), list: await fetchDelegations(connection(), wallet, chainTag, nowSec()) };
+  const [list, token] = await Promise.all([fetchDelegations(connection(), wallet, chainTag, nowSec()), fetchMint(SETTLEMENT_MINT)]);
+  return { authorities: settlementAuthorities(chainTag), list, token };
 }
 
 export function DelegationsCard({ session }: { session: Session }) {
   const { t, lang } = useI18n();
   const [authorities, setAuthorities] = useState<readonly SettlementAuthority[]>([]);
   const [list, setList] = useState<WalletDelegation[] | null>(null);
+  const [token, setToken] = useState<Awaited<ReturnType<typeof fetchMint>> | null>(null);
   const [delegate, setDelegate] = useState("");
   const [amount, setAmount] = useState("");
   const [days, setDays] = useState("7");
@@ -49,6 +54,7 @@ export function DelegationsCard({ session }: { session: Session }) {
     setAuthorities(r.authorities);
     setDelegate((d) => d || (r.authorities[0]?.address.toBase58() ?? ""));
     setList(r.list);
+    setToken(r.token);
   }, []);
   const load = useCallback(async () => apply(await loadDelegations(session.wallet)), [apply, session.wallet]);
 
@@ -83,7 +89,7 @@ export function DelegationsCard({ session }: { session: Session }) {
   const daysOk = Number.isInteger(daysN) && daysN >= 1 && daysN <= MAX_DAYS;
   let units: bigint | null = null;
   try {
-    units = amount.trim() ? toBaseUnits(amount.trim(), USDT_DECIMALS) : null;
+    units = amount.trim() && token ? toBaseUnits(amount.trim(), token.decimals) : null;
   } catch {
     units = null;
   }
@@ -91,12 +97,11 @@ export function DelegationsCard({ session }: { session: Session }) {
   const ready = !!chosen && daysOk && units !== null && units > 0n;
 
   async function grant() {
-    if (!chosen || !daysOk || units === null || units <= 0n) return;
-    if (!window.confirm(t.settings.delegationWarning(chosen.name, formatUnits(units, USDT_DECIMALS), date(until)))) return;
-    const token = await fetchMint(USDT_MINT);
+    if (!chosen || !daysOk || units === null || units <= 0n || !token) return;
+    if (!window.confirm(t.settings.delegationWarning(chosen.name, formatUnits(units, token.decimals), date(until)))) return;
     const action: WalletAction = {
       kind: "approveDelegation",
-      tokenAccount: associatedTokenAddress(session.wallet, USDT_MINT, token.tokenProgram),
+      tokenAccount: associatedTokenAddress(session.wallet, token.mint, token.tokenProgram),
       delegate: chosen.address,
       amount: units,
       decimals: token.decimals,
@@ -104,7 +109,7 @@ export function DelegationsCard({ session }: { session: Session }) {
       expiresAt: BigInt(nowSec() + daysN * 86_400 - 60),
     };
     await run("grant", t.settings.delegationGranted, () =>
-      runOwnerAction(session, action, { accounts: { mint: USDT_MINT, tokenProgram: token.tokenProgram } }),
+      runOwnerAction(session, action, { accounts: { mint: token.mint, tokenProgram: token.tokenProgram } }),
     );
   }
 
@@ -157,7 +162,7 @@ export function DelegationsCard({ session }: { session: Session }) {
                   </span>
                   <span className="text-xs text-text-muted">
                     {d.status === "active"
-                      ? t.settings.delegationActive(formatUnits(d.left, USDT_DECIMALS), date(d.record.expiresAt))
+                      ? t.settings.delegationActive(token ? formatUnits(d.left, token.decimals) : "…", date(d.record.expiresAt))
                       : d.status === "expired"
                         ? t.settings.delegationExpired(date(d.record.expiresAt))
                         : t.settings.delegationUsed}
@@ -205,7 +210,7 @@ export function DelegationsCard({ session }: { session: Session }) {
             </Field>
             {ready && chosen ? (
               <Notice kind="warning">
-                <span data-testid="delegation-warning">{t.settings.delegationWarning(chosen.name, formatUnits(units!, USDT_DECIMALS), date(until))}</span>
+                <span data-testid="delegation-warning">{t.settings.delegationWarning(chosen.name, formatUnits(units!, token!.decimals), date(until))}</span>
               </Notice>
             ) : null}
             <Button onClick={() => void grant()} busy={busy === "grant"} disabled={!ready || !!busy} data-testid="delegation-grant">
