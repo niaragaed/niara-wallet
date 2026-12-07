@@ -15,7 +15,7 @@ import { PAY_ORIGIN } from "@/lib/pay-request";
 import { chargeBlock, paidSignatureOf, referenceMisused, type RefState } from "@/lib/approval-gate";
 import { verifyPayment } from "@/lib/payment-proof";
 import { ChargesApiError, fetchContacts, fetchPublicCharge, openChargesSession } from "@/lib/charges-client";
-import { contactCheck, type Contact } from "@/lib/contacts";
+import { contactCheck, type Contact, type ContactFields } from "@/lib/contacts";
 import { browserStore, addLocalContact, findContact, loadLocalContacts, validateNickname, type LocalContact } from "@/lib/local-contacts";
 import { chargeState } from "@/lib/charge-chain";
 import { formatUnits, toBaseUnits } from "@/lib/units";
@@ -23,6 +23,7 @@ import type { Session } from "@/lib/session";
 import { useI18n } from "./providers";
 import { QrScanner } from "./qr";
 import { AliasWarningNotice } from "./AliasWarning";
+import { ContactSearch } from "./ContactSearch";
 import { CosignPanel } from "./share";
 import { Button, Card, Input, Mono, Notice, PageTitle, Row, TxLink, short } from "./ui";
 
@@ -101,6 +102,13 @@ export function PayScreen({ session }: { session: Session }) {
     }, 0);
     return () => clearTimeout(id);
   }, [session.wallet]);
+
+  /** What the search offers: the contacts on this device, and the synced ones once they are loaded. */
+  const searchable: ContactFields[] = useMemo(() => {
+    const synced = Array.isArray(contacts) ? contacts : [];
+    const seen = new Set(localContacts.map((c) => `${c.kind}:${c.target}`));
+    return [...localContacts, ...synced.filter((c) => !seen.has(`${c.kind}:${c.target}`))];
+  }, [localContacts, contacts]);
 
   // A charge carries a reference AND a fixed amount. A Niara charge lives on-chain: the charge
   // account says whether it is open, and its closing event whether it was paid or cancelled (fails
@@ -243,11 +251,9 @@ export function PayScreen({ session }: { session: Session }) {
    * Pays a saved contact. A payment-key contact is resolved again now: if the key points to another
    * address than when it was saved (or to none), payment is blocked (contactCheck).
    */
-  async function payContact() {
+  async function payContact(c: ContactFields, asset: CurrencyCode | "SOL" = contactAsset) {
     setError(null);
     setContactBlocked(null);
-    const c = Array.isArray(contacts) ? contacts.find((x) => x.id === contactId) : undefined;
-    if (!c) return;
     if (c.kind === "alias") {
       let resolved: PublicKey | null = null;
       try {
@@ -262,7 +268,7 @@ export function PayScreen({ session }: { session: Session }) {
         return;
       }
     }
-    await openRequest({ recipient: new PublicKey(c.address), references: [], splToken: assetMint(contactAsset) }, c.kind === "alias" ? c.target : null, c.name);
+    await openRequest({ recipient: new PublicKey(c.address), references: [], splToken: assetMint(asset) }, c.kind === "alias" ? c.target : null, c.name);
   }
 
   function readLink(text: string) {
@@ -286,6 +292,7 @@ export function PayScreen({ session }: { session: Session }) {
 
   async function findAlias() {
     setError(null);
+    setContactBlocked(null);
     let handle: string;
     try {
       handle = normalizeHandle(aliasInput.trim().replace(/^@/, ""));
@@ -457,20 +464,18 @@ export function PayScreen({ session }: { session: Session }) {
                 findAlias();
               }}
             >
-              <div className="grid grid-cols-[1fr_auto] gap-2">
-                <Input
+              <div className="grid grid-cols-[1fr_auto] items-start gap-2">
+                <ContactSearch
+                  contacts={searchable}
                   value={aliasInput}
-                  onChange={(e) => setAliasInput(e.target.value)}
-                  placeholder={t.pay.aliasPlaceholder}
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  data-testid="pay-alias"
+                  onChange={setAliasInput}
+                  onPickContact={(c) => void payContact(c, aliasAsset)}
+                  onPickKey={(handle, wallet) => void openRequest({ recipient: wallet, references: [], splToken: assetMint(aliasAsset) }, handle)}
                 />
                 <select
                   value={aliasAsset}
                   onChange={(e) => setAliasAsset(e.target.value as CurrencyCode | "SOL")}
-                  className="rounded-md border border-border bg-bg-base px-3 text-text-primary"
+                  className="mt-7 rounded-md border border-border bg-bg-base px-3 py-2.5 text-text-primary"
                   aria-label={t.common.token}
                   data-testid="pay-alias-asset"
                 >
@@ -480,6 +485,13 @@ export function PayScreen({ session }: { session: Session }) {
               <Button type="submit" disabled={aliasInput.trim().length < 3} data-testid="pay-alias-find">
                 {t.pay.findAlias}
               </Button>
+              {contactBlocked ? (
+                <Notice kind="error">
+                  <span data-testid="pay-contact-blocked" data-reason={contactBlocked}>
+                    {contactBlocked === "alias-changed" ? t.pay.contactChanged : t.pay.contactGone}
+                  </span>
+                </Notice>
+              ) : null}
             </form>
           ) : null}
 
@@ -504,7 +516,8 @@ export function PayScreen({ session }: { session: Session }) {
                   className="space-y-3"
                   onSubmit={(e) => {
                     e.preventDefault();
-                    void payContact();
+                    const c = Array.isArray(contacts) ? contacts.find((x) => x.id === contactId) : undefined;
+                    if (c) void payContact(c);
                   }}
                 >
                   <div className="grid grid-cols-[1fr_auto] gap-2">
