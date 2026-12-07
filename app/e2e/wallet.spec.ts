@@ -256,6 +256,7 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await a.goto("/pay");
   await a.getByTestId("pay-tab-alias").click();
   await a.getByTestId("pay-alias").fill(aliasB.toUpperCase());
+  await a.getByTestId("pay-alias").press("Escape"); // the suggestions float over the Find button
   await a.getByTestId("pay-alias-find").click();
   await expect(a.getByTestId("pay-recipient")).toHaveText(walletB.toBase58());
   // No amount fixed: not a charge, so no "already paid" check.

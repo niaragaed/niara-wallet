@@ -2,7 +2,9 @@
 
 // Pay's contact search: an ARIA combobox (input + listbox) that filters the contacts while the user
 // types (lib/contact-search.ts). A payment key typed in full that is not a contact is looked up
-// on-chain and offered as one more option. Keyboard: Up/Down move, Enter chooses, Escape closes;
+// on-chain and offered as one more option. The list floats over the page (position: absolute): taking
+// it out of the flow when it closes would move the button under the field between a click's mouse
+// down (which blurs the field) and its mouse up, and the click would be lost. Keyboard: Up/Down move, Enter chooses, Escape closes;
 // the options are announced through aria-activedescendant and a polite live region.
 import { useEffect, useId, useState } from "react";
 import type { PublicKey } from "@solana/web3.js";
