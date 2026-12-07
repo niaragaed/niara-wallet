@@ -1,27 +1,33 @@
 "use client";
 
 // /sign: the passkey signs one Niara Exchange order intent or cancellation for niaraglobal.com
-// (E4b task A; exchange decisions W1, W2, W8). TESTNET ONLY. The protocol is in lib/sign-request.ts
-// and the text rules in lib/exchange-sign.ts.
+// (E4b task A, W5 task B; exchange decisions W1, W2, W8). TESTNET ONLY. The protocol is in
+// lib/sign-request.ts and the text rules in lib/exchange-sign.ts.
 //
 // The page runs only as a top-level window: in a frame it renders a refusal and never talks to its
 // parent (the server also sends frame-ancestors 'none' and X-Frame-Options: DENY). It signs only a
-// text that parses under the engine's spec and rebuilds to the same bytes, for the wallet of this
-// device, from a device still on that wallet; the screen shows the parsed summary and the exact
-// text. The passkey is asked with the session's rpId, allowCredentials = this device's credential
-// (the program stores only credential id hashes, so other devices' ids are unknown here) and
-// userVerification "required". The assertion is checked like the program checks it before it is
-// sent back.
+// text that parses under the engine's spec and rebuilds to the same bytes, for the request's
+// `wallet` (the text must name the same one; a device holding another wallet refuses); the screen
+// shows the parsed summary and the exact text. Two ways to sign, userVerification "required":
+// - this device's passkey (first choice when this device holds the wallet): the session's rpId,
+//   allowCredentials = this device's credential, the device still on the wallet;
+// - "Use a passkey on another device": allowCredentials empty (the wallet's passkeys are
+//   discoverable), so the browser offers its cross-device prompt; the answer is kept only if the
+//   credential's id hash is an active device of the wallet on-chain (lib/sign-device.ts).
+// Either way the assertion is checked like the program checks it, under the device's on-chain
+// public key, before it is sent back.
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { PenLine } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { equalBytes, toBase64Url } from "@/lib/bytes";
 import { configInfo, connection, fetchMint, fetchWallet } from "@/lib/chain";
+import { acceptedRpIds } from "@/lib/config";
 import { currencyOfMint, formatAsset } from "@/lib/currencies";
 import { fetchDelegations } from "@/lib/delegations";
 import { errorText } from "@/lib/error-text";
 import { SignTextError, parseSignText, signChallenge, wireSignature, type ParsedIntent, type ParsedText } from "@/lib/exchange-sign";
+import { sha256 } from "@/lib/niara";
 import { PasskeyError, getAssertion } from "@/lib/passkey";
 import type { Session } from "@/lib/session";
 import {
@@ -38,6 +44,7 @@ import {
   type SignRequest,
   type SignResult,
 } from "@/lib/sign-request";
+import { crossDeviceRpIds, signWithAnyDevice } from "@/lib/sign-device";
 import { exchangeDelegate, tradingAllowances } from "@/lib/trading-allowance";
 import { checkAssertion } from "@/lib/webauthn-check";
 import { useI18n, useSession } from "./providers";
@@ -100,8 +107,10 @@ function evaluate(req: SignRequest, channel: Channel, session: Session | null): 
   } catch (e) {
     return { at: "done", outcome: "invalid_text", channel, nonce: req.nonce, why: e instanceof SignTextError ? e.message : "unreadable" };
   }
-  if (!session) return { at: "done", outcome: "no_wallet", channel, nonce: req.nonce };
-  if (parsed.wallet !== session.wallet.toBase58()) return { at: "done", outcome: "wrong_wallet", channel, nonce: req.nonce };
+  // The request names its wallet; the text must sign for that same one.
+  if (parsed.wallet !== req.wallet) return { at: "done", outcome: "invalid_request", channel, nonce: req.nonce };
+  // A device that holds another wallet refuses; a device with no wallet may use another device's passkey.
+  if (session && session.wallet.toBase58() !== req.wallet) return { at: "done", outcome: "wrong_wallet", channel, nonce: req.nonce };
   return { at: "review", req, parsed, channel };
 }
 
@@ -228,7 +237,7 @@ function Body({
     case "done":
       return <Done phase={phase} />;
     case "review":
-      return <Review phase={phase} session={session!} finish={finish} setPhase={setPhase} />;
+      return <Review phase={phase} session={session} finish={finish} setPhase={setPhase} />;
   }
 }
 
@@ -242,8 +251,8 @@ function Done({ phase }: { phase: Extract<Phase, { at: "done" }> }) {
     invalid_request: t.sign.invalidRequest,
     invalid_text: t.sign.invalidText(phase.why ?? "text"),
     wrong_wallet: t.sign.wrongWallet,
-    no_wallet: t.sign.noWallet,
     device_removed: t.sign.deviceRemoved,
+    unknown_device: t.sign.unknownDevice,
     failed: t.sign.failed(phase.why ?? "failed"),
   };
   return (
@@ -263,18 +272,26 @@ function Review({
   setPhase,
 }: {
   phase: Extract<Phase, { at: "review" }>;
-  session: Session;
+  /** This device's session: null, or for the request's wallet (evaluate refused any other). */
+  session: Session | null;
   finish: (channel: Channel | null, nonce: string, outcome: Outcome, why?: string) => void;
   setPhase: (p: Phase) => void;
 }) {
   const { t, lang } = useI18n();
   const { req, parsed, channel } = phase;
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"here" | "elsewhere" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const origin = channel.kind === "popup" ? channel.origin : channel.returnUrl.origin;
+  const wallet = useMemo(() => new PublicKey(req.wallet), [req.wallet]);
+  const local = session !== null && session.wallet.equals(wallet) ? session : null;
 
-  async function sign() {
-    setBusy(true);
+  /** A dismissed passkey prompt is not an answer: the user may try again or reject. */
+  function failed(e: unknown) {
+    setError(e instanceof PasskeyError && e.code === "cancelled" ? t.sign.rejected : errorText(e, t));
+  }
+
+  async function sign(session: Session) {
+    setBusy("here");
     setError(null);
     try {
       // The device must still be on the wallet (a removed passkey's orders are cancelled by the engine).
@@ -290,10 +307,38 @@ function Review({
       send(channel, { type: RESULT_TYPE, nonce: req.nonce, ok: true, kind: req.kind, wallet: parsed.wallet, signature });
       setPhase({ at: "done", outcome: "signed", channel, nonce: req.nonce });
     } catch (e) {
-      // A dismissed passkey prompt is not an answer: the user may try again or reject.
-      setError(e instanceof PasskeyError && e.code === "cancelled" ? t.sign.rejected : errorText(e, t));
+      failed(e);
     } finally {
-      setBusy(false);
+      setBusy(null);
+    }
+  }
+
+  /** Any discoverable passkey (this device or another); kept only if it is an active device of the wallet. */
+  async function signElsewhere() {
+    setBusy("elsewhere");
+    setError(null);
+    try {
+      const challenge = await signChallenge(req.kind, req.text);
+      const here = window.location.origin;
+      const accepted = await configInfo()
+        .then((c) => acceptedRpIds(here, c.relyingParties, sha256))
+        .catch(() => acceptedRpIds(here, null, sha256));
+      const out = await signWithAnyDevice({
+        rpIds: crossDeviceRpIds(local?.rpId ?? null, accepted),
+        challenge,
+        ask: (rpId, c) => getAssertion(rpId, c), // no credential id: allowCredentials empty
+        isCancel: (e) => e instanceof PasskeyError && e.code === "cancelled",
+        devices: async () => (await fetchWallet(wallet))?.passkeys ?? null,
+      });
+      if (!out.ok) return out.error === "unknown_device" ? finish(channel, req.nonce, "unknown_device") : finish(channel, req.nonce, "failed", out.why);
+      const { device, assertion: a } = out;
+      const signature = wireSignature({ publicKey: device.pubkey, authenticatorData: a.authenticatorData, clientDataJSON: a.clientDataJSON, derSignature: a.signature });
+      send(channel, { type: RESULT_TYPE, nonce: req.nonce, ok: true, kind: req.kind, wallet: parsed.wallet, signature });
+      setPhase({ at: "done", outcome: "signed", channel, nonce: req.nonce });
+    } catch (e) {
+      failed(e);
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -305,21 +350,38 @@ function Review({
       <Card title={parsed.kind === "intent" ? t.sign.order : t.sign.cancel}>
         {parsed.kind === "intent" ? <IntentSummary intent={parsed} lang={lang} /> : <CancelSummary nonce={parsed.nonce} wallet={parsed.wallet} />}
       </Card>
-      {parsed.kind === "intent" && <AllowanceCheck intent={parsed} session={session} />}
+      {parsed.kind === "intent" && <AllowanceCheck intent={parsed} wallet={wallet} />}
       <Card title={t.sign.exactText}>
         <pre className="overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs" data-testid="sign-text">
           {req.text}
         </pre>
       </Card>
+      {!local && (
+        <Notice kind="info">
+          <span data-testid="sign-no-local">{t.sign.noLocalWallet(short(req.wallet))}</span>
+        </Notice>
+      )}
       {error && <Notice kind="error">{error}</Notice>}
-      <div className="flex gap-3">
-        <Button onClick={sign} busy={busy} data-testid="sign-confirm">
-          {t.sign.signButton}
+      <div className="flex flex-wrap gap-3">
+        {local && (
+          <Button onClick={() => sign(local)} busy={busy === "here"} disabled={busy !== null} data-testid="sign-confirm">
+            {t.sign.signButton}
+          </Button>
+        )}
+        <Button
+          variant={local ? "secondary" : "primary"}
+          onClick={signElsewhere}
+          busy={busy === "elsewhere"}
+          disabled={busy !== null}
+          data-testid="sign-other-device"
+        >
+          {t.sign.otherDevice}
         </Button>
-        <Button variant="secondary" onClick={() => finish(channel, req.nonce, "rejected")} disabled={busy} data-testid="sign-reject">
+        <Button variant="secondary" onClick={() => finish(channel, req.nonce, "rejected")} disabled={busy !== null} data-testid="sign-reject">
           {t.sign.reject}
         </Button>
       </div>
+      <p className="text-xs text-text-secondary">{t.sign.otherDeviceHelp}</p>
     </div>
   );
 }
@@ -415,7 +477,7 @@ function CancelSummary({ nonce, wallet }: { nonce: string; wallet: string }) {
  * Advisory only: the token the order spends (the payment asset for a buy, the asset for a sell)
  * needs a trading allowance to the Exchange that outlives the order. It never blocks signing.
  */
-function AllowanceCheck({ intent, session }: { intent: ParsedIntent; session: Session }) {
+function AllowanceCheck({ intent, wallet }: { intent: ParsedIntent; wallet: PublicKey }) {
   const { t, lang } = useI18n();
   const [warning, setWarning] = useState<string | null>(null);
   const spent = intent.side === "buy" ? intent.paymentAsset : intent.asset;
@@ -425,7 +487,7 @@ function AllowanceCheck({ intent, session }: { intent: ParsedIntent; session: Se
       const { chainTag } = await configInfo();
       const delegate = exchangeDelegate(chainTag);
       if (!delegate) return;
-      const list = await fetchDelegations(connection(), session.wallet, chainTag, nowSec());
+      const list = await fetchDelegations(connection(), wallet, chainTag, nowSec());
       const mine = tradingAllowances(list, delegate.address).filter((d) => d.status === "active" && d.record.mint.toBase58() === spent);
       const token = currencyOfMint(spent)?.code ?? short(spent);
       if (!live) return;
@@ -436,7 +498,7 @@ function AllowanceCheck({ intent, session }: { intent: ParsedIntent; session: Se
     return () => {
       live = false;
     };
-  }, [intent.expiresAt, lang, session.wallet, spent, t]);
+  }, [intent.expiresAt, lang, wallet, spent, t]);
   if (!warning) return null;
   return (
     <Notice kind="warning">

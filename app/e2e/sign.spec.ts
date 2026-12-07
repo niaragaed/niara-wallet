@@ -1,4 +1,4 @@
-// /sign end to end (E4b task A): the Niara Exchange site asks the wallet's passkey to sign an order
+// /sign end to end (E4b task A, W5 task B): the Niara Exchange site asks the wallet's passkey to sign an order
 // intent and a cancellation. The site is played by pages Playwright serves at
 // https://niaraglobal.com (route.fulfill), which open http://localhost:3000/sign as a popup and talk
 // to it by postMessage, or send the browser there in the redirect form. The popup gets its own
@@ -9,8 +9,13 @@
 // u32_le(len) || text) with the local rpId and UV; rejecting answers "cancelled"; a text the
 // engine would not build is refused without a passkey prompt; a request from an origin not on the
 // allowlist is ignored; the redirect form answers in the return URL's fragment; and /sign's
-// headers (COOP unsafe-none, no framing).
-import { createHash } from "node:crypto";
+// headers (COOP unsafe-none, no framing). W5 (protocol version 2): every request names its
+// wallet; a text for another wallet than the request's is refused, as is a request for another
+// wallet than this device's; a browser with no wallet signs with a passkey "on another device"
+// (allowCredentials empty: here the popup's authenticator holds the wallet's discoverable
+// credential, as a phone reached by the cross-device prompt would), and a passkey that is not a
+// device of the wallet is refused (unknown_device).
+import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { p256 } from "@noble/curves/nist";
 import { PublicKey } from "@solana/web3.js";
@@ -23,6 +28,8 @@ const CHAIN = "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1";
 // The test USDT (6 decimals, cloned by local-validator.sh) is the payment asset; the asset is any other mint.
 const USDT = "8iWQ7VxYrkUv471vEoZ664eLwDzWinPiCJpRvcTUA24y";
 const ASSET = "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR";
+/** A wallet address that is not this browser's. */
+const OTHER_WALLET = "Dq2WYyrNojQz5JT7uswos1PBcSu1tRYDtgbiPW8MAEeA";
 
 const intentText = (wallet: string, program = PROGRAM) =>
   [
@@ -118,14 +125,15 @@ test("/sign: an order and a cancellation signed for niaraglobal.com, refusals, t
   const [cred] = (await device.cdp.send("WebAuthn.getCredentials", { authenticatorId: device.authenticatorId })).credentials;
   expect(cred).toBeTruthy();
 
-  /** Opens /sign from `site` with `req`; the popup has the same passkey. */
-  async function open(site: Page, req: { kind: string; text: string; nonce: string }) {
+  type Credential = NonNullable<typeof cred>;
+  /** Opens /sign from `site` with `req`; the popup's authenticator holds `credential` (by default the wallet's). */
+  async function open(site: Page, req: { kind: string; text: string; nonce: string; wallet: string }, credential: Credential = cred!) {
     await site.evaluate((r) => ((window as unknown as { __req: unknown }).__req = r), req);
-    const popupP = ctx.waitForEvent("page");
+    const popupP = site.context().waitForEvent("page");
     await site.locator("#go").click();
     const popup = await popupP;
-    const auth = await authenticator(ctx, popup);
-    await auth.cdp.send("WebAuthn.addCredential", { authenticatorId: auth.authenticatorId, credential: cred! });
+    const auth = await authenticator(site.context(), popup);
+    await auth.cdp.send("WebAuthn.addCredential", { authenticatorId: auth.authenticatorId, credential });
     return popup;
   }
   const results = (site: Page) => site.evaluate(() => (window as unknown as { __results: unknown[] }).__results);
@@ -135,7 +143,8 @@ test("/sign: an order and a cancellation signed for niaraglobal.com, refusals, t
 
   // 1. An order intent: summary, exact text, signed; the result reaches the site.
   const text = intentText(wallet);
-  let popup = await open(site, { kind: "intent", text, nonce: "site-nonce-intent-1" });
+  let popup = await open(site, { kind: "intent", text, nonce: "site-nonce-intent-1", wallet });
+  await expect(popup.getByTestId("sign-other-device")).toBeVisible(); // offered next to this device's passkey
   await expect(popup.getByTestId("sign-origin")).toHaveText(`Requested by ${SITE}`);
   await expect(popup.getByTestId("sign-side")).toHaveText("Buy");
   await expect(popup.getByTestId("sign-price")).toHaveText(/^US\$ 2\.50 USDT per lot of /);
@@ -172,7 +181,7 @@ test("/sign: an order and a cancellation signed for niaraglobal.com, refusals, t
   await popup.close();
 
   // 2. A cancellation, rejected by the user: "cancelled", nothing signed.
-  popup = await open(site, { kind: "cancel", text: cancelText(wallet), nonce: "site-nonce-cancel-1" });
+  popup = await open(site, { kind: "cancel", text: cancelText(wallet), nonce: "site-nonce-cancel-1", wallet });
   await expect(popup.getByTestId("sign-summary")).toContainText("0123456789abcdef0123456789abcdef");
   await popup.getByTestId("sign-reject").click();
   await expect(popup.getByTestId("sign-done")).toHaveAttribute("data-outcome", "rejected");
@@ -181,17 +190,32 @@ test("/sign: an order and a cancellation signed for niaraglobal.com, refusals, t
   await popup.close();
 
   // 3. A text the engine would not build (another program): refused before any prompt.
-  popup = await open(site, { kind: "intent", text: intentText(wallet, "11111111111111111111111111111111"), nonce: "site-nonce-bad-1" });
+  popup = await open(site, { kind: "intent", text: intentText(wallet, "11111111111111111111111111111111"), nonce: "site-nonce-bad-1", wallet });
   await expect(popup.getByTestId("sign-done")).toHaveAttribute("data-outcome", "invalid_text");
   await expect(popup.getByTestId("sign-confirm")).toHaveCount(0);
   await expect.poll(async () => (await results(site)).length).toBe(3);
   expect((await results(site))[2]).toEqual({ type: "niara-sign:result", nonce: "site-nonce-bad-1", ok: false, error: "invalid_text" });
   await popup.close();
 
+  // 3b. The request's wallet is not the text's: refused before any prompt.
+  popup = await open(site, { kind: "intent", text, nonce: "site-nonce-mismatch", wallet: OTHER_WALLET });
+  await expect(popup.getByTestId("sign-done")).toHaveAttribute("data-outcome", "invalid_request");
+  await expect.poll(async () => (await results(site)).length).toBe(4);
+  expect((await results(site))[3]).toEqual({ type: "niara-sign:result", nonce: "site-nonce-mismatch", ok: false, error: "invalid_request" });
+  await popup.close();
+
+  // 3c. A request for another wallet than this device's: wrong_wallet, no prompt.
+  popup = await open(site, { kind: "cancel", text: cancelText(OTHER_WALLET), nonce: "site-nonce-other", wallet: OTHER_WALLET });
+  await expect(popup.getByTestId("sign-done")).toHaveAttribute("data-outcome", "wrong_wallet");
+  await expect(popup.getByTestId("sign-other-device")).toHaveCount(0);
+  await expect.poll(async () => (await results(site)).length).toBe(5);
+  expect((await results(site))[4]).toEqual({ type: "niara-sign:result", nonce: "site-nonce-other", ok: false, error: "wrong_wallet" });
+  await popup.close();
+
   // 4. An origin not on the allowlist gets no READY and its requests are ignored.
   const evil = await ctx.newPage();
   await evil.goto(`${EVIL}/x`);
-  popup = await open(evil, { kind: "intent", text, nonce: "evil-nonce-0001" });
+  popup = await open(evil, { kind: "intent", text, nonce: "evil-nonce-0001", wallet });
   await popup.waitForTimeout(3000);
   await expect(popup.getByTestId("sign-waiting")).toBeVisible();
   await expect(popup.getByTestId("sign-summary")).toHaveCount(0);
@@ -200,7 +224,7 @@ test("/sign: an order and a cancellation signed for niaraglobal.com, refusals, t
 
   // 5. The redirect form: the request in /sign's fragment, the result in the return URL's fragment.
   const cancel = cancelText(wallet);
-  const frag = new URLSearchParams({ kind: "cancel", text: b64u(new TextEncoder().encode(cancel)), nonce: "site-nonce-redirect", return_url: `${SITE}/back?x=1` });
+  const frag = new URLSearchParams({ kind: "cancel", text: b64u(new TextEncoder().encode(cancel)), nonce: "site-nonce-redirect", wallet, return_url: `${SITE}/back?x=1` });
   await page.goto(`/sign#${frag}`);
   await expect(page.getByTestId("sign-origin")).toHaveText(`Requested by ${SITE}`);
   expect(await page.getByTestId("sign-text").textContent()).toBe(cancel);
@@ -219,9 +243,56 @@ test("/sign: an order and a cancellation signed for niaraglobal.com, refusals, t
 
   // 6. A return URL off the allowlist: nowhere to answer, nothing to sign.
   await page.goto("about:blank");
-  await page.goto(`/sign#${new URLSearchParams({ kind: "cancel", text: b64u(new TextEncoder().encode(cancel)), nonce: "site-nonce-redirect", return_url: `${EVIL}/back` })}`);
+  await page.goto(`/sign#${new URLSearchParams({ kind: "cancel", text: b64u(new TextEncoder().encode(cancel)), nonce: "site-nonce-redirect", wallet, return_url: `${EVIL}/back` })}`);
   await expect(page.getByText("Open this page from the Niara Exchange")).toBeVisible();
   await expect(page.getByTestId("sign-confirm")).toHaveCount(0);
 
+  // 6b. The redirect form without a wallet (version 1): invalid_request, answered at the return URL.
+  await page.goto("about:blank");
+  await page.goto(`/sign#${new URLSearchParams({ kind: "cancel", text: b64u(new TextEncoder().encode(cancel)), nonce: "site-nonce-v1-req", return_url: `${SITE}/back` })}`);
+  await page.waitForURL(`${SITE}/back#niara_sign=*`);
+  const v1 = JSON.parse(Buffer.from(new URLSearchParams(new URL(page.url()).hash.slice(1)).get("niara_sign")!, "base64url").toString("utf8"));
+  expect(v1).toEqual({ type: "niara-sign:result", nonce: "site-nonce-v1-req", ok: false, error: "invalid_request" });
+
+  // 7. Another browser with no wallet: only "Use a passkey on another device". The popup's
+  // authenticator holds the wallet's discoverable credential (the phone the cross-device prompt
+  // would reach); it is a device of the wallet on-chain, so the order is signed by its key.
+  const other = await browser.newContext();
+  await other.route(`${SITE}/**`, (route) => route.fulfill({ contentType: "text/html", body: sitePage(false) }));
+  const site2 = await other.newPage();
+  await site2.goto(`${SITE}/trade`);
+  popup = await open(site2, { kind: "intent", text, nonce: "site-nonce-elsewhere", wallet });
+  await expect(popup.getByTestId("sign-no-local")).toBeVisible();
+  await expect(popup.getByTestId("sign-confirm")).toHaveCount(0);
+  expect(await popup.getByTestId("sign-text").textContent()).toBe(text);
+  await popup.getByTestId("sign-other-device").click();
+  await expect(popup.getByTestId("sign-done")).toHaveAttribute("data-outcome", "signed");
+  await expect.poll(async () => (await results(site2)).length).toBe(1);
+  const [far] = (await results(site2)) as { ok: boolean; nonce: string; wallet: string; signature: Record<string, string> }[];
+  expect({ ok: far!.ok, nonce: far!.nonce, wallet: far!.wallet }).toEqual({ ok: true, nonce: "site-nonce-elsewhere", wallet });
+  expect(far!.signature.publicKey).toBe(sig.publicKey); // the wallet's on-chain passkey
+  const farAuth = unb64u(far!.signature.authenticatorData!);
+  const farCdj = unb64u(far!.signature.clientDataJSON!);
+  expect((JSON.parse(new TextDecoder().decode(farCdj)) as { challenge: string }).challenge).toBe(b64u(challenge("intent", text)));
+  expect(p256.verify(unb64u(far!.signature.signature!), sha256(Buffer.concat([farAuth, sha256(farCdj)])), pub, { prehash: false, lowS: true })).toBe(true);
+  await popup.close();
+
+  // 8. A discoverable passkey that is not a device of the wallet: unknown_device, nothing signed.
+  const stranger: Credential = {
+    credentialId: randomBytes(16).toString("base64"),
+    isResidentCredential: true,
+    rpId: "localhost",
+    privateKey: generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey.export({ type: "pkcs8", format: "der" }).toString("base64"),
+    userHandle: randomBytes(16).toString("base64"),
+    signCount: 0,
+  };
+  popup = await open(site2, { kind: "cancel", text: cancelText(wallet), nonce: "site-nonce-stranger", wallet }, stranger);
+  await popup.getByTestId("sign-other-device").click();
+  await expect(popup.getByTestId("sign-done")).toHaveAttribute("data-outcome", "unknown_device");
+  await expect.poll(async () => (await results(site2)).length).toBe(2);
+  expect((await results(site2))[1]).toEqual({ type: "niara-sign:result", nonce: "site-nonce-stranger", ok: false, error: "unknown_device" });
+  await popup.close();
+
+  await other.close();
   await ctx.close();
 });

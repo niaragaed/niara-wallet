@@ -15,7 +15,7 @@ The production URL is https://wallet.niaraglobal.com. Locally it runs on http://
 | `/approve#a=…` | An agent's signed request for something over its limits. Shows exactly what happens and who asked; the owner approves it with the passkey. Copy and "Send via WhatsApp" forward the request. |
 | `/settings` | Devices (passkeys) of the wallet: add one (a `/join` link for the new device), remove one; the removed devices, read from the on-chain device history (`["device_history", wallet]`), with when they were added and removed. Approval policy: devices required and the daily single-device allowance for USDT and SOL, explained in plain words; protected by the current threshold. A link to the trading allowance (`/allowance`). After a device removal is confirmed, the browser asks the exchange engine to re-check the wallet's passkeys (`NEXT_PUBLIC_ENGINE_URL`, best effort). |
 | `/allowance` | **Trading allowance** ("Allowance de negociação", E4b): per token, the amount the Niara Exchange's settlement vault authority (the cluster's compiled allowlist entry; devnet `84kn8Yg…uu8U`) may settle from the wallet, through `ApproveDelegation`. Amount chosen by the user (decimals from the mint), 7 days by default, 30 at most; needs the threshold. Shows, before signing, "the Exchange can settle any amount up to the amount granted, at any price, until the program checks each signed order" (PT: "a Exchange pode liquidar qualquer quantia até o valor concedido, a qualquer preço, até o programa conferir cada ordem assinada") and that the allowance is outside the daily allowance and every agent's limits (DL3). A renewal banner (here and on Home) from 48 hours before the expiry; renewing is the same grant again. Revoke with one device; "End it now" after the expiry. Delegations to any other authority are listed too. |
-| `/sign` | **Sign for the Niara Exchange** (E4b, W1/W2/W8; TESTNET ONLY): the wallet's passkey signs one order intent or cancellation for `https://niaraglobal.com` (or `https://www.niaraglobal.com`; exact origins only). Popup: the site opens `/sign` with `window.open`; the page posts `{type:"niara-sign:ready", version:1}` to its opener, accepts one `{type:"niara-sign:request", kind, text, nonce}` from an allowlisted origin and answers `{type:"niara-sign:result", nonce, ok, …}` with `postMessage` to that exact origin. Redirect fallback: `/sign#kind=…&text=<base64url UTF-8>&nonce=…&return_url=<https URL on an allowlisted origin>`, answered at `return_url#niara_sign=<base64url JSON>`. The text must parse under the engine's `webauthn-intent-spec.md` (Solana devnet, the devnet exchange program, this device's wallet) and rebuild to the same bytes, or nothing is signed; the screen shows a PT/EN summary and the exact text. challenge = SHA-256(domain ‖ u32_le(len) ‖ text); the passkey is asked with the session's rpId, this device's credential and UV required; the device must still be on the wallet. The result's `signature` is exactly `{scheme:"webauthn", publicKey, authenticatorData, clientDataJSON, signature}` (unpadded base64url, 33-byte key, r‖s low-S). Warns (never blocks) when the token spent has no trading allowance outliving the order. Refuses to run in a frame; sends `Cross-Origin-Opener-Policy: unsafe-none` so the opener is kept. |
+| `/sign` | **Sign for the Niara Exchange** (E4b, W5; W1/W2/W8; TESTNET ONLY): the wallet's passkey signs one order intent or cancellation for `https://niaraglobal.com` (exact origin only), with this device's passkey or with a passkey on another device. Protocol version 2, for the site: [`/sign` protocol](#sign-protocol-for-niaraglobalcom-version-2). Refuses to run in a frame; sends `Cross-Origin-Opener-Policy: unsafe-none` so the opener is kept. |
 | `/setup` | Finishes a wallet created for 2 to 4 devices: add the other devices, type the daily single-device allowances, send `SetPolicy`. Until then the wallet is shown as a 1-device wallet. |
 | `/join#w=<wallet>` | Opened on a new device: creates its passkey and shows a `/cosign` link for a device already on the wallet to approve adding it. |
 | `/cosign#<request>` | Multi-device approval. Shows exactly what will happen and which devices already approved, re-checks every approval locally, then adds this device's passkey and either sends the transaction or hands the link (QR, copy, WhatsApp) to the next device. |
@@ -23,6 +23,81 @@ The production URL is https://wallet.niaraglobal.com. Locally it runs on http://
 | `POST /api/relay` | Fee relayer (see below). |
 | `GET/POST /api/pay` | Solana Pay transaction request for an on-chain test-USDT charge: builds `pay_charge` (see below). |
 | `POST /api/faucet` | `{ wallet, currency? }`: 100 of one devnet test token of the charge allowlist (USDT by default; USDC, EURC, BRS), once per wallet per token per UTC day; 5 requests per IP per hour across all tokens. |
+
+## `/sign` protocol for niaraglobal.com (version 2)
+
+What the Niara Exchange site (E4c) implements to get a passkey signature from the wallet. TESTNET
+ONLY. The source of truth is `src/lib/sign-request.ts`; the text rules are the engine's
+`webauthn-intent-spec.md` (`src/lib/exchange-sign.ts`).
+
+**Origin.** Only `https://niaraglobal.com` may ask, exact match (no `www`: it answers 308 to the
+apex; no other subdomain, port or `http`). Version 2 (W5) removed `https://www.niaraglobal.com`.
+
+**Popup (preferred).** The site opens `https://wallet.niaraglobal.com/sign` with `window.open`
+(without `noopener`).
+1. The wallet posts `{ type: "niara-sign:ready", version: 2 }` to its opener, at most once a
+   second for 60 s. The site must check `event.origin === "https://wallet.niaraglobal.com"`,
+   `event.source === popup` and `version === 2`.
+2. The site answers once, with `popup.postMessage(request, "https://wallet.niaraglobal.com")`:
+
+   ```json
+   { "type": "niara-sign:request", "kind": "intent", "text": "<exact text>", "nonce": "<site nonce>", "wallet": "<base58 address>" }
+   ```
+
+   Exactly these five members. `kind` is `"intent"` or `"cancel"`. `text` is 1 to 4,096 UTF-16
+   units. `nonce` matches `[A-Za-z0-9_-]{8,128}` and is echoed in the result. `wallet` (new and
+   required in version 2) is the canonical base58 address of the wallet that must sign, the same
+   as the text's `Wallet:` line. The wallet accepts only the first request from its opener.
+3. The wallet answers with `postMessage(result, "https://niaraglobal.com")`, never `"*"`.
+
+**Redirect (when popups are blocked).** Navigate to
+`https://wallet.niaraglobal.com/sign#kind=<intent|cancel>&text=<base64url of the UTF-8 text>&nonce=<nonce>&wallet=<base58>&return_url=<url>`.
+`return_url` must be `https` on the allowed origin, with no credentials. The answer comes back as
+`<return_url>#niara_sign=<base64url of the JSON result>`. Everything travels in fragments, so
+no server sees it. A `return_url` off the allowlist gets no answer at all.
+
+**Result.**
+
+```json
+{ "type": "niara-sign:result", "nonce": "<site nonce>", "ok": true, "kind": "intent", "wallet": "<base58>",
+  "signature": { "scheme": "webauthn", "publicKey": "…", "authenticatorData": "…", "clientDataJSON": "…", "signature": "…" } }
+{ "type": "niara-sign:result", "nonce": "<site nonce>", "ok": false, "error": "<error>" }
+```
+
+`signature` is exactly those five members, each unpadded base64url. `publicKey` is the 33-byte
+compressed P-256 key of the device that signed. `signature` is r‖s (64 bytes, low-S). The
+challenge is SHA-256(`niara-exchange:<kind>:v1` ‖ u32_le(len) ‖ text), with UV required.
+`publicKey` is any active device of `wallet`, not necessarily the one the site saw last; the
+engine checks it against the wallet's on-chain passkeys, as for any order.
+
+**Errors.**
+
+| `error` | Meaning |
+|---|---|
+| `invalid_request` | The request's form: members, `kind`, `nonce`, or `wallet` missing, not a canonical base58 address, or not the wallet the text names |
+| `invalid_text` | The text does not parse under the engine's spec or does not rebuild to the same bytes (Solana devnet, the devnet exchange program) |
+| `wrong_wallet` | This device holds another wallet |
+| `device_removed` | This device's passkey is no longer on the wallet |
+| `unknown_device` | The passkey from another device is not an active device of `wallet` on-chain |
+| `cancelled` | The user rejected |
+| `failed` | The passkey's answer did not check out (wrong challenge, origin, rpId, flags or signature) |
+
+Version 1's `no_wallet` is gone: a device with no wallet can still sign with another device.
+
+**Which passkey signs.** The screen shows a PT/EN summary and the exact text.
+- This device holds `wallet`: "Sign with this device's passkey" (first choice) asks for this
+  device's credential under its own rpId. The device must still be on the wallet.
+- "Usar passkey de outro aparelho / Use a passkey on another device" (always offered, the only
+  choice when this device has no wallet) asks with `allowCredentials: []`. The wallet's passkeys
+  are discoverable (`residentKey: "required"`), so the browser offers its cross-device prompt (a
+  QR code for a phone, or nearby devices) as well as local passkeys. It tries this device's rpId
+  first, then each rpId the program config accepts on the wallet's origin. Before anything is
+  returned, the wallet reads `wallet` on-chain: SHA-256 of the returned credential id must be the
+  credential id hash of one of its passkeys, and the signature must verify under that passkey's
+  on-chain public key. Otherwise the answer is `unknown_device` or `failed`.
+
+The screen warns, but never blocks, when the token spent has no trading allowance that outlives
+the order.
 
 ## Payment keys: anti-phishing warnings
 

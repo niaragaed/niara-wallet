@@ -67,7 +67,14 @@ signed, the result received by the site with exactly the five wire members, and 
 verified in Node over the spec's challenge with the `localhost` rpId and UV; a cancellation rejected
 (`cancelled`); a text for another program refused without a prompt (`invalid_text`); a page on an
 origin off the allowlist ignored; the redirect form answered in the return URL's fragment; and a
-return URL off the allowlist given nothing.
+return URL off the allowlist given nothing. W5 (protocol version 2, every request names its
+`wallet`): a request whose wallet is not the text's (`invalid_request`) and one for another wallet
+than this browser's (`wrong_wallet`), both refused without a prompt; a redirect without a wallet
+answered `invalid_request`; a second browser with no wallet that signs through "Use a passkey on
+another device" (allowCredentials empty; its popup's authenticator holds the wallet's discoverable
+credential, standing in for the phone the cross-device prompt reaches), with the wallet's on-chain
+key in the result and the signature verified in Node; and a discoverable passkey that is no device
+of the wallet, refused with `unknown_device`.
 
 Wallet creation is rate-limited per IP in the app's memory: running every spec against one
 `next start` can hit "Too many requests". Restart `next start` between long runs.
