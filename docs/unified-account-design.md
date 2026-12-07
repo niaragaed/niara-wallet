@@ -349,7 +349,7 @@ by not sharing the passkey with the other apps (§5.2):
   https://wallet.niaraglobal.com)`, `(wallet.niaraglobal.com, https://wallet.niaraglobal.com)`.
   An existing-wallet passkey (`niaraglobal.com`) and a new one (`wallet.niaraglobal.com`) both pass
   on the wallet origin, and neither rpId passes with the other pair's origin. The config account
-  grows from 609 to 1,129 bytes on that update, the admin paying any rent (none on devnet: the
+  grows from 609 to 1,137 bytes on that update, the admin paying any rent (none on devnet: the
   account already holds enough). Order: upgrade the program, then run
   `scripts/t1-config-update.ts`, which simulates the update only once the new binary is live. Then
   the admin sends it, which is the founder's call.

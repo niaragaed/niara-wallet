@@ -50,7 +50,7 @@ and `agent_transfer` (agent path) (`lib.rs:30-79`).
 - `update_config` is signed by `config.admin` (`instructions/config.rs:42`). It replaces the
   relying parties and can hand the admin role to any key in the same call
   (`instructions/config.rs:96`). There is no delay and no second signer. A config created with
-  room for 4 pairs grows here to `CONFIG_SPACE` (1,129 bytes), the admin paying any extra rent
+  room for 4 pairs grows here to `CONFIG_SPACE` (1,137 bytes), the admin paying any extra rent
   (`instructions/config.rs:43`, §15.8).
 - So one key can change which origins passkeys are accepted from, immediately. It cannot sign for
   a wallet (`state.rs:36-38`), but it can lock every user out of the web app (liveness).
@@ -950,14 +950,14 @@ origins of their own, so 4 pairs are not enough either.
 **Migration of the existing config.** The devnet config
 (`ASijCij4LL39FnWPjYSUorwuikBgrkSwYJPHGVGmvasA`) was created at 609 bytes (`LEGACY_CONFIG_SPACE`,
 room for 4 pairs). It stays readable as it is: every `execute` keeps working before any update.
-The first `update_config` grows it to `CONFIG_SPACE` = 1,129 bytes (Anchor `realloc`, payer the
+The first `update_config` grows it to `CONFIG_SPACE` = 1,137 bytes (Anchor `realloc`, payer the
 admin, who is now a writable signer; the system program is a new third account). The pairs the
 update passes replace the stored ones, so the update keeps the existing pairs by passing them
 first, unchanged (`scripts/t1-config-update.ts` does). Chain tag, admin (unless handed over) and
-bump are untouched. The admin pays only if the config's lamports are below the rent for 1,129
-bytes. On devnet (queried 2026-12-06) the config holds 3,743,960 lamports and the rent for 1,129
-bytes is 3,236,775, so the growth costs the admin nothing beyond the fee. Later updates do not
-grow it again. New configs are created at 1,129 bytes. Tests: `tests/test_relying_parties.rs`
+bump are untouched. The admin pays only if the config's lamports are below the rent for 1,137
+bytes. On devnet (queried 2026-12-06) the config holds 3,743,960 lamports and the rent for 1,137
+bytes is 3,257,375, so the growth costs the admin nothing beyond the fee. Later updates do not
+grow it again. New configs are created at 1,137 bytes. Tests: `tests/test_relying_parties.rs`
 replays the real devnet account bytes (fixture `devnet_config_legacy.b64`, admin replaced).
 
 **Cost.** Worst case measured in LiteSVM (`worst_case_compute_units`): a full config of
@@ -977,7 +977,16 @@ assertion matching the LAST pair, `execute TransferSol`.
 (37 + 623,056 bytes) holds **1.604794075 SOL** while it exists, refunded when the upgrade
 completes. Rent queried on devnet on 2026-12-06.
 
-**After the upgrade.** `scripts/t1-config-update.ts` builds the `update_config` that keeps the
-two devnet pairs and appends `(wallet.niaraglobal.com, https://wallet.niaraglobal.com)`. It
-simulates the update only once the upgraded binary is live and never sends it.
+**After the upgrade.** `scripts/t1-config-update.ts` checks devnet's genesis hash first. It then
+builds the `update_config` that keeps the two devnet pairs in place (0: `localhost`, 1:
+`niaraglobal.com`, both read from the chain) and appends pair 2, `(wallet.niaraglobal.com,
+https://wallet.niaraglobal.com)`, with the admin unchanged. It simulates only once ProgramData
+holds the W5 binary (same length and SHA-256; `--expect-binary <.so>` compares with another
+build). Until then it prints the instruction (233 bytes of data) and stops. It never signs and
+never sends.
+
+Run on 2026-12-06 against devnet, it stopped: devnet still holds the 610,512-byte binary. A
+throwaway copy pointed at a local validator ran the simulation (the W5 binary, a copy of the devnet
+config, the admin funded locally): no error, 10,193 CU, the config grown to 1,137 bytes, pairs 0
+and 1 unchanged and pair 2 appended. Nothing was sent to devnet.
 

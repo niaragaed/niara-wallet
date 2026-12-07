@@ -148,6 +148,8 @@ fn cross_combination_is_refused() {
 /// Its admin is replaced by the test admin; nothing else changes.
 fn legacy_devnet_env() -> Env {
     let mut env = Env::deployed();
+    // Sizes the docs and scripts/t1-config-update.ts quote.
+    assert_eq!((LEGACY_CONFIG_SPACE, CONFIG_SPACE), (609, 1_137));
     let b64 = include_str!("fixtures/devnet_config_legacy.b64").trim();
     let mut data = STANDARD.decode(b64).unwrap();
     assert_eq!(data.len(), LEGACY_CONFIG_SPACE);
