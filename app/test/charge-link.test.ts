@@ -136,8 +136,10 @@ test("the proxy's handoff round-trips and refuses anything else", async () => {
 });
 
 test("closed pages: status and language from the request", () => {
-  assert.equal(requestLang(new Headers({ "accept-language": "pt-BR,pt;q=0.9,en;q=0.8" })), "pt");
-  assert.equal(requestLang(new Headers({ "accept-language": "en-US,pt;q=0.5" })), "en");
+  // The language is the niara_lang cookie, English without one; Accept-Language is never used.
+  assert.equal(requestLang(new Headers({ "accept-language": "pt-BR,pt;q=0.9,en;q=0.8" })), "en");
+  assert.equal(requestLang(new Headers({ "accept-language": "pt-BR", cookie: "niara_lang=pt" })), "pt");
+  assert.equal(requestLang(new Headers({ "accept-language": "en-US,pt;q=0.5", cookie: "niara_lang=en" })), "en");
   assert.equal(requestLang(new Headers()), "en");
   const paid = closedPage("paid", "pt");
   assert.equal(paid.status, 410);

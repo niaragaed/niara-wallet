@@ -197,6 +197,27 @@ export const pt: Dictionary = {
       approveDelegation: "Delegação concedida",
     },
   },
+  shortLink: {
+    goneTitle: "Este link expirou ou não existe",
+    goneText: "Links curtos duram no máximo 30 minutos. Peça um novo link, ou use o link completo que veio com ele.",
+    retryTitle: "Tente de novo em instantes",
+    retryText: "Este servidor não consegue ler links curtos agora. Use o link completo que veio com ele.",
+    paidTitle: "Pagamento já efetuado",
+    paidText: "Este pedido já foi aprovado e pago.",
+    open: "Abrir a Niara Wallet",
+    explorer: "Solana Explorer",
+  },
+  notFound: {
+    title: "Página não encontrada",
+    text: "Esta página não existe, ou o link não vale mais.",
+    home: "Voltar ao início",
+  },
+  errorPage: {
+    title: "Algo deu errado",
+    text: "Não foi possível mostrar a página. Nada foi enviado nem assinado. Tente de novo, ou volte ao início.",
+    retry: "Tentar de novo",
+    home: "Voltar ao início",
+  },
   receipt: {
     title: "Comprovante Niara Wallet",
     open: "Abrir comprovante",

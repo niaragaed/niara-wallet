@@ -261,9 +261,22 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   // No amount fixed: not a charge, so no "already paid" check.
   await expect(a.getByTestId("pay-no-amount")).toBeVisible();
   await a.getByTestId("pay-amount-input").fill("2.5");
+  // W6: a payment key that is not a contact yet offers "Add to contacts", ticked by default.
+  await expect(a.getByTestId("pay-add-contact")).toBeChecked();
   await a.getByTestId("pay-confirm").click();
   await expect(a.getByTestId("pay-sent")).toBeVisible();
+  await expect(a.getByTestId("pay-contact-saved")).toBeVisible();
   expect(await usdt(walletB)).toBe(115 + extra);
+  // The contact stays on this device: paying the same key again offers nothing, and the search finds it.
+  await a.goto("/pay");
+  await a.getByTestId("pay-tab-alias").click();
+  await a.getByTestId("pay-alias").fill(aliasB.slice(0, 5).toUpperCase());
+  await expect(a.getByTestId("pay-search-option").first()).toContainText(aliasB);
+  await a.getByTestId("pay-alias").press("ArrowDown");
+  await a.getByTestId("pay-alias").press("Enter");
+  await expect(a.getByTestId("pay-recipient")).toHaveText(walletB.toBase58());
+  await expect(a.getByTestId("pay-contact-name")).toHaveText(aliasB);
+  await expect(a.getByTestId("pay-add-contact")).toHaveCount(0);
 
   // 5. A charge is test USDT only: the asset choice is gone (SOL or any amount is a deposit to the address).
   await a.goto("/receive");
@@ -362,6 +375,24 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await a.goto("/");
   await expect(a.locator("[data-testid=activity-item][data-type=agent]")).toHaveCount(1);
   await expect(a.locator("[data-testid=activity-item][data-type=sent]").first()).toBeVisible();
+  // W6: no direction words; the agent's payment carries the Nia-Orb; the row names the contact.
+  const agentRow = a.locator("[data-testid=activity-item][data-type=agent]");
+  await expect(agentRow.getByTestId("activity-agent")).toHaveAccessibleName("AI agent");
+  const sentRow = a.locator("[data-testid=activity-item][data-type=sent]").first();
+  await expect(sentRow.getByTestId("activity-name")).toHaveText(aliasB);
+  await expect(sentRow.getByTestId("activity-amount")).toHaveText(/^−US\$ [\d.]+ USDT$/);
+  await expect(sentRow.getByTestId("activity-when")).not.toBeEmpty();
+  await expect(a.getByTestId("activity-open").first().locator("..").first()).not.toContainText(/\b(Sent|Received|Recebido|Enviado)\b/);
+  // W6: the receipt, and the PNG (downloaded where the browser cannot share files).
+  await sentRow.getByTestId("activity-open").click();
+  await expect(a.getByTestId("receipt-testnet")).toContainText("TESTNET — sem valor real / no real value");
+  await expect(a.getByTestId("receipt-amount")).toHaveText(/^−US\$ [\d.]+ USDT$/);
+  await expect(a.getByTestId("receipt-name")).toHaveText(aliasB);
+  await expect(a.getByTestId("receipt-explorer")).toHaveAttribute("href", /explorer\.solana\.com\/tx\/.*cluster=devnet/);
+  const [png] = await Promise.all([a.waitForEvent("download"), a.getByTestId("receipt-share").click()]);
+  expect(png.suggestedFilename()).toMatch(/^niara-receipt-.+\.png$/);
+  await a.keyboard.press("Escape");
+  await expect(a.getByTestId("receipt")).toHaveCount(0);
   await b.goto("/");
   await expect(b.getByTestId("usdt-balance")).toHaveText(`US$ ${126 + extra}.00 USDT`);
   await expect(b.locator("[data-testid=activity-item][data-type=received]").first()).toBeVisible();

@@ -236,8 +236,10 @@ test("charges in several currencies: USDC by an injected wallet, EURC and USDT s
   await expect(owner.getByTestId("charge-paid")).toHaveCount(0);
   const openRow = await chargeRow(owner, open.reference);
   await expect(openRow.getByTestId("charge-status")).toHaveText("Open");
-  // The page is still payable, in Portuguese for a Portuguese browser.
+  // The page is still payable, in Portuguese once the niara_lang cookie says so (a Portuguese
+  // browser alone gets English on a first visit).
   const ptCtx = await browser.newContext({ locale: "pt-BR" });
+  await ptCtx.addCookies([{ name: "niara_lang", value: "pt", url: "http://localhost:3000", secure: true, sameSite: "Lax" }]);
   const pt = await ptCtx.newPage();
   expect((await pt.goto(open.link))!.status()).toBe(200);
   await expect(pt.getByTestId("charge-link-amount")).toHaveText("US$ 4,00 USDC");

@@ -55,11 +55,8 @@ export async function resolveChargeLink(request: Request, reference: string): Pr
   }
 }
 
-/** "pt" when the request prefers Portuguese (Accept-Language), else "en". */
-export function requestLang(headers: Headers): "en" | "pt" {
-  const first = (headers.get("accept-language") ?? "").split(",")[0]?.trim().toLowerCase() ?? "";
-  return first.startsWith("pt") ? "pt" : "en";
-}
+/** The page language: the `niara_lang` cookie, else English (never Accept-Language; lib/lang.ts). */
+export { requestLang } from "./request-lang.ts";
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 

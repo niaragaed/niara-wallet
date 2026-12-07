@@ -9,22 +9,40 @@ import { sharedStoreMissing } from "@/lib/server/rate-limit";
 import { SHORT_ID_RE, fullPath, type ShortTarget } from "@/lib/short-link";
 import { ApprovalError, decodeProposal } from "@/lib/approval";
 import { explorerTx } from "@/lib/config";
+import { en } from "@/lib/i18n/en";
+import { pt } from "@/lib/i18n/pt";
+import { htmlLang, type Lang } from "@/lib/lang";
+import { requestLang } from "@/lib/server/request-lang";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const PAGE_HEAD = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Niara Wallet</title></head>
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+
+// The pages are in the language of the `niara_lang` cookie, English when there is none (lib/lang.ts).
+function head(lang: Lang): string {
+  return `<!doctype html><html lang="${htmlLang(lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Niara Wallet</title></head>
 <body style="font-family:system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem;line-height:1.5">`;
+}
+const copy = (lang: Lang) => (lang === "pt" ? pt : en).shortLink;
 
-const GONE = `${PAGE_HEAD}<h1 style="font-size:1.25rem">This link has expired or does not exist</h1>
-<p>Short links last at most 30 minutes. Ask for a new link, or use the full link that came with it.</p>
-<p><a href="/">Open Niara Wallet</a></p></body></html>`;
+function gonePage(lang: Lang): string {
+  const c = copy(lang);
+  return `${head(lang)}<h1 style="font-size:1.25rem">${esc(c.goneTitle)}</h1>
+<p>${esc(c.goneText)}</p>
+<p><a href="/">${esc(c.open)}</a></p></body></html>`;
+}
 
-function paidPage(signature: string): string {
-  return `${PAGE_HEAD}<h1 style="font-size:1.25rem">Payment already made</h1>
-<p lang="pt"><strong>Pagamento já efetuado</strong></p>
-<p>This request was already approved and paid. / Este pedido já foi aprovado e pago.</p>
-<p><a href="${explorerTx(signature)}" rel="noopener noreferrer">Solana Explorer</a> · <a href="/">Niara Wallet</a></p></body></html>`;
+function retryPage(lang: Lang): string {
+  const c = copy(lang);
+  return `${head(lang)}<h1 style="font-size:1.25rem">${esc(c.retryTitle)}</h1><p>${esc(c.retryText)}</p></body></html>`;
+}
+
+function paidPage(signature: string, lang: Lang): string {
+  const c = copy(lang);
+  return `${head(lang)}<h1 style="font-size:1.25rem">${esc(c.paidTitle)}</h1>
+<p>${esc(c.paidText)}</p>
+<p><a href="${explorerTx(signature)}" rel="noopener noreferrer">${esc(c.explorer)}</a> · <a href="/">Niara Wallet</a></p></body></html>`;
 }
 
 const HEADERS = { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" };
@@ -44,13 +62,14 @@ function referenceOf(t: ShortTarget): string | null {
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  if (sharedStoreMissing()) return new NextResponse(`${PAGE_HEAD}<h1 style="font-size:1.25rem">Try again in a moment</h1><p>This server cannot read short links right now. Use the full link that came with it.</p></body></html>`, { status: 503, headers: HEADERS });
+  const lang = requestLang(request.headers);
+  if (sharedStoreMissing()) return new NextResponse(retryPage(lang), { status: 503, headers: HEADERS });
   const target = SHORT_ID_RE.test(id) ? await getShort(id) : null;
-  if (!target) return new NextResponse(GONE, { status: 404, headers: HEADERS });
+  if (!target) return new NextResponse(gonePage(lang), { status: 404, headers: HEADERS });
 
   const reference = referenceOf(target);
   const paidSignature = reference ? await getPaid(reference) : null;
-  if (paidSignature) return new NextResponse(paidPage(paidSignature), { status: 410, headers: HEADERS });
+  if (paidSignature) return new NextResponse(paidPage(paidSignature, lang), { status: 410, headers: HEADERS });
 
   const res = NextResponse.redirect(new URL(fullPath(target), request.url), 302);
   res.headers.set("Cache-Control", "no-store");

@@ -141,10 +141,16 @@ test("charge link: any Solana Pay wallet, no Niara wallet in the browser", async
   await expect(payer.getByTestId("charge-link-closed")).toHaveAttribute("data-kind", "revoked");
   await expect(payer.getByRole("heading")).toHaveText("Charge cancelled");
 
-  // 5. An unknown reference: 404, in Portuguese for a Portuguese browser.
+  // 5. An unknown reference: 404. The language is English on a first visit even for a Portuguese
+  // browser (the ecosystem language rule), and Portuguese once the niara_lang cookie says so.
   const ptCtx = await browser.newContext({ locale: "pt-BR" });
   const ptPage = await ptCtx.newPage();
-  const missing = await ptPage.goto(`/c/${Keypair.generate().publicKey.toBase58()}`);
+  const unknown = `/c/${Keypair.generate().publicKey.toBase58()}`;
+  const missingFirst = await ptPage.goto(unknown);
+  expect(missingFirst!.status()).toBe(404);
+  await expect(ptPage.getByRole("heading")).toHaveText("This charge does not exist");
+  await ptCtx.addCookies([{ name: "niara_lang", value: "pt", url: "http://localhost:3000", secure: true, sameSite: "Lax" }]);
+  const missing = await ptPage.goto(unknown);
   expect(missing!.status()).toBe(404);
   await expect(ptPage.getByRole("heading")).toHaveText("Esta cobrança não existe");
   // A client cannot hand the page an open charge itself: the proxy drops the header.

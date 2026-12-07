@@ -194,6 +194,27 @@ export const en = {
       approveDelegation: "Delegation granted",
     },
   },
+  shortLink: {
+    goneTitle: "This link has expired or does not exist",
+    goneText: "Short links last at most 30 minutes. Ask for a new link, or use the full link that came with it.",
+    retryTitle: "Try again in a moment",
+    retryText: "This server cannot read short links right now. Use the full link that came with it.",
+    paidTitle: "Payment already made",
+    paidText: "This request was already approved and paid.",
+    open: "Open Niara Wallet",
+    explorer: "Solana Explorer",
+  },
+  notFound: {
+    title: "Page not found",
+    text: "This page does not exist, or the link is not valid any more.",
+    home: "Back to the start",
+  },
+  errorPage: {
+    title: "Something went wrong",
+    text: "The page could not be shown. Nothing was sent or signed. Try again, or go back to the start.",
+    retry: "Try again",
+    home: "Back to the start",
+  },
   receipt: {
     title: "Niara Wallet receipt",
     open: "Open receipt",

@@ -2,9 +2,10 @@
 
 // Language (EN/PT) and the wallet session of this browser.
 import { Buffer } from "buffer";
-import { createContext, useCallback, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { en, type Dictionary } from "@/lib/i18n/en";
 import { pt } from "@/lib/i18n/pt";
+import { hasLangCookie, htmlLang, langCookie, langFromCookieHeader, type Lang } from "@/lib/lang";
 import { clearSession, parseSession, readSessionRaw, saveSession, type Session } from "@/lib/session";
 
 // @solana/web3.js and the program client build instruction data with Buffer.
@@ -12,9 +13,8 @@ if (typeof window !== "undefined" && !(window as { Buffer?: unknown }).Buffer) {
   (window as unknown as { Buffer: typeof Buffer }).Buffer = Buffer;
 }
 
-export type Lang = "en" | "pt";
+export type { Lang };
 const DICTS: Record<Lang, Dictionary> = { en, pt };
-const LANG_KEY = "niara-wallet:lang";
 
 interface I18n {
   lang: Lang;
@@ -33,7 +33,7 @@ interface SessionState {
 
 const SessionContext = createContext<SessionState>({ ready: false, session: null, setSession: () => {}, signOut: () => {} });
 
-// localStorage is an external store: read it with useSyncExternalStore so the
+// The session lives in localStorage, an external store: read it with useSyncExternalStore so the
 // server render (no storage) and the first client render agree, then update.
 const CHANGE_EVENT = "niara-wallet:storage";
 const SERVER = "\u0000server";
@@ -48,34 +48,51 @@ function subscribe(onChange: () => void) {
 }
 const notify = () => window.dispatchEvent(new Event(CHANGE_EVENT));
 
-function readLang(): string {
-  try {
-    const saved = localStorage.getItem(LANG_KEY);
-    if (saved === "en" || saved === "pt") return saved;
-  } catch {
-    // storage unavailable
-  }
-  return navigator.language.toLowerCase().startsWith("pt") ? "pt" : "en";
-}
+// The language is the `niara_lang` cookie (lib/lang.ts): the server read it for this render and hands
+// it in, so the first paint is already in the right language. Switching writes the cookie.
+// One-time migration: a choice an earlier version kept in localStorage becomes the cookie.
+const LEGACY_LANG_KEY = "niara-wallet:lang";
 
-export function Providers({ children }: { children: ReactNode }) {
-  const langRaw = useSyncExternalStore(subscribe, readLang, () => "en");
+export function Providers({ children, initialLang }: { children: ReactNode; initialLang: Lang }) {
+  const [lang, setLangState] = useState<Lang>(initialLang);
   const sessionRaw = useSyncExternalStore(subscribe, readSessionRaw, () => SERVER);
-  const lang: Lang = langRaw === "pt" ? "pt" : "en";
   const ready = sessionRaw !== SERVER;
   const session = useMemo(() => (ready ? parseSession(sessionRaw) : null), [ready, sessionRaw]);
 
   useEffect(() => {
-    document.documentElement.lang = lang === "pt" ? "pt-BR" : "en";
+    document.documentElement.lang = htmlLang(lang);
   }, [lang]);
 
+  useEffect(() => {
+    // Another tab may have switched the language: follow the cookie when the tab is used again.
+    const sync = () => {
+      if (hasLangCookie(document.cookie)) setLangState(langFromCookieHeader(document.cookie));
+    };
+    window.addEventListener("focus", sync);
+    document.addEventListener("visibilitychange", sync);
+    const migrate = setTimeout(() => {
+      if (hasLangCookie(document.cookie)) return;
+      try {
+        const old = localStorage.getItem(LEGACY_LANG_KEY);
+        if (old === "en" || old === "pt") {
+          document.cookie = langCookie(old);
+          setLangState(old);
+        }
+        localStorage.removeItem(LEGACY_LANG_KEY);
+      } catch {
+        // storage unavailable
+      }
+    }, 0);
+    return () => {
+      clearTimeout(migrate);
+      window.removeEventListener("focus", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, []);
+
   const setLang = useCallback((l: Lang) => {
-    try {
-      localStorage.setItem(LANG_KEY, l);
-    } catch {
-      // ignore
-    }
-    notify();
+    document.cookie = langCookie(l);
+    setLangState(l);
   }, []);
 
   const setSession = useCallback((s: Session) => {
