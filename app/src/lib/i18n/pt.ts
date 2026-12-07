@@ -174,11 +174,9 @@ export const pt: Dictionary = {
   activity: {
     sent: "Enviado",
     received: "Recebido",
-    agentPaid: "Pago por agente",
     created: "Carteira criada",
-    to: "para",
-    from: "de",
-    by: "agente",
+    agent: "Agente de IA",
+    unknownSender: "Remetente desconhecido",
     actions: {
       transferSol: "Transferência de SOL",
       transferToken: "Transferência de token",

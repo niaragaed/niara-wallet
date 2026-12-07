@@ -1,0 +1,42 @@
+// What to call the other side of a transaction: the contact's nickname, else its payment key, else
+// the short address. One function, so the activity list and the receipt name people the same way.
+
+export type DisplayNameSource = "nickname" | "paymentKey" | "address" | "unknown";
+
+export interface NameBook {
+  /** Contacts on this device (and any synced ones loaded): by address, and for a payment-key contact by that key. */
+  contacts: readonly { kind: "address" | "alias"; name: string; target: string; address: string }[];
+  /** Wallet address -> its payment key (without "@"), when one was found. */
+  paymentKeys: ReadonlyMap<string, string>;
+}
+
+export const EMPTY_BOOK: NameBook = { contacts: [], paymentKeys: new Map() };
+
+/** `abcd…wxyz`: the first and last `n` characters. */
+export function shortAddress(address: string, n = 4): string {
+  return address.length > 2 * n + 1 ? `${address.slice(0, n)}…${address.slice(-n)}` : address;
+}
+
+/**
+ * The name to show for `address`. Order: the contact's nickname (matched by address, or by the
+ * payment key the address has), then the payment key written "@key", then the short address.
+ * `null` (the sender could not be told) is "unknown", for the caller to word.
+ */
+export function displayName(address: string | null | undefined, book: NameBook): { text: string; source: DisplayNameSource } {
+  if (!address) return { text: "", source: "unknown" };
+  const key = book.paymentKeys.get(address);
+  const contact = book.contacts.find((c) => c.address === address) ?? (key ? book.contacts.find((c) => c.kind === "alias" && c.target === key) : undefined);
+  if (contact) return { text: contact.name, source: "nickname" };
+  if (key) return { text: `@${key}`, source: "paymentKey" };
+  return { text: shortAddress(address), source: "address" };
+}
+
+/** Date and time in the user's own locale ("7 de dez. de 2026 14:05", "Dec 7, 2026, 2:05 PM"); `locale` undefined = the browser's. */
+export function formatWhen(unixSec: number | null, locale?: string): string {
+  if (unixSec === null) return "";
+  try {
+    return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(unixSec * 1000));
+  } catch {
+    return new Date(unixSec * 1000).toISOString();
+  }
+}

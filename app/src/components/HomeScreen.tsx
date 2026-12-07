@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowDownLeft, ArrowUpRight, Bot, Droplets, RefreshCw, Sparkles } from "lucide-react";
+import { Droplets, RefreshCw } from "lucide-react";
 import { SOL_DECIMALS, explorerAddress } from "@/lib/config";
-import { chargeCurrencies, defaultCurrency, formatAsset, formatMoney, type CurrencyCode } from "@/lib/currencies";
+import { chargeCurrencies, defaultCurrency, formatMoney, type CurrencyCode } from "@/lib/currencies";
 import { aliasesOf, fetchBalances, invalidateChainCache, requestFaucet, type Balances } from "@/lib/chain";
 import { fetchActivity, type ActivityItem } from "@/lib/activity";
 import { errorText, isRpcBusy } from "@/lib/error-text";
@@ -12,76 +12,13 @@ import { backoffDelay } from "@/lib/rpc/backoff";
 import { pollDelay } from "@/lib/rpc/poll";
 import { formatUnits } from "@/lib/units";
 import type { AliasAccount } from "@/lib/accounts";
-import type { PublicKey } from "@solana/web3.js";
 import type { Session } from "@/lib/session";
 import { useI18n } from "./providers";
+import { ActivityList, type Decimals } from "./ActivityList";
 import { LegacyAliasPanel } from "./AliasWarning";
 import { SetupBanner } from "./policy";
 import { AllowanceRenewalBanner } from "./TradingAllowanceScreen";
-import { Button, Card, CopyButton, Mono, Notice, TxLink, short } from "./ui";
-
-/** Decimals by mint, read from the mint accounts (the Home balances read every allowlisted one). */
-type Decimals = ReadonlyMap<string, number>;
-
-/**
- * SOL; an allowlisted currency with its symbol (US$, €, R$) and the mint's decimals; any other token
- * in base units with its short address (never named as a currency).
- */
-function amountText(mint: PublicKey | null, amount: bigint, decimals: Decimals, lang: "en" | "pt"): string {
-  if (mint === null) return formatAsset(amount, SOL_DECIMALS, null, lang);
-  const d = decimals.get(mint.toBase58());
-  return d !== undefined ? formatAsset(amount, d, mint, lang) : `${amount} ${short(mint.toBase58())}`;
-}
-
-function ActivityRow({ item, decimals }: { item: ActivityItem; decimals: Decimals }) {
-  const { t, lang } = useI18n();
-  const when = item.time ? new Date(item.time * 1000).toLocaleString(lang === "pt" ? "pt-BR" : "en-US") : "";
-  let icon = <Sparkles className="h-4 w-4 text-accent-violet" aria-hidden="true" />;
-  let title: string;
-  let detail: string | null = null;
-  let amount: string | null = null;
-  switch (item.type) {
-    case "sent":
-      icon = <ArrowUpRight className="h-4 w-4 text-negative" aria-hidden="true" />;
-      title = t.activity.sent;
-      detail = `${t.activity.to} ${short(item.counterparty.toBase58())}`;
-      amount = `−${amountText(item.mint, item.amount, decimals, lang)}`;
-      break;
-    case "received":
-      icon = <ArrowDownLeft className="h-4 w-4 text-positive" aria-hidden="true" />;
-      title = t.activity.received;
-      detail = item.counterparty ? `${t.activity.from} ${short(item.counterparty.toBase58())}` : null;
-      amount = `+${amountText(item.mint, item.amount, decimals, lang)}`;
-      break;
-    case "agent":
-      icon = <Bot className="h-4 w-4 text-accent-cyan" aria-hidden="true" />;
-      title = t.activity.agentPaid;
-      detail = `${t.activity.to} ${short(item.counterparty.toBase58())} · ${t.activity.by} ${short(item.agent.toBase58())}`;
-      amount = `−${amountText(item.mint, item.amount, decimals, lang)}`;
-      break;
-    case "action":
-      title = t.activity.actions[item.kind];
-      break;
-    case "created":
-      title = t.activity.created;
-      break;
-  }
-  return (
-    <li className="flex items-center gap-3 border-b border-border/60 py-3 last:border-0" data-testid="activity-item" data-type={item.type}>
-      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-bg-elevated">{icon}</span>
-      <div className="min-w-0 flex-1">
-        <p className="text-sm text-text-primary">{title}</p>
-        <p className="truncate text-xs text-text-muted">
-          {[detail, when].filter(Boolean).join(" · ")}{" "}
-          <a href={`https://explorer.solana.com/tx/${item.signature}?cluster=devnet`} target="_blank" rel="noopener noreferrer" className="text-accent-cyan hover:underline">
-            {short(item.signature, 6)}
-          </a>
-        </p>
-      </div>
-      {amount ? <Mono className="shrink-0 text-sm">{amount}</Mono> : null}
-    </li>
-  );
-}
+import { Button, Card, CopyButton, Mono, Notice, TxLink } from "./ui";
 
 export function HomeScreen({ session }: { session: Session }) {
   const { t, lang } = useI18n();
@@ -296,11 +233,7 @@ export function HomeScreen({ session }: { session: Session }) {
         ) : activity.length === 0 ? (
           <p className="text-sm text-text-secondary">{t.home.noActivity}</p>
         ) : (
-          <ul>
-            {activity.map((item, i) => (
-              <ActivityRow key={`${item.signature}-${i}`} item={item} decimals={decimalsByMint} />
-            ))}
-          </ul>
+          <ActivityList items={activity} decimals={decimalsByMint} wallet={wallet} />
         )}
       </Card>
     </div>

@@ -171,11 +171,9 @@ export const en = {
   activity: {
     sent: "Sent",
     received: "Received",
-    agentPaid: "Paid by agent",
     created: "Wallet created",
-    to: "to",
-    from: "from",
-    by: "agent",
+    agent: "AI agent",
+    unknownSender: "Unknown sender",
     actions: {
       transferSol: "SOL transfer",
       transferToken: "Token transfer",
