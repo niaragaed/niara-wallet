@@ -49,3 +49,13 @@ test("the reserved payment-key list holds the word only as data, and no UI strin
   assert.equal(typeof pt.aliasWarning.reserved, "string");
   assert.equal(aliasWarning(word)?.kind, "reserved");
 });
+
+test('PT wording: "aparelho" everywhere, "dispositivo" nowhere (W6 task 7)', () => {
+  const src = readFileSync(new URL("../src/lib/i18n/pt.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /dispositiv/i);
+  assert.doesNotMatch(JSON.stringify(pt), /dispositiv/i);
+  assert.match(pt.cosign.unknownDevice, /aparelho/);
+  assert.equal(pt.settings.device(2), "Aparelho 2");
+  assert.equal(pt.onboarding.devicesOption(1), "1 aparelho (este)");
+  assert.equal(pt.onboarding.devicesOption(3), "3 aparelhos");
+});
