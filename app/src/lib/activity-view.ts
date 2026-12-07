@@ -1,5 +1,22 @@
 // How an activity item is classified for display (components/ActivityList.tsx, components/Receipt.tsx).
+import type { PublicKey } from "@solana/web3.js";
+import { SOL_DECIMALS } from "./config.ts";
+import { formatAsset } from "./currencies.ts";
+import { shortAddress, type NameBook } from "./display-name.ts";
 import type { ActivityItem } from "./activity.ts";
+
+/** Decimals by mint, read from the mint accounts (the Home balances read every allowlisted one). */
+export type Decimals = ReadonlyMap<string, number>;
+
+/**
+ * SOL; an allowlisted currency with its symbol (US$, €, R$) and the mint's decimals; any other token
+ * in base units with its short address (never named as a currency).
+ */
+export function amountText(mint: PublicKey | null, amount: bigint, decimals: Decimals, lang: "en" | "pt"): string {
+  if (mint === null) return formatAsset(amount, SOL_DECIMALS, null, lang);
+  const d = decimals.get(mint.toBase58());
+  return d !== undefined ? formatAsset(amount, d, mint, lang) : `${amount} ${shortAddress(mint.toBase58())}`;
+}
 
 /** The transfer kinds: the ones with a counterparty, a direction and an amount. */
 export type TransferItem = Extract<ActivityItem, { type: "sent" | "received" | "agent" }>;
@@ -10,3 +27,8 @@ export const byAgent = (i: TransferItem): boolean => i.type === "agent" || (i.ty
 export const isOutgoing = (i: TransferItem): boolean => i.type !== "received";
 /** "+" for money in, "−" (a real minus sign) for money out. */
 export const signOf = (i: TransferItem): "+" | "−" => (isOutgoing(i) ? "−" : "+");
+
+/** The payment key of `address` if the name book knows one: the one looked up, else that of a payment-key contact saved for it. */
+export function paymentKeyOf(address: string, book: NameBook): string | null {
+  return book.paymentKeys.get(address) ?? book.contacts.find((c) => c.kind === "alias" && c.address === address)?.target ?? null;
+}

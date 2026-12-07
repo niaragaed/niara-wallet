@@ -11,10 +11,11 @@ import { errorText, isRpcBusy } from "@/lib/error-text";
 import { backoffDelay } from "@/lib/rpc/backoff";
 import { pollDelay } from "@/lib/rpc/poll";
 import { formatUnits } from "@/lib/units";
+import type { Decimals } from "@/lib/activity-view";
 import type { AliasAccount } from "@/lib/accounts";
 import type { Session } from "@/lib/session";
 import { useI18n } from "./providers";
-import { ActivityList, type Decimals } from "./ActivityList";
+import { ActivityList } from "./ActivityList";
 import { LegacyAliasPanel } from "./AliasWarning";
 import { SetupBanner } from "./policy";
 import { AllowanceRenewalBanner } from "./TradingAllowanceScreen";
@@ -233,7 +234,7 @@ export function HomeScreen({ session }: { session: Session }) {
         ) : activity.length === 0 ? (
           <p className="text-sm text-text-secondary">{t.home.noActivity}</p>
         ) : (
-          <ActivityList items={activity} decimals={decimalsByMint} wallet={wallet} />
+          <ActivityList items={activity} decimals={decimalsByMint} wallet={wallet} ownKey={aliases?.[0]?.handle ?? null} />
         )}
       </Card>
     </div>

@@ -6,32 +6,18 @@
 // arrow icon, never by a word. A transfer an AI agent executed carries the Nia-Orb instead of the
 // arrow. System events (charges session opened, agent limits updated, ...) keep their descriptive
 // titles.
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownLeft, ArrowUpRight, Sparkles } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
-import { SOL_DECIMALS } from "@/lib/config";
-import { formatAsset } from "@/lib/currencies";
 import { aliasesOf } from "@/lib/chain";
 import type { ActivityItem } from "@/lib/activity";
-import { byAgent, isOutgoing, isTransfer, signOf } from "@/lib/activity-view";
+import { amountText, byAgent, isOutgoing, isTransfer, signOf, type Decimals, type TransferItem } from "@/lib/activity-view";
 import { EMPTY_BOOK, displayName, formatWhen, type NameBook } from "@/lib/display-name";
 import { browserStore, loadLocalContacts } from "@/lib/local-contacts";
 import { NiaOrb } from "./icons/NiaOrb";
+import { ReceiptDialog } from "./Receipt";
 import { useI18n } from "./providers";
-import { Mono, short } from "./ui";
-
-/** Decimals by mint, read from the mint accounts (the Home balances read every allowlisted one). */
-export type Decimals = ReadonlyMap<string, number>;
-
-/**
- * SOL; an allowlisted currency with its symbol (US$, €, R$) and the mint's decimals; any other token
- * in base units with its short address (never named as a currency).
- */
-export function amountText(mint: PublicKey | null, amount: bigint, decimals: Decimals, lang: "en" | "pt"): string {
-  if (mint === null) return formatAsset(amount, SOL_DECIMALS, null, lang);
-  const d = decimals.get(mint.toBase58());
-  return d !== undefined ? formatAsset(amount, d, mint, lang) : `${amount} ${short(mint.toBase58())}`;
-}
+import { Mono } from "./ui";
 
 /** The contacts on this device plus the payment keys of the counterparties on screen (looked up a few at a time). */
 export function useNameBook(wallet: string, items: readonly ActivityItem[] | null): NameBook {
@@ -72,7 +58,7 @@ export function useNameBook(wallet: string, items: readonly ActivityItem[] | nul
   return useMemo(() => (contacts.length === 0 && keys.size === 0 ? EMPTY_BOOK : { contacts, paymentKeys: keys }), [contacts, keys]);
 }
 
-export function ActivityRow({ item, decimals, book }: { item: ActivityItem; decimals: Decimals; book: NameBook }) {
+export function ActivityRow({ item, decimals, book, onOpen }: { item: ActivityItem; decimals: Decimals; book: NameBook; onOpen?: (item: TransferItem, trigger: HTMLElement) => void }) {
   const { t, lang } = useI18n();
   const when = formatWhen(item.time);
   if (!isTransfer(item)) {
@@ -92,11 +78,20 @@ export function ActivityRow({ item, decimals, book }: { item: ActivityItem; deci
   }
   const out = isOutgoing(item);
   const name = item.counterparty ? displayName(item.counterparty.toBase58(), book).text : t.activity.unknownSender;
+  const amount = amountText(item.mint, item.amount, decimals, lang);
   const tone = out ? "text-negative" : "text-positive";
   const direction = out ? t.activity.sent : t.activity.received;
   const Arrow = out ? ArrowUpRight : ArrowDownLeft;
   return (
-    <li className="flex items-center gap-3 border-b border-border/60 py-3 last:border-0" data-testid="activity-item" data-type={item.type} data-direction={out ? "out" : "in"}>
+    <li className="border-b border-border/60 last:border-0" data-testid="activity-item" data-type={item.type} data-direction={out ? "out" : "in"}>
+     <button
+      type="button"
+      onClick={(e) => onOpen?.(item, e.currentTarget)}
+      aria-haspopup="dialog"
+      aria-label={`${t.receipt.open}: ${name}, ${signOf(item)}${amount}, ${when}`}
+      className="flex w-full items-center gap-3 rounded-sm py-3 text-left hover:bg-bg-elevated/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-blue"
+      data-testid="activity-open"
+     >
       <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-bg-elevated ${tone}`}>
         {byAgent(item) ? (
           <NiaOrb title={t.activity.agent} className="h-4 w-4" data-testid="activity-agent" />
@@ -114,19 +109,39 @@ export function ActivityRow({ item, decimals, book }: { item: ActivityItem; deci
       </div>
       <Mono className={`shrink-0 text-sm ${tone}`} data-testid="activity-amount">
         {signOf(item)}
-        {amountText(item.mint, item.amount, decimals, lang)}
+        {amount}
       </Mono>
+     </button>
     </li>
   );
 }
 
-export function ActivityList({ items, decimals, wallet }: { items: readonly ActivityItem[]; decimals: Decimals; wallet: string }) {
+export function ActivityList({ items, decimals, wallet, ownKey }: { items: readonly ActivityItem[]; decimals: Decimals; wallet: string; ownKey: string | null }) {
   const book = useNameBook(wallet, items);
+  const [open, setOpen] = useState<TransferItem | null>(null);
+  const trigger = useRef<HTMLElement | null>(null);
+  const close = useCallback(() => {
+    setOpen(null);
+    // Back to the row that opened the receipt.
+    setTimeout(() => trigger.current?.focus(), 0);
+  }, []);
   return (
-    <ul>
-      {items.map((item, i) => (
-        <ActivityRow key={`${item.signature}-${i}`} item={item} decimals={decimals} book={book} />
-      ))}
-    </ul>
+    <>
+      <ul>
+        {items.map((item, i) => (
+          <ActivityRow
+            key={`${item.signature}-${i}`}
+            item={item}
+            decimals={decimals}
+            book={book}
+            onOpen={(it, el) => {
+              trigger.current = el;
+              setOpen(it);
+            }}
+          />
+        ))}
+      </ul>
+      {open ? <ReceiptDialog item={open} wallet={wallet} ownKey={ownKey} book={book} decimals={decimals} onClose={close} /> : null}
+    </>
   );
 }
