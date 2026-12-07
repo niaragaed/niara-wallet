@@ -982,8 +982,12 @@ builds the `update_config` that keeps the two devnet pairs in place (0: `localho
 `niaraglobal.com`, both read from the chain) and appends pair 2, `(wallet.niaraglobal.com,
 https://wallet.niaraglobal.com)`, with the admin unchanged. It simulates only once ProgramData
 holds the W5 binary (same length and SHA-256; `--expect-binary <.so>` compares with another
-build). Until then it prints the instruction (233 bytes of data) and stops. It never signs and
-never sends.
+build). Until then it prints the instruction (233 bytes of data) and stops. Without `--send` it
+never signs and never sends. `--send --admin <keypair.json>` (W6) signs only after, in the same
+run: the genesis hash is devnet's, ProgramData holds the W5 binary, the keypair's public key is the
+config admin (`J4MbfMByFjuKFShksbAAonro6s1cSZsJRYPtXY3HyD8K`), and a simulation of the exact message
+to be signed returned `err: null`. It then prints the signature and the config's pairs read back
+after confirmation, and never prints key material.
 
 Run on 2026-12-06 against devnet, it stopped: devnet still holds the 610,512-byte binary. A
 throwaway copy pointed at a local validator ran the simulation (the W5 binary, a copy of the devnet

@@ -384,7 +384,9 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await expect(sentRow.getByTestId("activity-when")).not.toBeEmpty();
   await expect(a.getByTestId("activity-open").first().locator("..").first()).not.toContainText(/\b(Sent|Received|Recebido|Enviado)\b/);
   // W6: the receipt, and the PNG (downloaded where the browser cannot share files).
+  if (process.env.E2E_SHOTS) await a.locator("section", { has: a.getByTestId("refresh") }).screenshot({ path: `${process.env.E2E_SHOTS}/activity.png` });
   await sentRow.getByTestId("activity-open").click();
+  if (process.env.E2E_SHOTS) await a.getByTestId("receipt").screenshot({ path: `${process.env.E2E_SHOTS}/receipt.png` });
   await expect(a.getByTestId("receipt-testnet")).toContainText("TESTNET — sem valor real / no real value");
   await expect(a.getByTestId("receipt-amount")).toHaveText(/^−US\$ [\d.]+ USDT$/);
   await expect(a.getByTestId("receipt-name")).toHaveText(aliasB);

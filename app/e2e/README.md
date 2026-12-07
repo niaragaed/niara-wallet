@@ -76,6 +76,8 @@ credential, standing in for the phone the cross-device prompt reaches), with the
 key in the result and the signature verified in Node; and a discoverable passkey that is no device
 of the wallet, refused with `unknown_device`.
 
+`language.spec.ts` (W6; needs only the app) checks the ecosystem language rule in a Portuguese browser: the first server response is English, the switch writes `niara_lang` (one year, Lax, Secure), the next server render is already Portuguese, and the 404 page, `/a/<id>`, `/sign` and `/approve` follow the cookie. `receipt-png.spec.ts` (W6; needs no app and no chain) draws the receipt in a real canvas and checks the PNG signature, size and the TESTNET banners. A Portuguese browser alone gets English: specs that want Portuguese add the cookie (`addCookies`, `secure: true` works on http://localhost). `wallet.spec.ts` also covers the W6 flows (Add to contacts, contact search by keyboard, the activity row and the Nia-Orb, the receipt and its PNG download); `E2E_SHOTS=<dir>` saves screenshots of the activity card and the receipt.
+
 Wallet creation is rate-limited per IP in the app's memory: running every spec against one
 `next start` can hit "Too many requests". Restart `next start` between long runs.
 

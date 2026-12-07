@@ -103,6 +103,19 @@ the order.
 
 The program accepts any payment key of 3 to 32 characters from `a-z 0-9 . _ -`; an on-chain rule against lookalikes is planned for phase 2 (see [docs/pre-mainnet-checklist.md](../docs/pre-mainnet-checklist.md)). Until then the app warns, without blocking, when a payment key is registered (onboarding) or resolved (Pay, `/approve`, `/cosign`, the Agents allowlist), if it ends like a domain or a name-service name (`.sol`, `.eth`, `.com`, `.bnb`, `.com.br` and similar) or matches a reserved name: banks and payment brands in Brazil, wallets and exchanges, Niara's names, and staff words such as `admin`, `support` and `suporte`. The list is kept in one file, `src/lib/alias-warning.ts`. The Pay confirmation always shows the full recipient address next to the payment key.
 
+A payment key the owner registered before those rules keeps working, and Home explains why it is flagged, per reason (the name service a suffix imitates, or what a reserved name looks like, never the name itself). It offers two ways out: register a new payment key, and release the old one (`ReleaseAlias`: the program lets the wallet release its own alias, so the owner can).
+
+## Language (`niara_lang` cookie)
+
+The ecosystem rule: on a first visit the language is **English**, whatever the browser's language; `Accept-Language` and `navigator.language` are never used to choose. The user may switch (EN/PT; more languages later). The choice is stored in the first-party cookie `niara_lang` (`Max-Age` one year, `Path=/`, `SameSite=Lax`, `Secure`, no `Domain`), which the server reads: the root layout, `/sign`, `/approve`, `/c/<reference>` (closed pages and the no-JavaScript render), `/a/<id>`, the 404 and error pages all render in it with no flash. It stays until the user clears browsing data. `src/lib/lang.ts` is the one place that knows the cookie. A choice an earlier version kept in localStorage is migrated to the cookie once.
+
+## Contacts on this device, activity and receipts
+
+- Paying a payment key that is not a contact offers "Add to contacts" (ticked by default, optional nickname). The contact is saved on **this device** (localStorage, per wallet: nickname plus payment key or Solana address and, for a key, the address it resolved to) only after the payment went through. No CPF, date of birth or postal address is stored anywhere; a nickname that looks like a document number is refused (`src/lib/local-contacts.ts`). These are separate from the signed, synced contacts of `/contacts`.
+- Pay's search filters those contacts while typing (nickname, payment key, start of an address; no case or accent sensitivity) and looks up a complete payment key that is not a contact on-chain (`src/lib/contact-search.ts`, `src/components/ContactSearch.tsx`).
+- The activity list names the other side by nickname, else payment key, else short address (`src/lib/display-name.ts`), shows direction by icon and sign/colour (no words), and marks transfers an AI agent executed with the Nia-Orb (`src/components/icons/NiaOrb.tsx`: one placeholder SVG until the designer's vector replaces that file).
+- Tapping a transfer opens its receipt; "Share receipt" draws a PNG on a canvas (`src/lib/receipt-image.ts`) and shares it with the Web Share API (files) or downloads it. While on devnet the picture carries "TESTNET — sem valor real / no real value". Nothing leaves the browser and no origin was added to the CSP.
+
 ## Relayer
 
 - Checks the RPC's genesis hash and refuses anything but devnet.
