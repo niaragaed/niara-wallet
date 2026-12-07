@@ -57,3 +57,32 @@ test("the central bank's instant payment brand and its common variants are reser
   assert.equal(aliasWarning(`${w}.br`)?.kind, "domain", "a .br ending is flagged as a domain first");
   assert.equal(aliasWarning("pixel.art"), null, "a longer word that merely starts the same is not flagged");
 });
+
+test("a warning has a plain-words reason: the name service a suffix imitates, or what a reserved name looks like", async () => {
+  const { warningReason, reservedCategory } = await import("../src/lib/alias-warning.ts");
+  const w = (h: string) => warningReason(aliasWarning(h)!);
+  assert.deepEqual(w("maria.sol"), { kind: "domain", suffix: "sol", service: "sns" });
+  assert.deepEqual(w("vitalik.eth"), { kind: "domain", suffix: "eth", service: "ens" });
+  assert.deepEqual(w("cz.bnb"), { kind: "domain", suffix: "bnb", service: "bns" });
+  assert.deepEqual(w("maria.crypto"), { kind: "domain", suffix: "crypto", service: "names" });
+  assert.deepEqual(w("loja.com"), { kind: "domain", suffix: "com", service: "web" });
+  assert.deepEqual(w("joao.com.br"), { kind: "domain", suffix: "com.br", service: "web" });
+  assert.deepEqual(w("nubank2"), { kind: "reserved", category: "bank" });
+  assert.deepEqual(w("mercado.pago"), { kind: "reserved", category: "payment" });
+  assert.deepEqual(w("phantom"), { kind: "reserved", category: "wallet" });
+  assert.deepEqual(w("n1ara"), { kind: "reserved", category: "niara" });
+  assert.deepEqual(w("suporte.niara"), { kind: "reserved", category: "support" });
+  // Every reserved name has a category, and the reason never carries the matched name.
+  for (const n of RESERVED_NAMES) assert.ok(["bank", "payment", "wallet", "niara", "support"].includes(reservedCategory(n)), n);
+  assert.deepEqual(Object.keys(w("nubank2")).sort(), ["category", "kind"]);
+});
+
+test("the legacy-key texts cover every reason in both languages", async () => {
+  const { en } = await import("../src/lib/i18n/en.ts");
+  const { pt } = await import("../src/lib/i18n/pt.ts");
+  for (const dict of [en, pt]) {
+    for (const k of ["sns", "ens", "bns", "names", "web"] as const) assert.match(dict.aliasWarning.why[k]("sol"), /“\.sol”/);
+    for (const k of ["bank", "payment", "wallet", "niara", "support"] as const) assert.ok(dict.aliasWarning.why[k].length > 10);
+  }
+  assert.match(pt.aliasWarning.why.sns("sol"), /imita um domínio do Solana Name Service/);
+});

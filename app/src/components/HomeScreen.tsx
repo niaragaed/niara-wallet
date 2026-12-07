@@ -10,12 +10,12 @@ import { fetchActivity, type ActivityItem } from "@/lib/activity";
 import { errorText, isRpcBusy } from "@/lib/error-text";
 import { backoffDelay } from "@/lib/rpc/backoff";
 import { pollDelay } from "@/lib/rpc/poll";
-import { aliasWarning } from "@/lib/alias-warning";
 import { formatUnits } from "@/lib/units";
 import type { AliasAccount } from "@/lib/accounts";
 import type { PublicKey } from "@solana/web3.js";
 import type { Session } from "@/lib/session";
 import { useI18n } from "./providers";
+import { LegacyAliasPanel } from "./AliasWarning";
 import { SetupBanner } from "./policy";
 import { AllowanceRenewalBanner } from "./TradingAllowanceScreen";
 import { Button, Card, CopyButton, Mono, Notice, TxLink, short } from "./ui";
@@ -262,11 +262,7 @@ export function HomeScreen({ session }: { session: Session }) {
                     <span className="font-mono text-lg text-text-primary" data-testid="alias">
                       {a.handle}
                     </span>
-                    {aliasWarning(a.handle) ? (
-                      <span className="block text-xs text-warning" data-testid="alias-legacy">
-                        {t.aliasWarning.ownLegacy}
-                      </span>
-                    ) : null}
+                    <LegacyAliasPanel session={session} alias={a} onChanged={refresh} />
                   </li>
                 ))}
               </ul>

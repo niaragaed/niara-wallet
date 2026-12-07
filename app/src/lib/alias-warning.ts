@@ -23,28 +23,46 @@ export const DOMAIN_SUFFIXES: readonly string[] = [
   "br", "com.br", "net.br", "org.br", "gov.br", "app.br",
 ];
 
-/** Names a stranger may use to look official. Compared token by token, and as the whole handle. */
-export const RESERVED_NAMES: readonly string[] = [
+/** Why a name is reserved, in the words the UI uses to explain a warning (never the matched name itself). */
+export type ReservedCategory = "bank" | "payment" | "wallet" | "niara" | "support";
+
+/** Names a stranger may use to look official, by what they look like. */
+const RESERVED_BY_CATEGORY: Readonly<Record<ReservedCategory, readonly string[]>> = {
   // banks in Brazil
-  "itau", "itauunibanco", "bradesco", "santander", "caixa", "caixaeconomica", "bb", "bancodobrasil", "nubank", "nu", "inter", "bancointer",
-  "c6", "c6bank", "btg", "btgpactual", "xp", "xpinvestimentos", "safra", "banrisul", "sicoob", "sicredi", "original", "bancooriginal",
-  "pan", "bancopan", "neon", "next", "agibank", "bmg", "mercantil", "daycoval", "banco", "bancocentral", "bacen", "febraban",
-  // the Brazilian central bank's instant payment scheme and its common lookalikes. DATA, never UI
-  // text: this file is the only place in src/ allowed to contain that word (test/i18n.test.ts), and
-  // a reserved match never echoes the matched name in the UI (components/AliasWarning.tsx).
-  "pix", "pixoficial", "pixbr", "pixbrasil", "pixbacen", "chavepix", "meupix", "pixsuporte", "suportepix",
-  // payment brands and acquirers
-  "picpay", "mercadopago", "pagseguro", "pagbank", "stone", "ton", "cielo", "rede", "getnet", "sumup", "infinitepay", "ame", "recargapay",
-  "paypal", "visa", "mastercard", "elo", "hipercard", "amex", "americanexpress", "googlepay", "applepay", "samsungpay", "wise", "revolut",
+  bank: [
+    "itau", "itauunibanco", "bradesco", "santander", "caixa", "caixaeconomica", "bb", "bancodobrasil", "nubank", "nu", "inter", "bancointer",
+    "c6", "c6bank", "btg", "btgpactual", "xp", "xpinvestimentos", "safra", "banrisul", "sicoob", "sicredi", "original", "bancooriginal",
+    "pan", "bancopan", "neon", "next", "agibank", "bmg", "mercantil", "daycoval", "banco", "bancocentral", "bacen", "febraban",
+  ],
+  payment: [
+    // the Brazilian central bank's instant payment scheme and its common lookalikes. DATA, never UI
+    // text: this file is the only place in src/ allowed to contain that word (test/i18n.test.ts), and
+    // a reserved match never echoes the matched name in the UI (components/AliasWarning.tsx).
+    "pix", "pixoficial", "pixbr", "pixbrasil", "pixbacen", "chavepix", "meupix", "pixsuporte", "suportepix",
+    // payment brands and acquirers
+    "picpay", "mercadopago", "pagseguro", "pagbank", "stone", "ton", "cielo", "rede", "getnet", "sumup", "infinitepay", "ame", "recargapay",
+    "paypal", "visa", "mastercard", "elo", "hipercard", "amex", "americanexpress", "googlepay", "applepay", "samsungpay", "wise", "revolut",
+  ],
   // wallets, exchanges and networks
-  "solana", "phantom", "solflare", "backpack", "binance", "coinbase", "kraken", "mercadobitcoin", "foxbit", "novadax", "bitso", "tether", "usdt", "usdc", "circle",
+  wallet: ["solana", "phantom", "solflare", "backpack", "binance", "coinbase", "kraken", "mercadobitcoin", "foxbit", "novadax", "bitso", "tether", "usdt", "usdc", "circle"],
   // Niara
-  "niara", "niaraglobal", "niarawallet", "niaraexchange", "niararegister",
+  niara: ["niara", "niaraglobal", "niarawallet", "niaraexchange", "niararegister"],
   // staff and support words
-  "admin", "administrator", "administrador", "root", "system", "sistema", "support", "suporte", "help", "ajuda", "helpdesk",
-  "security", "seguranca", "official", "oficial", "staff", "team", "equipe", "atendimento", "sac", "ouvidoria", "verify", "verificacao",
-  "billing", "cobranca", "financeiro", "refund", "reembolso", "receita", "receitafederal", "gov", "governo",
-];
+  support: [
+    "admin", "administrator", "administrador", "root", "system", "sistema", "support", "suporte", "help", "ajuda", "helpdesk",
+    "security", "seguranca", "official", "oficial", "staff", "team", "equipe", "atendimento", "sac", "ouvidoria", "verify", "verificacao",
+    "billing", "cobranca", "financeiro", "refund", "reembolso", "receita", "receitafederal", "gov", "governo",
+  ],
+};
+
+/** Names a stranger may use to look official. Compared token by token, and as the whole handle. */
+export const RESERVED_NAMES: readonly string[] = Object.values(RESERVED_BY_CATEGORY).flat();
+
+/** Which category a reserved name (as listed) belongs to. */
+export function reservedCategory(name: string): ReservedCategory {
+  for (const [category, names] of Object.entries(RESERVED_BY_CATEGORY)) if (names.includes(name)) return category as ReservedCategory;
+  return "support";
+}
 
 /** Reserved names long enough to be looked for inside a longer handle ("nubankoficial", "suporteniara"). */
 export const MIN_EMBEDDED = 6;
@@ -83,4 +101,18 @@ export function aliasWarning(handle: string): AliasWarning | null {
   if (joined) return { kind: "reserved", name: joined };
   const embedded = RESERVED_NAMES.find((n) => n.length >= MIN_EMBEDDED && compact.includes(fold(n)));
   return embedded ? { kind: "reserved", name: embedded } : null;
+}
+
+/** What a warning is about, for the UI to say in plain words. A reserved match never carries the name. */
+export type WarningReason =
+  | { kind: "domain"; suffix: string; service: "sns" | "ens" | "bns" | "names" | "web" }
+  | { kind: "reserved"; category: ReservedCategory };
+
+const NAME_SERVICES = new Set(["crypto", "nft", "wallet", "x", "bit", "dao", "blockchain", "ton", "base", "arb", "btc", "lens", "id"]);
+
+/** The reason behind `w`, one of a fixed set the i18n texts cover. */
+export function warningReason(w: AliasWarning): WarningReason {
+  if (w.kind === "reserved") return { kind: "reserved", category: reservedCategory(w.name) };
+  const service = w.suffix === "sol" ? "sns" : w.suffix === "eth" || w.suffix === "ens" ? "ens" : w.suffix === "bnb" ? "bns" : NAME_SERVICES.has(w.suffix) ? "names" : "web";
+  return { kind: "domain", suffix: w.suffix, service };
 }
