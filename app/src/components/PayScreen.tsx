@@ -16,6 +16,7 @@ import { chargeBlock, paidSignatureOf, referenceMisused, type RefState } from "@
 import { verifyPayment } from "@/lib/payment-proof";
 import { ChargesApiError, fetchContacts, fetchPublicCharge, openChargesSession } from "@/lib/charges-client";
 import { contactCheck, type Contact } from "@/lib/contacts";
+import { browserStore, addLocalContact, findContact, loadLocalContacts, validateNickname, type LocalContact } from "@/lib/local-contacts";
 import { chargeState } from "@/lib/charge-chain";
 import { formatUnits, toBaseUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
@@ -36,6 +37,8 @@ interface Draft {
   fixedAmount: bigint | null;
   /** The saved contact this payment goes to (its name is the owner's own label). */
   contactName?: string;
+  /** The payment key was typed (or picked as one) rather than a link or a saved contact: it can be added to the contacts. */
+  viaPaymentKey: boolean;
 }
 
 function symbolOf(token: TokenMeta | null): string {
@@ -84,7 +87,20 @@ export function PayScreen({ session }: { session: Session }) {
   const [contacts, setContacts] = useState<Contact[] | "session" | null>(null);
   const [contactId, setContactId] = useState("");
   const [contactAsset, setContactAsset] = useState<CurrencyCode | "SOL">("USDT");
+  /** Contacts kept on this device (lib/local-contacts.ts). */
+  const [localContacts, setLocalContacts] = useState<LocalContact[]>([]);
+  const [addToContacts, setAddToContacts] = useState(true);
+  const [nickname, setNickname] = useState("");
+  const [contactSaved, setContactSaved] = useState<{ ok: boolean; name?: string } | null>(null);
   const [contactBlocked, setContactBlocked] = useState<"alias-changed" | "alias-gone" | null>(null);
+
+  useEffect(() => {
+    const id = setTimeout(() => {
+      const store = browserStore();
+      setLocalContacts(store ? loadLocalContacts(store, session.wallet.toBase58()) : []);
+    }, 0);
+    return () => clearTimeout(id);
+  }, [session.wallet]);
 
   // A charge carries a reference AND a fixed amount. A Niara charge lives on-chain: the charge
   // account says whether it is open, and its closing event whether it was paid or cancelled (fails
@@ -146,8 +162,11 @@ export function PayScreen({ session }: { session: Session }) {
         const decimals = token ? token.decimals : SOL_DECIMALS;
         const fixedAmount = request.amount !== undefined ? toBaseUnits(request.amount, decimals) : null;
         const recipientAlias = typedAlias ?? (await aliasesOf(request.recipient).catch(() => []))[0]?.handle ?? null;
-        setDraft({ request, recipientAlias, token, fixedAmount, contactName });
+        setDraft({ request, recipientAlias, token, fixedAmount, contactName, viaPaymentKey: typedAlias !== null && contactName === undefined });
         setAmountInput("");
+        setAddToContacts(true);
+        setNickname("");
+        setContactSaved(null);
       } catch (e) {
         setError(errorText(e, t));
       }
@@ -312,6 +331,27 @@ export function PayScreen({ session }: { session: Session }) {
   }
   const insufficient = amount !== null && balance !== null && amount > balance;
 
+  /** Offered only for a payment key that is not a contact yet; the box is ticked by default. */
+  const canAddContact = !!draft && draft.viaPaymentKey && !!draft.recipientAlias && !findContact(localContacts, { address: draft.request.recipient.toBase58(), handle: draft.recipientAlias });
+  let nicknameOk = true;
+  if (nickname.trim()) {
+    try {
+      validateNickname(nickname);
+    } catch {
+      nicknameOk = false;
+    }
+  }
+
+  /** After a payment that went through: the contact is saved on this device (never blocks or fails the payment). */
+  function saveContactAfterPayment() {
+    if (!draft || !canAddContact || !addToContacts || !nicknameOk || !draft.recipientAlias) return;
+    const store = browserStore();
+    const wallet = session.wallet.toBase58();
+    const saved = store ? addLocalContact(store, wallet, { kind: "alias", handle: draft.recipientAlias, address: draft.request.recipient, nickname }, Math.floor(Date.now() / 1000)) : null;
+    setContactSaved(saved ? { ok: true, name: saved.name } : { ok: false });
+    if (store) setLocalContacts(loadLocalContacts(store, wallet));
+  }
+
   async function pay() {
     if (!draft || amount === null || amount <= 0n) return;
     setBusy(true);
@@ -341,6 +381,7 @@ export function PayScreen({ session }: { session: Session }) {
         sig = await runOwnerAction(session, { kind: "transferSol", recipient, lamports: amount, reference });
       }
       setSent(sig);
+      saveContactAfterPayment();
     } catch (e) {
       if (e instanceof NeedsApproval) setPending(e);
       else setError(errorText(e, t));
@@ -580,6 +621,36 @@ export function PayScreen({ session }: { session: Session }) {
               </p>
             ) : null}
             {insufficient ? <Notice kind="warning">{t.pay.insufficient}</Notice> : null}
+            {canAddContact && !sent && !pending ? (
+              <div className="space-y-2 rounded-md border border-border/60 px-3 py-2.5">
+                <label className="flex items-center gap-2 text-sm text-text-primary">
+                  <input type="checkbox" checked={addToContacts} onChange={(e) => setAddToContacts(e.target.checked)} className="h-4 w-4 accent-accent-blue" data-testid="pay-add-contact" />
+                  {t.pay.addToContacts}
+                </label>
+                {addToContacts ? (
+                  <div className="space-y-1">
+                    <label className="block text-xs text-text-secondary" htmlFor="pay-add-contact-name">
+                      {t.pay.contactNickname}
+                    </label>
+                    <Input
+                      id="pay-add-contact-name"
+                      value={nickname}
+                      onChange={(e) => setNickname(e.target.value)}
+                      placeholder={draft?.recipientAlias ?? ""}
+                      maxLength={32}
+                      aria-invalid={!nicknameOk}
+                      data-testid="pay-add-contact-name"
+                    />
+                    <p className={`text-xs ${nicknameOk ? "text-text-muted" : "text-negative"}`}>{nicknameOk ? t.pay.contactNicknameHint : t.pay.contactNicknameBad}</p>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+            {sent && contactSaved ? (
+              <Notice kind={contactSaved.ok ? "success" : "warning"}>
+                <span data-testid="pay-contact-saved">{contactSaved.ok ? t.pay.contactSaved(contactSaved.name ?? "") : t.pay.contactNotSaved}</span>
+              </Notice>
+            ) : null}
             {error ? <Notice kind="error">{error}</Notice> : null}
             {!sent && block === "paid" && paidSignature ? (
               <Notice kind="warning">
@@ -631,7 +702,7 @@ export function PayScreen({ session }: { session: Session }) {
               <CosignPanel pending={pending} />
             ) : (
               <div className="flex flex-wrap gap-2">
-                <Button onClick={pay} busy={busy} disabled={amount === null || amount <= 0n || insufficient || block !== null} data-testid="pay-confirm">
+                <Button onClick={pay} busy={busy} disabled={amount === null || amount <= 0n || insufficient || block !== null || (canAddContact && addToContacts && !nicknameOk)} data-testid="pay-confirm">
                   {busy ? t.common.signing : t.common.signWithPasskey}
                 </Button>
                 <Button variant="ghost" onClick={() => setDraft(null)} disabled={busy}>
