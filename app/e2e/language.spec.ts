@@ -11,7 +11,10 @@ async function context(browser: Browser, lang?: "en" | "pt") {
   return ctx;
 }
 
-test("first visit is English for a Portuguese browser, the switch stores a one-year cookie, and the server renders in it", async ({ browser }) => {
+test("first visit is English for a Portuguese browser, the switch stores a one-year cookie, and the server renders in it", async ({ browser, browserName }) => {
+  // WebKit keeps no `Secure` cookie written by script on http://localhost (a secure context for
+  // everything else; checked: a plain cookie is kept). Production is HTTPS. See docs/compatibility.md.
+  test.skip(browserName === "webkit", "WebKit drops Secure cookies on http://localhost");
   const ctx = await context(browser);
   const page = await ctx.newPage();
   // The very first server response is English (no Accept-Language guessing).

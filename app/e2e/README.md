@@ -78,6 +78,17 @@ of the wallet, refused with `unknown_device`.
 
 `language.spec.ts` (W6; needs only the app) checks the ecosystem language rule in a Portuguese browser: the first server response is English, the switch writes `niara_lang` (one year, Lax, Secure), the next server render is already Portuguese, and the 404 page, `/a/<id>`, `/sign` and `/approve` follow the cookie. `receipt-png.spec.ts` (W6; needs no app and no chain) draws the receipt in a real canvas and checks the PNG signature, size and the TESTNET banners. A Portuguese browser alone gets English: specs that want Portuguese add the cookie (`addCookies`, `secure: true` works on http://localhost). `wallet.spec.ts` also covers the W6/W6b flows (Add to contacts saved to the synced store, the one-time sync of W6 device-local contacts, contact search by keyboard and mouse, a real click on Find while the suggestions are open, Escape closing the list, the activity row and the Nia-Orb, the receipt and its PNG download); `E2E_SHOTS=<dir>` saves screenshots of the activity card and the receipt.
 
+W7 (encrypted contacts, contacts inside Pay, balances after a transaction): `wallet.spec.ts` has the
+payee on Home before the payer sends and checks Home's balance changes with no reload, and the
+payer's balance in Pay; the contacts key in IndexedDB is non-extractable; the server's vault holds
+no contact name and the plaintext list is empty after migration; `/contacts` redirects to
+`/pay?tab=contacts` and the header has no Contacts tab; Pay's list refuses a document-like name, sorts
+favourites first then by name ignoring accents, keeps a star after a reload, pre-fills a payment and
+removes a contact after confirmation. `multi-device.spec.ts` gives device A a passkey with PRF (the
+virtual authenticator's `hasPrf`): A's key is of kind `prf`; device B (no PRF) waits until A grants
+it, then reads the list; after A removes B, the contacts are re-keyed (`rotated`) and A still reads
+them.
+
 Wallet creation is rate-limited per IP in the app's memory: running every spec against one
 `next start` can hit "Too many requests". Restart `next start` between long runs.
 
@@ -86,6 +97,23 @@ after a long build here); creating a charges session then fails with "Session ex
 future and at most 12 hours away". Restart the validator (and `setup-local.ts`) right before a run.
 
 It can run against devnet or a local validator.
+
+## Browsers (W7)
+
+`playwright.config.ts` has three projects. `chromium` runs every spec. Most specs create a passkey
+through Chromium's CDP virtual authenticator, which Firefox and WebKit do not have in Playwright, so
+`firefox` and `webkit` run only the specs that need no passkey: `browser-compat.spec.ts` (WebCrypto
+ECDH/HKDF/AES-GCM, a non-extractable key stored in IndexedDB and used again after reading it back,
+BigInt with 64-bit DataView, accent-insensitive `Intl.Collator`; PRF and Web Share with files are
+recorded, not required), `language.spec.ts` and `receipt-png.spec.ts` (every other spec, the
+charge link included, first creates a wallet with a passkey). `npx playwright test --project=firefox`
+runs one engine; `npx playwright install firefox webkit` downloads them. Firefox ships its own
+NSS: start it without the `LD_LIBRARY_PATH` Chromium needs here. WebKit needs about 220 system
+packages (`npx playwright install-deps webkit --dry-run` lists them); without sudo, unpack them
+(`apt-get download` + `dpkg-deb -x`) and point `E2E_WEBKIT_EXE` at a launcher that adds them to
+`LD_LIBRARY_PATH`, with `PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1`. WebKit keeps no `Secure`
+cookie on http://localhost, so the cookie read-back test of `language.spec.ts` is skipped there.
+See `docs/compatibility.md`.
 
 ## Against a local validator (no devnet SOL needed)
 
