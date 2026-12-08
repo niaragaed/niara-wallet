@@ -253,6 +253,9 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   }
 
   // 4. Pay by payment key (A -> B), amount typed by the payer.
+  // W7 task D: B keeps its Home open; the incoming payment shows there without a reload.
+  await b.goto("/");
+  await expect(b.getByTestId("usdt-balance")).toHaveText(`US$ ${(112.5 + extra).toFixed(2)} USDT`, { timeout: 60_000 });
   await a.goto("/pay");
   await a.getByTestId("pay-tab-alias").click();
   await a.getByTestId("pay-alias").fill(aliasB.toUpperCase());
@@ -263,10 +266,27 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await a.getByTestId("pay-amount-input").fill("2.5");
   // W6: a payment key that is not a contact yet offers "Add to contacts", ticked by default.
   await expect(a.getByTestId("pay-add-contact")).toBeChecked();
+  const balanceBefore = (await a.getByTestId("pay-balance").textContent())!;
   await a.getByTestId("pay-confirm").click();
   await expect(a.getByTestId("pay-sent")).toBeVisible();
-  await expect(a.getByTestId("pay-contact-saved")).toBeVisible();
+  await expect(a.getByTestId("pay-contact-saved")).toHaveText(`Saved to your contacts: ${aliasB}`);
   expect(await usdt(walletB)).toBe(115 + extra);
+  // W7 task D: the balance re-reads itself once the payment is confirmed (no reload, no refresh tap).
+  await expect(a.getByTestId("pay-balance")).not.toHaveText(balanceBefore, { timeout: 15_000 });
+  await expect(b.getByTestId("usdt-balance")).toHaveText(`US$ ${115 + extra}.00 USDT`, { timeout: 60_000 });
+  // W7 task B: saving the contact unlocked contacts on this device (this authenticator has no PRF:
+  // a non-extractable key in IndexedDB), and the server holds ciphertext only.
+  expect(await a.evaluate(() => new Promise((resolve) => {
+    const req = indexedDB.open("niara-wallet-contacts");
+    req.onsuccess = () => {
+      const get = req.result.transaction("device").objectStore("device").getAll();
+      get.onsuccess = () => resolve(get.result.map((r: { kind: string; privateKey: CryptoKey }) => `${r.kind}:${r.privateKey.extractable}`));
+    };
+  }))).toEqual(["local:false"]);
+  const stored = await a.evaluate(() => fetch("/api/charges/contacts-vault").then((r) => r.text()));
+  expect(stored).toContain('"vault":{"v":1');
+  expect(stored).not.toContain(aliasB);
+  expect(await a.evaluate(() => fetch("/api/charges/contacts").then((r) => r.json()))).toMatchObject({ contacts: [] });
   // W6b: the contact is a signed, synced contact: the search reads it once the charges session is open.
   await a.goto("/pay");
   await a.getByTestId("pay-tab-alias").click();
@@ -311,13 +331,44 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
     ([key, address]) => localStorage.setItem(key!, JSON.stringify([{ id: "AAAAAAAAAAAAAAAAAAAAAA", name: "Padaria", kind: "address", target: address, address, savedAt: 1 }])),
     [legacyKey, legacyAddress],
   );
+  // W7 task C: /contacts is Pay's contacts section now, and the header has no Contacts tab.
   await a.goto("/contacts");
+  await expect(a).toHaveURL(/\/pay\?tab=contacts$/);
+  await expect(a.getByTestId("nav-contacts")).toHaveCount(0);
   await expect(a.getByTestId("legacy-sync-button")).toContainText("Sync 1 contact from this device");
   expect(await a.evaluate((key) => localStorage.getItem(key), legacyKey)).not.toBeNull(); // still there: nothing silent
   await a.getByTestId("legacy-sync-button").click();
   await expect(a.getByTestId("legacy-sync")).toHaveCount(0);
   await expect(a.locator('[data-testid="contact-row-name"]', { hasText: "Padaria" })).toBeVisible();
   expect(await a.evaluate((key) => localStorage.getItem(key), legacyKey)).toBeNull(); // deleted after the sync
+
+  // W7 task C: favourites first, then alphabetical ignoring case and accents; add, star, pay, remove.
+  const names = a.getByTestId("contact-row-name");
+  await expect(names).toHaveText([aliasB, "Padaria"]);
+  await a.getByTestId("contact-add-open").click();
+  await a.getByTestId("contact-name").fill("123.456.789-09");
+  await a.getByTestId("contact-target").fill(Keypair.generate().publicKey.toBase58());
+  await a.getByTestId("contact-save").click();
+  await expect(a.getByTestId("contacts-error")).toContainText("personal documents");
+  await a.getByTestId("contact-name").fill("Álvaro");
+  await a.getByTestId("contact-save").click();
+  await expect(a.getByTestId("contacts-notice")).toHaveText("Contact saved");
+  await expect(names).toHaveText(["Álvaro", aliasB, "Padaria"]);
+  await a.locator('[data-testid="contact-row"]', { hasText: "Padaria" }).getByTestId("contact-star").click();
+  await expect(a.locator('[data-testid="contact-row"]', { hasText: "Padaria" })).toHaveAttribute("data-fav", "1");
+  await expect(names).toHaveText(["Padaria", "Álvaro", aliasB]);
+  // The list is end-to-end encrypted on the server and comes back the same after a reload.
+  await a.reload();
+  await expect(names).toHaveText(["Padaria", "Álvaro", aliasB]);
+  // Pay pre-fills the transfer to that contact.
+  await a.locator('[data-testid="contact-row"]', { hasText: "Padaria" }).getByTestId("contact-pay").click();
+  await expect(a.getByTestId("pay-contact-name")).toHaveText("Padaria");
+  await expect(a.getByTestId("pay-recipient")).toHaveText(legacyAddress);
+  await a.goto("/pay?tab=contacts");
+  a.once("dialog", (d) => d.accept());
+  await a.locator('[data-testid="contact-row"]', { hasText: "Álvaro" }).getByTestId("contact-delete").click();
+  await expect(a.getByTestId("contacts-notice")).toHaveText("Contact deleted");
+  await expect(names).toHaveText(["Padaria", aliasB]);
 
   // 5. A charge is test USDT only: the asset choice is gone (SOL or any amount is a deposit to the address).
   await a.goto("/receive");

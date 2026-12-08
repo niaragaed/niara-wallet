@@ -17,7 +17,7 @@ const usdt = async (owner: PublicKey) => Number((await connection.getTokenAccoun
 
 const run = Date.now().toString(36).slice(-6);
 
-async function withAuthenticator(context: BrowserContext, page: Page) {
+async function withAuthenticator(context: BrowserContext, page: Page, opts: { prf?: boolean } = {}) {
   const cdp = await context.newCDPSession(page);
   await cdp.send("WebAuthn.enable");
   await cdp.send("WebAuthn.addVirtualAuthenticator", {
@@ -28,8 +28,24 @@ async function withAuthenticator(context: BrowserContext, page: Page) {
       hasUserVerification: true,
       isUserVerified: true,
       automaticPresenceSimulation: true,
+      // The WebAuthn PRF extension (hmac-secret): the contacts key comes from the passkey.
+      ...(opts.prf ? { hasPrf: true } : {}),
     },
   });
+}
+
+/** The kind of contacts key this browser holds for its wallet ("prf" or "local"), and that it cannot be exported. */
+async function contactsKeyKind(p: Page): Promise<string[]> {
+  return p.evaluate(
+    () =>
+      new Promise<string[]>((resolve) => {
+        const req = indexedDB.open("niara-wallet-contacts");
+        req.onsuccess = () => {
+          const get = req.result.transaction("device").objectStore("device").getAll();
+          get.onsuccess = () => resolve(get.result.map((r: { kind: string; privateKey: CryptoKey }) => `${r.kind}:${r.privateKey.extractable}`));
+        };
+      }),
+  );
 }
 
 async function onboard(page: Page, alias: string, devices = 1): Promise<PublicKey> {
@@ -179,12 +195,12 @@ test("1 device by default; 2 devices chosen at creation; daily single-device all
 
 // Removing a device: the open charges it created stay payable (they live on-chain, whoever created
 // them), and its charges session stops working on-chain at once.
-test("removing a device keeps the open charges it created payable and ends its charges session", async ({ browser }) => {
+test("removing a device keeps the open charges it created payable, ends its charges session and re-keys the contacts", async ({ browser }) => {
   const ctxA = await browser.newContext();
   const ctxB = await browser.newContext();
   const a = await ctxA.newPage();
   const b = await ctxB.newPage();
-  await withAuthenticator(ctxA, a);
+  await withAuthenticator(ctxA, a, { prf: true });
   await withAuthenticator(ctxB, b);
   a.on("dialog", (d) => d.accept());
 
@@ -210,15 +226,41 @@ test("removing a device keeps the open charges it created payable and ends its c
   const opens = async () => (await a.request.get(link, { maxRedirects: 0 })).status();
   expect(await opens()).toBe(200);
 
+  // W7: A unlocks contacts (its passkey has PRF: the key comes from it; one prompt also opens the
+  // charges session) and adds one. B (a new passkey, no PRF here) enrolls and waits; the next time A
+  // opens contacts it grants B, and B then reads the list.
+  await a.goto("/pay?tab=contacts");
+  await a.getByTestId("contacts-unlock").click();
+  await expect(a.getByTestId("contacts-status")).toHaveAttribute("data-status", "ready", { timeout: 60_000 });
+  expect(await contactsKeyKind(a)).toEqual(["prf:false"]);
+  await a.getByTestId("contact-add-open").click();
+  await a.getByTestId("contact-name").fill("Ana");
+  await a.getByTestId("contact-target").fill(Keypair.generate().publicKey.toBase58());
+  await a.getByTestId("contact-save").click();
+  await expect(a.getByTestId("contacts-notice")).toHaveText("Contact saved", { timeout: 60_000 });
+  await b.goto("/pay?tab=contacts");
+  await b.getByTestId("contacts-unlock").click();
+  await expect(b.getByTestId("contacts-pending")).toBeVisible({ timeout: 60_000 });
+  expect(await contactsKeyKind(b)).toEqual(["local:false"]);
+  await a.reload();
+  await expect(a.getByTestId("contacts-note-granted")).toBeVisible({ timeout: 60_000 });
+  await b.reload();
+  await expect(b.locator('[data-testid="contact-row-name"]', { hasText: "Ana" })).toBeVisible({ timeout: 60_000 });
+
   // Device A removes B: nothing to sign again first.
   await a.goto("/settings");
   await expect(a.getByTestId("devices")).toHaveAttribute("data-count", "2");
   await a.getByTestId("device-remove-2").click();
   await expect(a.getByTestId("settings-done")).toBeVisible({ timeout: 60_000 });
+  // W7: the contacts were re-encrypted under a new key wrapped for A only.
+  await expect(a.getByTestId("settings-contacts-rotation")).toHaveAttribute("data-result", "rotated", { timeout: 60_000 });
   await expect(a.getByTestId("devices")).toHaveAttribute("data-count", "1", { timeout: 30_000 });
   // The removal is on-chain in the device history (spec §7): Settings lists it.
   await a.reload();
   await expect(a.getByTestId("removed-devices")).toHaveAttribute("data-count", "1", { timeout: 30_000 });
+
+  await a.goto("/pay?tab=contacts");
+  await expect(a.locator('[data-testid="contact-row-name"]', { hasText: "Ana" })).toBeVisible({ timeout: 60_000 });
 
   // The charge is still open on-chain: /c opens Pay, it does not refuse.
   expect(await opens()).toBe(200);
