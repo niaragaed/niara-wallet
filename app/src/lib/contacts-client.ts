@@ -6,7 +6,7 @@ import { hex } from "./bytes.ts";
 import { cachedReader } from "./charge-verify.ts";
 import { contactsApi, openChargesSession, ownerProof, passkeyAssertion, resumeListSession } from "./charges-client.ts";
 import { prfSalt, type ContactEntry } from "./contacts-crypto.ts";
-import { ContactsNeedSession, cachedContacts, mutate, sync, unlock, type EngineDeps, type SyncOptions, type SyncResult } from "./contacts-engine.ts";
+import { ContactsNeedSession, cachedContacts, deleteAll, mutate, sync, unlock, type EngineDeps, type SyncOptions, type SyncResult } from "./contacts-engine.ts";
 import { browserLocalStore, indexedDbUsable } from "./contacts-local.ts";
 import { DEVNET_CHAIN_TAG } from "./niara.ts";
 import { evaluatePrf, prfMaybeSupported } from "./passkey.ts";
@@ -102,6 +102,21 @@ export async function readyContacts(session: Session): Promise<SyncResult> {
     r = await syncContacts(session);
   }
   return r.status === "locked" ? unlockContacts(session) : r;
+}
+
+/**
+ * "Delete all contacts" (after the user confirmed): an owner-signed deletion replaces the vault and
+ * the server drops every device enrollment and plaintext record; this browser's copy is cleared.
+ * Signed with the charges session key (opened first if needed: one passkey prompt).
+ */
+export async function deleteAllContacts(session: Session): Promise<void> {
+  try {
+    await deleteAll(await deps(session));
+  } catch (e) {
+    if (!(e instanceof ContactsNeedSession)) throw e;
+    if (!(await resumeListSession(session))) await openChargesSession(session);
+    await deleteAll(await deps(session));
+  }
 }
 
 /**

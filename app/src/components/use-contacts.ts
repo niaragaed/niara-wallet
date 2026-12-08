@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ContactEntry } from "@/lib/contacts-crypto";
 import { ContactsNeedSession, ContactsUnavailable, type SyncNote } from "@/lib/contacts-engine";
-import { changeContacts, contactsBlocker, localContacts, readyContacts, syncContacts, unlockContacts, type ContactsBlocker } from "@/lib/contacts-client";
+import { changeContacts, contactsBlocker, deleteAllContacts, localContacts, readyContacts, syncContacts, unlockContacts, type ContactsBlocker } from "@/lib/contacts-client";
 import type { Session } from "@/lib/session";
 
 export type ContactsStatus =
@@ -37,6 +37,8 @@ export interface ContactsState {
   reload: () => Promise<void>;
   /** One change to the list, written signed (opens the session or unlocks first when needed). */
   change: (fn: (list: ContactEntry[]) => ContactEntry[]) => Promise<ContactEntry[]>;
+  /** "Delete all contacts" (the caller confirmed): server and this device. The key binding goes too, so the next use unlocks again. */
+  removeAll: () => Promise<void>;
 }
 
 export function useContacts(session: Session, opts: { sync?: boolean } = {}): ContactsState {
@@ -126,7 +128,16 @@ export function useContacts(session: Session, opts: { sync?: boolean } = {}): Co
     [session, apply],
   );
 
-  return { status, blocker, contacts, notes, soleLocalDevice, error, open, reload, change };
+  const removeAll = useCallback(async () => {
+    await deleteAllContacts(session);
+    if (!live.current) return;
+    setContacts([]);
+    setNotes([]);
+    setSoleLocalDevice(false);
+    setStatus("locked");
+  }, [session]);
+
+  return { status, blocker, contacts, notes, soleLocalDevice, error, open, reload, change, removeAll };
 }
 
 /** This device cannot open the contacts yet (another device must grant it). */

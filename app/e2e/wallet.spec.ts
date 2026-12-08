@@ -5,7 +5,7 @@
 // on-chain limits paying within them, an approval link for a payment over its
 // limit, revocation, and finding the wallet again from the passkey alone.
 import { execFileSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { Connection, Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 
@@ -513,6 +513,42 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await c.getByRole("button", { name: "pt" }).click();
   await expect(c.getByTestId("testnet-banner")).toContainText("TESTNET — sem valor real");
   await expect(c.locator("body")).not.toContainText(/\bpix\b/i);
+
+  // 11. W7c task C: Export contacts (decrypted on this device, nothing sent) and Delete all contacts.
+  await a.goto("/pay?tab=contacts");
+  await expect(a.getByTestId("contact-row-name")).toHaveText(["Padaria", aliasB]);
+  const sentDuringExport: string[] = [];
+  const watch = (r: import("@playwright/test").Request) => sentDuringExport.push(`${r.url()} ${r.postData() ?? ""}`);
+  a.on("request", watch);
+  const [exported] = await Promise.all([a.waitForEvent("download"), a.getByTestId("contacts-export").click()]);
+  a.off("request", watch);
+  expect(exported.suggestedFilename()).toMatch(/^niara-contacts-\d{4}-\d{2}-\d{2}\.json$/);
+  const doc = JSON.parse(readFileSync((await exported.path())!, "utf8")) as { format: string; wallet: string; contacts: { name: string; address: string }[] };
+  expect(doc.format).toBe("niara-wallet-contacts");
+  expect(doc.wallet).toBe(walletA.toBase58());
+  expect(doc.contacts.map((x) => x.name)).toEqual(["Padaria", aliasB]);
+  expect(doc.contacts[0]!.address).toBe(legacyAddress);
+  expect(sentDuringExport.filter((x) => x.includes("Padaria") || x.includes(legacyAddress))).toEqual([]);
+  await expect(a.getByTestId("contacts-notice")).toHaveText("Your contacts were saved to a file on this device.");
+
+  let confirmText = "";
+  a.once("dialog", (d) => {
+    confirmText = d.message();
+    void d.accept();
+  });
+  await a.getByTestId("contacts-delete-all").click();
+  await expect(a.getByTestId("contacts-notice")).toHaveText("All your contacts were deleted from Niara's server and from this device.");
+  expect(confirmText).toContain("Delete all 2 contacts?");
+  await expect(a.getByTestId("contacts-empty")).toBeVisible();
+  const afterDelete = (await a.evaluate(() => fetch("/api/charges/contacts-vault").then((r) => r.json()))) as { vault: unknown; v1: unknown; deleted: { v: string; proof: { kind: string } } | null; recipients: unknown[] };
+  expect(afterDelete.vault).toBeNull();
+  expect(afterDelete.deleted?.v).toBe("deleted");
+  expect(afterDelete.recipients).toEqual([]);
+  expect(JSON.stringify(afterDelete)).not.toContain('"wraps"');
+  // After a reload: an empty list, and contacts must be unlocked again to be used (the bindings went too).
+  await a.reload();
+  await expect(a.getByTestId("contacts-status")).toHaveAttribute("data-status", "locked", { timeout: 60_000 });
+  await expect(a.getByTestId("contact-row")).toHaveCount(0);
 
   await Promise.all([ctxA.close(), ctxB.close(), ctxC.close()]);
 });

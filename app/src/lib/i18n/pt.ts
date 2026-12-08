@@ -120,6 +120,12 @@ export const pt: Dictionary = {
     upgraded: "Seus contatos agora usam criptografia pós-quântica, com uma chave nova.",
     cleared: "Seus contatos foram apagados em outro aparelho seu, então a cópia deste aparelho também foi removida.",
     restored: (n: number) => `O servidor da Niara tinha perdido seus contatos; ${n === 1 ? "o contato guardado" : `os ${n} contatos guardados`} neste aparelho ${n === 1 ? "foi salvo" : "foram salvos"} de novo.`,
+    exportButton: "Exportar contatos",
+    exportHint: "Salva seus contatos em um arquivo, descriptografados neste aparelho; nada é enviado à Niara. Quem tiver o arquivo consegue lê-lo.",
+    exported: "Seus contatos foram salvos em um arquivo neste aparelho.",
+    deleteAll: "Apagar todos os contatos",
+    deleteAllConfirm: (n: number) => `Apagar ${n === 1 ? "o contato" : `todos os ${n} contatos`}? Eles são apagados do servidor da Niara e de todos os aparelhos desta carteira, e não dá para desfazer. Exporte antes se quiser uma cópia.`,
+    deletedAll: "Todos os seus contatos foram apagados do servidor da Niara e deste aparelho.",
   },
   cards: {
     title: "Cartões",

@@ -92,7 +92,9 @@ them.
 W7c (post-quantum contacts): the IndexedDB key checks read the v3 record (`kind:native:false` where
 the engine can store a native `MLKEM768-X25519` key, `kind:js:sealed` on the JS path; Chromium 159
 has the algorithm but cannot store its keys, so it shows `js:sealed`); `wallet.spec.ts`
-checks the vault is v2 with X-Wing wraps and v3 enrollments.
+checks the vault is v2 with X-Wing wraps and v3 enrollments, then exports the contacts (the
+downloaded JSON holds the names and no request carries them) and deletes them all (the confirmation,
+the server left with a tombstone and no enrollment, the list empty and locked after a reload).
 `multi-device.spec.ts` starts device B without `SubtleCrypto.supports` so its key takes the JS path
 while A encapsulates natively: they share the contacts, and the rotation covers both. `browser-compat.spec.ts`
 loads the app's pinned `@noble/post-quantum` in the page (an import map over route-served files) and

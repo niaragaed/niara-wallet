@@ -4,12 +4,14 @@
 // only. Every state of the encrypted store is explained here: off in this browser, needs the
 // charges session, no key on this device yet, waiting for another device, ready.
 import { useMemo, useState } from "react";
-import { Star, Trash2, UserPlus } from "lucide-react";
+import { Download, Star, Trash2, UserPlus } from "lucide-react";
 import { resolveAlias } from "@/lib/chain";
 import { ChargesApiError } from "@/lib/charges-client";
 import { MAX_CONTACT_NAME_LEN, newContactId, parseContactTarget, sortContacts, validateContactName } from "@/lib/contacts";
 import { ContactsCryptoError, type ContactEntry } from "@/lib/contacts-crypto";
+import { buildContactsExport, downloadContactsExport } from "@/lib/contacts-export";
 import { errorText } from "@/lib/error-text";
+import { DEVNET_CHAIN_TAG } from "@/lib/niara";
 import type { Session } from "@/lib/session";
 import { AliasWarningNotice } from "./AliasWarning";
 import { useI18n } from "./providers";
@@ -180,6 +182,20 @@ export function ContactsPanel({ session, state, onPay }: { session: Session; sta
     void run(c.id, () => state.change((list) => list.filter((x) => x.id !== c.id)), t.contacts.deleted);
   }
 
+  function exportAll() {
+    if (!state.contacts) return;
+    const now = new Date();
+    // Built and saved on this device: the decrypted list never goes to the network.
+    downloadContactsExport(buildContactsExport(sortContacts(state.contacts, lang), session.wallet.toBase58(), DEVNET_CHAIN_TAG, now), now);
+    setError(null);
+    setNotice(t.contacts.exported);
+  }
+
+  function removeAll() {
+    if (!window.confirm(t.contacts.deleteAllConfirm(state.contacts?.length ?? 0))) return;
+    void run("delete-all", () => state.removeAll(), t.contacts.deletedAll);
+  }
+
   function star(c: ContactEntry) {
     void run(`fav:${c.id}`, () => state.change((list) => list.map((x) => (x.id === c.id ? { ...x, fav: !x.fav, at: Math.floor(Date.now() / 1000) } : x))));
   }
@@ -282,6 +298,21 @@ export function ContactsPanel({ session, state, onPay }: { session: Session; sta
             </Button>
           </div>
         </form>
+      ) : null}
+      {contacts && contacts.length > 0 && state.status !== "disabled" ? (
+        <div className="space-y-2 border-t border-border/60 pt-3" data-testid="contacts-data">
+          <p className="text-xs text-text-muted">{t.contacts.exportHint}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" onClick={exportAll} disabled={busy !== null} data-testid="contacts-export">
+              <Download className="h-4 w-4" aria-hidden="true" />
+              {t.contacts.exportButton}
+            </Button>
+            <Button variant="ghost" onClick={removeAll} busy={busy === "delete-all"} disabled={busy !== null} className="text-negative" data-testid="contacts-delete-all">
+              <Trash2 className="h-4 w-4" aria-hidden="true" />
+              {t.contacts.deleteAll}
+            </Button>
+          </div>
+        </div>
       ) : null}
     </div>
   );

@@ -119,6 +119,12 @@ export const en = {
     upgraded: "Your contacts now use post-quantum encryption, under a new key.",
     cleared: "Your contacts were deleted on another of your devices, so the copy on this device was removed too.",
     restored: (n: number) => `Niara's server had lost your contacts; the ${n} ${n === 1 ? "contact" : "contacts"} kept on this device ${n === 1 ? "was" : "were"} saved again.`,
+    exportButton: "Export contacts",
+    exportHint: "Saves your contacts to a file, decrypted on this device; nothing is sent to Niara. Anyone who has the file can read it.",
+    exported: "Your contacts were saved to a file on this device.",
+    deleteAll: "Delete all contacts",
+    deleteAllConfirm: (n: number) => `Delete all ${n} ${n === 1 ? "contact" : "contacts"}? They are deleted from Niara's server and from every device of this wallet, and this cannot be undone. Export them first if you want a copy.`,
+    deletedAll: "All your contacts were deleted from Niara's server and from this device.",
   },
   cards: {
     title: "Cards",
