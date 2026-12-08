@@ -256,7 +256,6 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await a.goto("/pay");
   await a.getByTestId("pay-tab-alias").click();
   await a.getByTestId("pay-alias").fill(aliasB.toUpperCase());
-  await a.getByTestId("pay-alias").press("Escape"); // the suggestions float over the Find button
   await a.getByTestId("pay-alias-find").click();
   await expect(a.getByTestId("pay-recipient")).toHaveText(walletB.toBase58());
   // No amount fixed: not a charge, so no "already paid" check.
@@ -268,7 +267,33 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await expect(a.getByTestId("pay-sent")).toBeVisible();
   await expect(a.getByTestId("pay-contact-saved")).toBeVisible();
   expect(await usdt(walletB)).toBe(115 + extra);
-  // The contact stays on this device: paying the same key again offers nothing, and the search finds it.
+  // W6b: the contact is a signed, synced contact: the search reads it once the charges session is open.
+  await a.goto("/pay");
+  await a.getByTestId("pay-tab-alias").click();
+  // Once the charges session is open the contacts load by themselves; otherwise one tap opens it.
+  if (await a.getByTestId("pay-search-open").isVisible({ timeout: 3000 }).catch(() => false)) await a.getByTestId("pay-search-open").click();
+  await expect(a.getByTestId("pay-search-open")).toHaveCount(0);
+
+  // W6b: with the suggestions open, a real click on Find runs the search (the list is in the page
+  // flow: it neither covers Find nor moves it between the press and the click).
+  await a.getByTestId("pay-alias").fill(aliasB);
+  await expect(a.getByTestId("pay-search-option").first()).toBeVisible();
+  const list = (await a.getByTestId("pay-search-list").boundingBox())!;
+  const find = (await a.getByTestId("pay-alias-find").boundingBox())!;
+  expect(list.y + list.height, "the list does not cover Find").toBeLessThanOrEqual(find.y + 1);
+  await a.getByTestId("pay-alias-find").click();
+  await expect(a.getByTestId("pay-recipient")).toHaveText(walletB.toBase58());
+  await a.goto("/pay");
+  await a.getByTestId("pay-tab-alias").click();
+  // Escape closes the list; typing opens it; choosing an option with the mouse closes it again.
+  await a.getByTestId("pay-alias").fill(aliasB.slice(0, 5));
+  await expect(a.getByTestId("pay-search-list")).toBeVisible();
+  await a.getByTestId("pay-alias").press("Escape");
+  await expect(a.getByTestId("pay-search-list")).toBeHidden();
+  await a.getByTestId("pay-alias").press("Backspace"); // typing again opens it
+  await expect(a.getByTestId("pay-search-list")).toBeVisible();
+  await a.getByTestId("pay-search-option").first().click();
+  await expect(a.getByTestId("pay-recipient")).toHaveText(walletB.toBase58());
   await a.goto("/pay");
   await a.getByTestId("pay-tab-alias").click();
   await a.getByTestId("pay-alias").fill(aliasB.slice(0, 5).toUpperCase());
@@ -278,6 +303,21 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await expect(a.getByTestId("pay-recipient")).toHaveText(walletB.toBase58());
   await expect(a.getByTestId("pay-contact-name")).toHaveText(aliasB);
   await expect(a.getByTestId("pay-add-contact")).toHaveCount(0);
+
+  // W6b: contacts a W6 build left in this browser are offered for sync once, never migrated silently.
+  const legacyAddress = Keypair.generate().publicKey.toBase58();
+  const legacyKey = `niara:contacts:v1:${walletA.toBase58()}`;
+  await a.evaluate(
+    ([key, address]) => localStorage.setItem(key!, JSON.stringify([{ id: "AAAAAAAAAAAAAAAAAAAAAA", name: "Padaria", kind: "address", target: address, address, savedAt: 1 }])),
+    [legacyKey, legacyAddress],
+  );
+  await a.goto("/contacts");
+  await expect(a.getByTestId("legacy-sync-button")).toContainText("Sync 1 contact from this device");
+  expect(await a.evaluate((key) => localStorage.getItem(key), legacyKey)).not.toBeNull(); // still there: nothing silent
+  await a.getByTestId("legacy-sync-button").click();
+  await expect(a.getByTestId("legacy-sync")).toHaveCount(0);
+  await expect(a.locator('[data-testid="contact-row-name"]', { hasText: "Padaria" })).toBeVisible();
+  expect(await a.evaluate((key) => localStorage.getItem(key), legacyKey)).toBeNull(); // deleted after the sync
 
   // 5. A charge is test USDT only: the asset choice is gone (SOL or any amount is a deposit to the address).
   await a.goto("/receive");

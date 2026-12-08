@@ -14,9 +14,8 @@ import { parseSolanaPayUrl, SolanaPayError, type TransferRequest } from "@/lib/s
 import { PAY_ORIGIN } from "@/lib/pay-request";
 import { chargeBlock, paidSignatureOf, referenceMisused, type RefState } from "@/lib/approval-gate";
 import { verifyPayment } from "@/lib/payment-proof";
-import { ChargesApiError, fetchContacts, fetchPublicCharge, openChargesSession } from "@/lib/charges-client";
-import { contactCheck, type Contact, type ContactFields } from "@/lib/contacts";
-import { browserStore, addLocalContact, findContact, loadLocalContacts, validateNickname, type LocalContact } from "@/lib/local-contacts";
+import { fetchPublicCharge, saveContact } from "@/lib/charges-client";
+import { contactCheck, findContact, newContactId, validateContactName, type ContactFields } from "@/lib/contacts";
 import { chargeState } from "@/lib/charge-chain";
 import { formatUnits, toBaseUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
@@ -24,6 +23,8 @@ import { useI18n } from "./providers";
 import { QrScanner } from "./qr";
 import { AliasWarningNotice } from "./AliasWarning";
 import { ContactSearch } from "./ContactSearch";
+import { LegacyContactsSync } from "./LegacyContactsSync";
+import { useSyncedContacts } from "./use-synced-contacts";
 import { CosignPanel } from "./share";
 import { Button, Card, Input, Mono, Notice, PageTitle, Row, TxLink, short } from "./ui";
 
@@ -84,31 +85,20 @@ export function PayScreen({ session }: { session: Session }) {
   const [pending, setPending] = useState<NeedsApproval | null>(null);
   const [cameraFailed, setCameraFailed] = useState(false);
   const [recheck, setRecheck] = useState(0);
-  /** The owner's verified contacts (null: not loaded; "session": the charges session must be opened first). */
-  const [contacts, setContacts] = useState<Contact[] | "session" | null>(null);
+  /** The owner's synced, verified contacts (the only contact store; lib/contacts.ts). */
+  const synced = useSyncedContacts(session);
+  /** null: not loaded; "session": the charges session must be opened first. */
+  const contacts = synced.needsSession ? "session" : synced.contacts;
+  const loadContacts = synced.reload;
   const [contactId, setContactId] = useState("");
   const [contactAsset, setContactAsset] = useState<CurrencyCode | "SOL">("USDT");
-  /** Contacts kept on this device (lib/local-contacts.ts). */
-  const [localContacts, setLocalContacts] = useState<LocalContact[]>([]);
   const [addToContacts, setAddToContacts] = useState(true);
   const [nickname, setNickname] = useState("");
   const [contactSaved, setContactSaved] = useState<{ ok: boolean; name?: string } | null>(null);
   const [contactBlocked, setContactBlocked] = useState<"alias-changed" | "alias-gone" | null>(null);
 
-  useEffect(() => {
-    const id = setTimeout(() => {
-      const store = browserStore();
-      setLocalContacts(store ? loadLocalContacts(store, session.wallet.toBase58()) : []);
-    }, 0);
-    return () => clearTimeout(id);
-  }, [session.wallet]);
-
-  /** What the search offers: the contacts on this device, and the synced ones once they are loaded. */
-  const searchable: ContactFields[] = useMemo(() => {
-    const synced = Array.isArray(contacts) ? contacts : [];
-    const seen = new Set(localContacts.map((c) => `${c.kind}:${c.target}`));
-    return [...localContacts, ...synced.filter((c) => !seen.has(`${c.kind}:${c.target}`))];
-  }, [localContacts, contacts]);
+  /** What the search offers: the synced contacts (none until the charges session is open). */
+  const searchable: ContactFields[] = useMemo(() => (Array.isArray(contacts) ? contacts : []), [contacts]);
 
   // A charge carries a reference AND a fixed amount. A Niara charge lives on-chain: the charge
   // account says whether it is open, and its closing event whether it was paid or cancelled (fails
@@ -226,15 +216,6 @@ export function PayScreen({ session }: { session: Session }) {
     };
   }, [openRequest, t]);
 
-  const loadContacts = useCallback(async () => {
-    try {
-      setContacts(await fetchContacts(session, connection()));
-    } catch (e) {
-      if (e instanceof ChargesApiError && e.status === 401) setContacts("session");
-      else setError(errorText(e, t));
-    }
-  }, [session, t]);
-
   // /pay?contact=<id> (from Contacts) opens the Contact tab with that contact chosen.
   useEffect(() => {
     const id = new URLSearchParams(window.location.search).get("contact");
@@ -339,24 +320,31 @@ export function PayScreen({ session }: { session: Session }) {
   const insufficient = amount !== null && balance !== null && amount > balance;
 
   /** Offered only for a payment key that is not a contact yet; the box is ticked by default. */
-  const canAddContact = !!draft && draft.viaPaymentKey && !!draft.recipientAlias && !findContact(localContacts, { address: draft.request.recipient.toBase58(), handle: draft.recipientAlias });
+  const canAddContact = !!draft && draft.viaPaymentKey && !!draft.recipientAlias && !findContact(searchable, { address: draft.request.recipient.toBase58(), handle: draft.recipientAlias });
   let nicknameOk = true;
   if (nickname.trim()) {
     try {
-      validateNickname(nickname);
+      validateContactName(nickname);
     } catch {
       nicknameOk = false;
     }
   }
 
-  /** After a payment that went through: the contact is saved on this device (never blocks or fails the payment). */
-  function saveContactAfterPayment() {
+  /**
+   * After a payment that went through: the contact is saved to the synced store, signed like any
+   * other (the charges session key, or one passkey prompt). It never blocks or fails the payment.
+   */
+  async function saveContactAfterPayment() {
     if (!draft || !canAddContact || !addToContacts || !nicknameOk || !draft.recipientAlias) return;
-    const store = browserStore();
-    const wallet = session.wallet.toBase58();
-    const saved = store ? addLocalContact(store, wallet, { kind: "alias", handle: draft.recipientAlias, address: draft.request.recipient, nickname }, Math.floor(Date.now() / 1000)) : null;
-    setContactSaved(saved ? { ok: true, name: saved.name } : { ok: false });
-    if (store) setLocalContacts(loadLocalContacts(store, wallet));
+    try {
+      const handle = normalizeHandle(draft.recipientAlias);
+      const name = validateContactName(nickname.trim() ? nickname : handle);
+      const c = await saveContact(session, { id: newContactId(), name, kind: "alias", target: handle, address: draft.request.recipient.toBase58() });
+      setContactSaved({ ok: true, name: c.name });
+      await loadContacts();
+    } catch {
+      setContactSaved({ ok: false });
+    }
   }
 
   async function pay() {
@@ -388,7 +376,7 @@ export function PayScreen({ session }: { session: Session }) {
         sig = await runOwnerAction(session, { kind: "transferSol", recipient, lamports: amount, reference });
       }
       setSent(sig);
-      saveContactAfterPayment();
+      void saveContactAfterPayment();
     } catch (e) {
       if (e instanceof NeedsApproval) setPending(e);
       else setError(errorText(e, t));
@@ -407,6 +395,10 @@ export function PayScreen({ session }: { session: Session }) {
   return (
     <div className="mx-auto max-w-xl space-y-6">
       <PageTitle>{t.pay.title}</PageTitle>
+
+      {!draft ? (
+        <LegacyContactsSync session={session} synced={synced.contacts ?? (synced.needsSession ? [] : null)} needsSession={synced.needsSession} openSession={synced.open} onSynced={() => void synced.reload()} />
+      ) : null}
 
       {!draft ? (
         <Card>
@@ -485,6 +477,16 @@ export function PayScreen({ session }: { session: Session }) {
               <Button type="submit" disabled={aliasInput.trim().length < 3} data-testid="pay-alias-find">
                 {t.pay.findAlias}
               </Button>
+              {synced.needsSession ? (
+                <button
+                  type="button"
+                  className="block text-xs text-accent-blue underline"
+                  onClick={() => void synced.open().catch((e) => setError(errorText(e, t)))}
+                  data-testid="pay-search-open"
+                >
+                  {t.pay.searchContactsOpen}
+                </button>
+              ) : null}
               {contactBlocked ? (
                 <Notice kind="error">
                   <span data-testid="pay-contact-blocked" data-reason={contactBlocked}>
@@ -501,7 +503,7 @@ export function PayScreen({ session }: { session: Session }) {
                 <Button
                   variant="secondary"
                   onClick={() =>
-                    void openChargesSession(session).then(loadContacts, (e) => setError(errorText(e, t)))
+                    void synced.open().catch((e) => setError(errorText(e, t)))
                   }
                   data-testid="pay-contacts-open"
                 >

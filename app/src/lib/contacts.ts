@@ -75,6 +75,8 @@ export function validateContactName(s: unknown): string {
   if (!name || [...name].length > MAX_CONTACT_NAME_LEN || /[\u0000-\u001f\u007f]/.test(name)) {
     throw new ChargeError(`name: 1 to ${MAX_CONTACT_NAME_LEN} characters, no control characters`);
   }
+  // Never a personal document number (CPF, CNPJ, RG: 9 or more digits) as a nickname.
+  if (name.replace(/\D/g, "").length >= 9) throw new ChargeError("name: do not use a personal document number");
   return name;
 }
 
@@ -172,4 +174,10 @@ export function parseContactTarget(input: string): { kind: "address"; address: P
   } catch {
     throw new ChargeError("target: a Solana address or a payment key");
   }
+}
+
+/** Is this recipient already a contact? By address, or by payment key (case-insensitively). */
+export function findContact<T extends Pick<ContactFields, "kind" | "target" | "address">>(list: readonly T[], who: { address?: string; handle?: string }): T | undefined {
+  const handle = who.handle?.trim().replace(/^@/, "").toLowerCase();
+  return list.find((c) => (who.address !== undefined && c.address === who.address) || (handle !== undefined && c.kind === "alias" && c.target === handle));
 }

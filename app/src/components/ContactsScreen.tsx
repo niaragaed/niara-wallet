@@ -12,6 +12,7 @@ import { MAX_CONTACT_NAME_LEN, newContactId, parseContactTarget, validateContact
 import { errorText } from "@/lib/error-text";
 import type { Session } from "@/lib/session";
 import { AliasWarningNotice } from "./AliasWarning";
+import { LegacyContactsSync } from "./LegacyContactsSync";
 import { useI18n } from "./providers";
 import { Button, Card, Field, Input, Mono, Notice, PageTitle } from "./ui";
 
@@ -131,6 +132,8 @@ export function ContactsScreen({ session }: { session: Session }) {
       <PageTitle sub={t.contacts.intro}>{t.contacts.title}</PageTitle>
       {error ? <Notice kind="error"><span data-testid="contacts-error">{error}</span></Notice> : null}
       {notice ? <Notice kind="success"><span data-testid="contacts-notice">{notice}</span></Notice> : null}
+
+      <LegacyContactsSync session={session} synced={contacts ?? (needsSession ? [] : null)} needsSession={needsSession} openSession={async () => void (await openChargesSession(session))} onSynced={() => void load()} />
 
       {needsSession ? (
         <Card>

@@ -13,29 +13,23 @@ import { aliasesOf } from "@/lib/chain";
 import type { ActivityItem } from "@/lib/activity";
 import { amountText, byAgent, isOutgoing, isTransfer, signOf, type Decimals, type TransferItem } from "@/lib/activity-view";
 import { EMPTY_BOOK, displayName, formatWhen, type NameBook } from "@/lib/display-name";
-import { browserStore, loadLocalContacts } from "@/lib/local-contacts";
+import type { Contact } from "@/lib/contacts";
+import type { Session } from "@/lib/session";
+import { useSyncedContacts } from "./use-synced-contacts";
 import { NiaOrb } from "./icons/NiaOrb";
 import { ReceiptDialog } from "./Receipt";
 import { useI18n } from "./providers";
 import { Mono } from "./ui";
 
-/** The contacts on this device plus the payment keys of the counterparties on screen (looked up a few at a time). */
-export function useNameBook(wallet: string, items: readonly ActivityItem[] | null): NameBook {
-  const [contacts, setContacts] = useState<NameBook["contacts"]>([]);
+/** The synced contacts (empty while the charges session is closed: names then fall back to payment keys) plus the payment keys of the counterparties on screen (looked up a few at a time). */
+export function useNameBook(synced: readonly Contact[] | null, items: readonly ActivityItem[] | null): NameBook {
+  const contacts: NameBook["contacts"] = useMemo(() => synced ?? [], [synced]);
   const [keys, setKeys] = useState<ReadonlyMap<string, string>>(new Map());
   const counterparties = useMemo(() => {
     const seen = new Set<string>();
     for (const i of items ?? []) if (isTransfer(i) && i.counterparty) seen.add(i.counterparty.toBase58());
     return [...seen].slice(0, 12);
   }, [items]);
-
-  useEffect(() => {
-    const id = setTimeout(() => {
-      const store = browserStore();
-      setContacts(store ? loadLocalContacts(store, wallet) : []);
-    }, 0);
-    return () => clearTimeout(id);
-  }, [wallet, items]);
 
   useEffect(() => {
     let live = true;
@@ -116,8 +110,9 @@ export function ActivityRow({ item, decimals, book, onOpen }: { item: ActivityIt
   );
 }
 
-export function ActivityList({ items, decimals, wallet, ownKey }: { items: readonly ActivityItem[]; decimals: Decimals; wallet: string; ownKey: string | null }) {
-  const book = useNameBook(wallet, items);
+export function ActivityList({ items, decimals, session, ownKey }: { items: readonly ActivityItem[]; decimals: Decimals; session: Session; ownKey: string | null }) {
+  const synced = useSyncedContacts(session);
+  const book = useNameBook(synced.contacts, items);
   const [open, setOpen] = useState<TransferItem | null>(null);
   const trigger = useRef<HTMLElement | null>(null);
   const close = useCallback(() => {
@@ -141,7 +136,7 @@ export function ActivityList({ items, decimals, wallet, ownKey }: { items: reado
           />
         ))}
       </ul>
-      {open ? <ReceiptDialog item={open} wallet={wallet} ownKey={ownKey} book={book} decimals={decimals} onClose={close} /> : null}
+      {open ? <ReceiptDialog item={open} wallet={session.wallet.toBase58()} ownKey={ownKey} book={book} decimals={decimals} onClose={close} /> : null}
     </>
   );
 }

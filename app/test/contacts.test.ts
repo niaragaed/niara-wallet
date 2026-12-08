@@ -8,7 +8,7 @@ import { DISC } from "../src/lib/accounts.ts";
 import { concat, hex, toBase64Url } from "../src/lib/bytes.ts";
 import { ChargeError, chargeChallenge } from "../src/lib/charges.ts";
 import { DEVNET_CHAIN_TAG, PROGRAM_ID, base64url } from "../src/lib/niara.ts";
-import { contactCheck, contactMessage, newContactId, parseContactTarget, validateContactFields, verifiedContacts, type Contact, type ContactFields } from "../src/lib/contacts.ts";
+import { contactCheck, contactMessage, findContact, newContactId, parseContactTarget, validateContactFields, verifiedContacts, type Contact, type ContactFields } from "../src/lib/contacts.ts";
 import { contactsFor, guard, nonceFor, setContact } from "../src/lib/server/charges-api.ts";
 
 delete process.env.UPSTASH_REDIS_REST_URL;
@@ -112,4 +112,15 @@ test("alias hijack: a payment key that now resolves elsewhere, or nowhere, block
   assert.equal(contactCheck(saved, Keypair.generate().publicKey), "alias-changed");
   assert.equal(contactCheck(saved, null), "alias-gone");
   assert.equal(contactCheck({ kind: "address", address: maria }, null), "ok", "an address contact does not depend on any payment key");
+});
+
+test("W6b: a new contact's name is never a document number; findContact matches by address or payment key", () => {
+  const addr = Keypair.generate().publicKey.toBase58();
+  const base = { id: newContactId(), kind: "address", target: addr, address: addr };
+  for (const bad of ["123.456.789-09", "12345678909", "João 12345678901", "12.345.678/0001-95"]) assert.throws(() => validateContactFields({ ...base, name: bad }), ChargeError, bad);
+  for (const ok of ["Maria", "Padaria do Zé", "Loja 24h", "Apto 1204"]) assert.equal(validateContactFields({ ...base, name: ok }).name, ok);
+  const list = [validateContactFields({ ...base, name: "Maria", kind: "alias", target: "maria.silva" })];
+  assert.ok(findContact(list, { handle: "@MARIA.SILVA" }));
+  assert.ok(findContact(list, { address: addr }));
+  assert.equal(findContact(list, { handle: "ana" }), undefined);
 });

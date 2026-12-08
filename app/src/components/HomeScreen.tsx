@@ -234,7 +234,7 @@ export function HomeScreen({ session }: { session: Session }) {
         ) : activity.length === 0 ? (
           <p className="text-sm text-text-secondary">{t.home.noActivity}</p>
         ) : (
-          <ActivityList items={activity} decimals={decimalsByMint} wallet={wallet} ownKey={aliases?.[0]?.handle ?? null} />
+          <ActivityList items={activity} decimals={decimalsByMint} session={session} ownKey={aliases?.[0]?.handle ?? null} />
         )}
       </Card>
     </div>
