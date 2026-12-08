@@ -14,6 +14,7 @@ Founder decision: Niara must not be able to read a wallet's contacts.
 | **Database tampering** (edit, swap, replay) | Detected per record (owner signature). | Detected: the whole vault is signed by an owner device over its ciphertext (§3.4), and AES-GCM authenticates every box and wrap. A rollback to an older vault that is still validly signed is refused when this browser already saw a newer one (§3.5). |
 | **Removed device** (lost or sold phone, removed through the D3 flow) | Could read the store while its old session lasted. | Keeps whatever it decrypted before removal (unavoidable), but the removal rotates the data key (§4), so it cannot read anything written afterwards. |
 | **XSS / malicious code from the origin** | Full access. | **Not protected.** The page decrypts in JavaScript; script running in the origin (an XSS bug, or a compromised Niara server serving modified code) can read the data key while the page is open. Mitigations: CSP (`app/src/lib/security/csp.ts`), non-extractable keys at rest, and no plaintext at rest. End-to-end encryption in a web app protects data **at rest on the server**, not against the server's own code. |
+| **Key substitution by the server** (it lists its own ECDH key as one of your devices' keys, to be granted DK) | — | Refused (W7b, §3.5): a key counts only with a WebAuthn assertion of that device's own passkey over the key and its credential id hash, verified by the granting device against the device's **active** on-chain key and credential. Nothing is wrapped for a key that fails. The server can still hide a device's record, which delays its grant (denial of service, not disclosure). |
 | **Other sites** | — | Same-origin policy: IndexedDB and WebAuthn credentials are bound to the origin. |
 
 Out of scope: a malicious authenticator, a compromised OS or browser, traffic analysis beyond §7.
@@ -133,12 +134,25 @@ on-chain device keys, and stores the vault only if `seq` is exactly the stored `
 ### 3.5 Recipient (a device key's enrollment)
 
 ```
-{ device: passkey (33 B, compressed), pub: 65 B, kind: "prf"|"local", at, nonce, message, proof }
-message = "niara-wallet:contacts-recipient:v1" || str(chainTag) || wallet || device || pub || u8 kind || i64 at || nonce
+{ device: passkey (33 B, compressed), cred: SHA-256(credential id) (32 B), pub: 65 B, kind: "prf"|"local", at, nonce, message, proof }
+message = "niara-wallet:contacts-recipient:v2" || str(chainTag) || wallet || device || cred || pub || u8 kind || i64 at || nonce
 ```
-The proof must come from **that** device's passkey (directly or through its session delegation),
-and the device must be on the wallet now. A reader wraps DK only for recipients that pass both
-checks, so the server cannot slip in its own public key.
+**The device-key binding (W7b).** The proof must be a WebAuthn assertion of **that** device's own
+passkey over `message` (a session-key signature is not accepted here), and `device` with `cred`
+must be a device **active on-chain now**, with that same `credential_id_hash`. Before wrapping DK
+for any key (first vault, grant, rotation), the device doing it checks all of this against the
+chain itself (`recipientValid` in `app/src/lib/contacts-crypto.ts`, called by `validRecipients` in
+`contacts-engine.ts`); the server checks the same on write (`writeRecipient` in
+`app/src/lib/server/contacts-vault-api.ts`), but security rests on the reader's check. So the
+server cannot slip in its own public key, swap a device's key, or get a removed device granted.
+
+Signing the binding needs a passkey prompt, so it happens only on a user action (unlock, a
+change); a background sync with no valid binding for this browser's key answers "locked" and writes
+nothing. Unlock keeps an existing key and only signs its binding. With PRF, unlocking takes two
+prompts (PRF output first, then the binding over the key derived from it), once per browser.
+v1 records (no `cred`, or signed by a session key) are no longer valid: each device signs its v2
+binding at its next unlock; until then the next rotation leaves it out and it is granted again
+automatically afterwards.
 
 ### 3.6 Server keys
 
@@ -177,7 +191,7 @@ unwrap the old DK, but it never had a reason to see more than the list it alread
 | Situation | Behaviour |
 |---|---|
 | Passkey with PRF, synced to a new phone | Derives the same device key → opens DK directly (one passkey prompt per browser). |
-| Newly joined device (new passkey) with or without PRF | No wrap yet: it enrolls its public key (signed) and shows "pending: open Niara on one of your other devices". The next device that opens contacts wraps DK for it automatically (only for devices on the wallet). |
+| Newly joined device (new passkey) with or without PRF | No wrap yet: it enrolls its public key (signed) and shows "pending: open Niara on one of your other devices". The next device that opens contacts wraps DK for it automatically (founder decision, W7b): only for devices active on-chain whose key binding verifies (§3.5); a removed device never. |
 | Device without PRF and without a wrap, and no other device ever opens | Contacts unavailable, with the explanation. |
 | Browser data cleared on a "local" device | Its device key is gone; it re-enrolls and waits for another device. **If it was the only device holding DK, the contacts are unrecoverable** (§8, open). |
 | No WebCrypto (`crypto.subtle` exists only in secure contexts, [MDN](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/subtle)), no IndexedDB, or no WebAuthn | Contacts disabled with an explanation; payments keep working (paying by payment key, link, QR). |
@@ -219,7 +233,6 @@ localStorage keep the one-time, explicit sync, now into the vault.
 - **Recovery.** A wallet whose only DK holders are "local" devices loses its contacts if all of
   them lose their browser data. A recovery code (DK wrapped under a printed secret) would fix it;
   not in W7.
-- **Automatic grant.** A DK holder wraps DK for any pending device that is on the wallet, without
-  asking. Adding a device already needs the wallet's approval policy, so this adds no new trust,
-  but an explicit "allow this device to see contacts" prompt is possible.
+- **Automatic grant: decided, yes (W7b)**, only for devices active on-chain whose key binding
+  verifies (§3.5). Adding a device already needs the wallet's approval policy.
 - The QR transfer of §5.

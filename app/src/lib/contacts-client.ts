@@ -4,9 +4,9 @@
 import { connection } from "./chain.ts";
 import { hex } from "./bytes.ts";
 import { cachedReader } from "./charge-verify.ts";
-import { contactsApi, openChargesSession, ownerProof, resumeListSession } from "./charges-client.ts";
+import { contactsApi, openChargesSession, ownerProof, passkeyAssertion, resumeListSession } from "./charges-client.ts";
 import { prfSalt, type ContactEntry } from "./contacts-crypto.ts";
-import { ContactsNeedSession, cachedContacts, mutate, sync, unlock, type EngineDeps, type SyncResult } from "./contacts-engine.ts";
+import { ContactsNeedSession, cachedContacts, mutate, sync, unlock, type EngineDeps, type SyncOptions, type SyncResult } from "./contacts-engine.ts";
 import { browserLocalStore, indexedDbUsable } from "./contacts-local.ts";
 import { DEVNET_CHAIN_TAG } from "./niara.ts";
 import { evaluatePrf, prfMaybeSupported } from "./passkey.ts";
@@ -27,31 +27,44 @@ export async function contactsBlocker(): Promise<ContactsBlocker | null> {
   }
 }
 
-function deps(session: Session): EngineDeps {
+async function deps(session: Session): Promise<EngineDeps> {
   const wallet = session.wallet.toBase58();
+  const cred = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", session.credentialId as BufferSource)));
   return {
     wallet: session.wallet,
     chainTag: DEVNET_CHAIN_TAG,
     // Fresh per operation: a removal must be seen as soon as it is confirmed.
     chain: cachedReader(connection()),
     api: contactsApi(session),
-    signer: { device: hex(session.passkeyPubkey), prove: (m) => ownerProof(session, m) },
+    signer: { device: hex(session.passkeyPubkey), cred, prove: (m) => ownerProof(session, m), assert: (m) => passkeyAssertion(session, m) },
     local: browserLocalStore(wallet),
     now: () => Math.floor(Date.now() / 1000),
   };
 }
 
-/** Reads, checks and opens the vault (rotating, granting and migrating when due). Throws ContactsNeedSession without a charges session. */
-export function syncContacts(session: Session): Promise<SyncResult> {
-  return sync(deps(session));
+/**
+ * Reads, checks and opens the vault (rotating, granting and migrating when due). Throws
+ * ContactsNeedSession without a charges session. `interactive`: a passkey prompt is allowed (to
+ * sign this device's key binding); without it a binding to sign gives "locked".
+ */
+export async function syncContacts(session: Session, opts: SyncOptions = {}): Promise<SyncResult> {
+  return sync(await deps(session), opts);
 }
 
 /**
  * Gives this browser its contacts key. Without a charges session, ONE passkey prompt opens the
  * session and asks the passkey for its PRF output; with a session, one prompt asks for PRF only
  * (skipped when the browser says it has no PRF). No PRF output: a random key kept in IndexedDB.
+ * Then one more prompt signs the key's binding (the key comes from the first prompt's PRF output,
+ * so the two cannot be one).
  */
 export async function unlockContacts(session: Session): Promise<SyncResult> {
+  // This browser already holds a key (its binding must be signed again, e.g. after the v2 binding):
+  // keep that key (a new random one would not open the list), only sign its binding.
+  if (await browserLocalStore(session.wallet.toBase58()).device()) {
+    if (!(await resumeListSession(session))) await openChargesSession(session);
+    return syncContacts(session, { interactive: true });
+  }
   const salt = await prfSalt(session.wallet);
   let prf: Uint8Array | null = null;
   if (!(await resumeListSession(session))) {
@@ -59,12 +72,12 @@ export async function unlockContacts(session: Session): Promise<SyncResult> {
   } else if (await prfMaybeSupported()) {
     prf = await evaluatePrf(session.rpId, session.credentialId, salt);
   }
-  return unlock(deps(session), prf);
+  return unlock(await deps(session), prf);
 }
 
 /** Applies one change and writes it (signed by the session key, or one passkey prompt). */
-export function changeContacts(session: Session, change: (list: ContactEntry[]) => ContactEntry[]): Promise<ContactEntry[]> {
-  return mutate(deps(session), change);
+export async function changeContacts(session: Session, change: (list: ContactEntry[]) => ContactEntry[]): Promise<ContactEntry[]> {
+  return mutate(await deps(session), change);
 }
 
 /** The list this browser last opened (no network, no session): names in Activity and receipts. */

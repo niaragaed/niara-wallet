@@ -7,6 +7,11 @@
 //   wrap    DK encrypted to one device's public key (ephemeral ECDH + HKDF + AES-GCM).
 //   vault   { epoch, seq, wraps, box }: the only server record, signed by an owner device over the
 //           ciphertext (the existing WriteProof: a passkey, or the charges session key).
+//   binding a device's ECDH public key is enrolled with a WebAuthn assertion of that device's own
+//           passkey (never a session key) over RECIPIENT_DOMAIN | chain | wallet | device key |
+//           credential id hash | ECDH key | kind | time | nonce. A reader wraps DK only for keys
+//           whose assertion verifies against a device ACTIVE on-chain with that same credential
+//           id hash (recipientValid), so a key the server substitutes is never wrapped for.
 //
 // Never log a key, a PRF output or a decrypted list.
 import { p256 } from "@noble/curves/nist";
@@ -14,14 +19,15 @@ import { mapHashToField } from "@noble/curves/abstract/modular";
 import type { PublicKey } from "@solana/web3.js";
 import { concat, equalBytes, fromBase64Url, fromHex, hex, toBase64Url } from "./bytes.ts";
 import { ChargeError, parseKey, parseNonce, type WriteProof } from "./charges.ts";
-import { parseProof, verifyWriteProof, type AccountReader } from "./charge-verify.ts";
+import { parseProof, verifyWriteProof, type AccountReader, type ActiveDevice } from "./charge-verify.ts";
 import { MAX_CONTACTS, validateContactFields, type ContactFields } from "./contacts.ts";
 import { DEVNET_CHAIN_TAG } from "./niara.ts";
 
 export const VAULT_DOMAIN = "niara-wallet:contacts-vault:v1";
 export const BOX_DOMAIN = "niara-wallet:contacts-box:v1";
 export const WRAP_DOMAIN = "niara-wallet:contacts-wrap:v1";
-export const RECIPIENT_DOMAIN = "niara-wallet:contacts-recipient:v1";
+// v2 (W7b): adds the credential id hash and requires the passkey itself (v1 records are refused).
+export const RECIPIENT_DOMAIN = "niara-wallet:contacts-recipient:v2";
 export const LEGACY_DELETE_DOMAIN = "niara-wallet:contacts-legacy-delete:v1";
 export const PRF_DOMAIN = "niara-wallet:contacts-prf:v1";
 export const DEVICE_KEY_INFO = "niara-wallet:contacts-device-ecdh:v1";
@@ -72,6 +78,8 @@ export type DeviceKind = "prf" | "local";
 export interface Recipient {
   /** The passkey (on-chain device key) that enrolled this device key: compressed P-256, hex. */
   device: string;
+  /** SHA-256 of that passkey's credential id (hex), as stored on-chain for the device. */
+  cred: string;
   /** The device's ECDH public key, uncompressed, hex. */
   pub: string;
   kind: DeviceKind;
@@ -323,11 +331,12 @@ export async function vaultMessage(p: { chainTag: string; wallet: PublicKey; epo
   return concat(enc.encode(VAULT_DOMAIN), str(p.chainTag), p.wallet.toBytes(), u32(uint(p.epoch, "epoch")), u32(uint(p.seq, "seq")), await vaultBodyHash(p.wraps, p.box), i64(p.at), parseNonce(p.nonce));
 }
 
-export function recipientMessage(p: { chainTag: string; wallet: PublicKey; device: string; pub: string; kind: DeviceKind; at: number; nonce: string }): Uint8Array {
+export function recipientMessage(p: { chainTag: string; wallet: PublicKey; device: string; cred: string; pub: string; kind: DeviceKind; at: number; nonce: string }): Uint8Array {
   if (!/^0[23][0-9a-f]{64}$/.test(p.device)) throw new ChargeError("device: a compressed P-256 key (hex)");
   if (p.kind !== "prf" && p.kind !== "local") throw new ChargeError("kind: prf or local");
   if (!Number.isSafeInteger(p.at) || p.at < 0) throw new ChargeError("at: unix seconds");
-  return concat(enc.encode(RECIPIENT_DOMAIN), str(p.chainTag), p.wallet.toBytes(), fromHex(p.device), point(p.pub, "pub"), new Uint8Array([p.kind === "prf" ? 1 : 0]), i64(p.at), parseNonce(p.nonce));
+  if (!/^[0-9a-f]{64}$/.test(p.cred)) throw new ContactsCryptoError("malformed", "cred: a SHA-256 hash (hex)");
+  return concat(enc.encode(RECIPIENT_DOMAIN), str(p.chainTag), p.wallet.toBytes(), fromHex(p.device), fromHex(p.cred), point(p.pub, "pub"), new Uint8Array([p.kind === "prf" ? 1 : 0]), i64(p.at), parseNonce(p.nonce));
 }
 
 export function legacyDeleteMessage(p: { chainTag: string; wallet: PublicKey; seq: number; at: number; nonce: string }): Uint8Array {
@@ -366,11 +375,12 @@ export function parseVault(raw: unknown): Vault {
 export function parseRecipient(raw: unknown): Recipient {
   const o = (raw ?? {}) as Record<string, unknown>;
   if (typeof o.device !== "string" || !/^0[23][0-9a-f]{64}$/.test(o.device)) throw new ContactsCryptoError("malformed", "device: a compressed P-256 key (hex)");
+  if (typeof o.cred !== "string" || !/^[0-9a-f]{64}$/.test(o.cred)) throw new ContactsCryptoError("malformed", "cred: a SHA-256 hash (hex)");
   point(o.pub, "pub");
   if (o.kind !== "prf" && o.kind !== "local") throw new ContactsCryptoError("malformed", "kind: prf or local");
   if (typeof o.at !== "number" || !Number.isSafeInteger(o.at) || o.at < 0) throw new ContactsCryptoError("malformed", "at: unix seconds");
   if (typeof o.nonce !== "string" || typeof o.message !== "string") throw new ContactsCryptoError("malformed", "recipient: nonce and message");
-  return { device: o.device, pub: o.pub as string, kind: o.kind, at: o.at, nonce: o.nonce, message: o.message, proof: parseProof(o.proof) };
+  return { device: o.device, cred: o.cred, pub: o.pub as string, kind: o.kind, at: o.at, nonce: o.nonce, message: o.message, proof: parseProof(o.proof) };
 }
 
 /**
@@ -390,21 +400,25 @@ export async function verifyVault(chain: AccountReader, v: Vault, chainTag: stri
 }
 
 /**
- * True when the recipient was enrolled by the device it names (its own passkey, or that passkey's
- * session key) and that device is on the wallet now (`active`: the wallet's device keys). A bad
- * signature is false; an RPC failure is rethrown.
+ * The device-key binding (W7b): true only when the recipient's ECDH key was enrolled with a WebAuthn
+ * assertion of the passkey it names (a session key is not enough), and that passkey is ACTIVE on the
+ * wallet now (`active`: the on-chain devices) with the same credential id hash. Nothing is ever
+ * wrapped for a key this refuses (contacts-engine.ts). A bad signature is false; an RPC failure is
+ * rethrown.
  */
-export async function recipientValid(chain: AccountReader, wallet: PublicKey, r: Recipient, active: readonly Uint8Array[], chainTag: string = DEVNET_CHAIN_TAG): Promise<boolean> {
-  if (!active.some((k) => hex(k) === r.device)) return false;
+export async function recipientValid(chain: AccountReader, wallet: PublicKey, r: Recipient, active: readonly ActiveDevice[], chainTag: string = DEVNET_CHAIN_TAG): Promise<boolean> {
+  const device = active.find((k) => hex(k.pubkey) === r.device);
+  if (!device || hex(device.credentialIdHash) !== r.cred) return false;
+  if (r.proof.kind !== "passkey") return false;
   let expected: Uint8Array;
   try {
-    expected = recipientMessage({ chainTag, wallet, device: r.device, pub: r.pub, kind: r.kind, at: r.at, nonce: r.nonce });
+    expected = recipientMessage({ chainTag, wallet, device: r.device, cred: r.cred, pub: r.pub, kind: r.kind, at: r.at, nonce: r.nonce });
   } catch {
     return false;
   }
   if (r.message !== toBase64Url(expected)) return false;
   try {
-    const signer = await verifyWriteProof(chain, wallet, expected, r.proof, { allowAgent: false, allowSession: true, activeAt: r.at });
+    const signer = await verifyWriteProof(chain, wallet, expected, r.proof, { allowAgent: false, allowSession: false, activeAt: r.at });
     return signer.kind === "owner" && signer.passkey === r.device;
   } catch (e) {
     if (e instanceof ChargeError) return false;

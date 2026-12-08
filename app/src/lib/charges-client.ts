@@ -276,6 +276,11 @@ export async function fetchAgentNames(session: Session, chain: AccountReader): P
 // ---------------------------------------------------------------- contacts (docs/contacts-e2e-design.md)
 
 /** The owner's proof over `message`: the session key when one is valid on this device, otherwise one passkey assertion. */
+/** Always one passkey prompt over `message` (no session key): the contacts device-key binding (W7b). */
+export function passkeyAssertion(session: Session, message: Uint8Array): Promise<WriteProof> {
+  return passkeyOver(session, message);
+}
+
 export async function ownerProof(session: Session, message: Uint8Array): Promise<WriteProof> {
   const key = await loadSessionKey(session.wallet.toBase58(), nowSec());
   return key ? { kind: "session", delegation: key.delegation, signature: toBase64Url(await signWithSessionKey(key.privateKey, message)) } : await passkeyOver(session, message);

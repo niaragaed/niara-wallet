@@ -5,14 +5,17 @@
 //   sync     read the vault, check its signature and that it is not older than what this browser
 //            saw, open it with this device's key; then keep it healthy: rotate the data key when a
 //            wrap is addressed to a device no longer on the wallet (a removal), wrap it for devices
-//            that enrolled and wait (a new device), and move the old plaintext records in.
+//            that enrolled and wait (a new device), and move the old plaintext records in. A key is
+//            wrapped for only when its binding verifies (contacts-crypto.ts recipientValid: its own
+//            passkey's assertion, a device active on-chain with that credential id hash); grants
+//            are automatic for those, never for a removed device or a key the server substituted.
 //   unlock   give this browser a device key (from the passkey's PRF output, else a random
-//            non-extractable one), enroll it, then sync.
+//            non-extractable one), enroll it (one passkey assertion), then sync.
 //   mutate   apply one change to the list and write it (retried on a concurrent write).
 import type { PublicKey } from "@solana/web3.js";
 import { hex, toBase64Url } from "./bytes.ts";
 import type { WriteProof } from "./charges.ts";
-import { deviceKeys, type AccountReader } from "./charge-verify.ts";
+import { activeDevices, type AccountReader, type ActiveDevice } from "./charge-verify.ts";
 import { MAX_CONTACTS, verifiedContacts, type Contact } from "./contacts.ts";
 import {
   ContactsCryptoError,
@@ -59,7 +62,11 @@ export interface ContactsApi {
 export interface Signer {
   /** This device's passkey, compressed, hex. */
   device: string;
+  /** SHA-256 of this device's passkey credential id, hex (as on-chain). */
+  cred: string;
   prove(message: Uint8Array): Promise<WriteProof>;
+  /** Always a WebAuthn assertion of this device's passkey (one prompt): the device-key binding. */
+  assert(message: Uint8Array): Promise<WriteProof>;
 }
 
 /** What this browser keeps: its device key, and the last opened list (encrypted at rest by the implementation). */
@@ -119,8 +126,13 @@ export type SyncResult =
   | { status: "ready"; contacts: ContactEntry[]; notes: SyncNote[] }
   /** Enrolled; waiting for a device that holds the key to wrap it for this one. */
   | { status: "pending"; notes: SyncNote[] }
-  /** This browser has no device key yet: unlock first. */
+  /** This browser has no device key yet, or its key's binding must be signed again: unlock first. */
   | { status: "locked"; notes: SyncNote[] };
+
+/** `interactive`: a passkey prompt is allowed now (the user clicked), to sign this device's key binding. */
+export interface SyncOptions {
+  interactive?: boolean;
+}
 
 interface Open {
   dk: Uint8Array;
@@ -133,13 +145,13 @@ interface Open {
 
 const fromHexPub = (h: string) => Uint8Array.from(h.match(/../g)!.map((x) => parseInt(x, 16)));
 
-/** Enrolls this device's public key, signed by this device. */
+/** Enrolls this device's public key: the binding, a WebAuthn assertion of this device's passkey. */
 async function enroll(d: EngineDeps, key: DeviceKey): Promise<Recipient> {
   const nonce = await d.api.nonce();
   const at = d.now();
-  const base = { device: d.signer.device, pub: hex(key.pub), kind: key.kind, at, nonce };
+  const base = { device: d.signer.device, cred: d.signer.cred, pub: hex(key.pub), kind: key.kind, at, nonce };
   const message = recipientMessage({ chainTag: d.chainTag, wallet: d.wallet, ...base });
-  const r: Recipient = { ...base, message: toBase64Url(message), proof: await d.signer.prove(message) };
+  const r: Recipient = { ...base, message: toBase64Url(message), proof: await d.signer.assert(message) };
   await d.api.writeRecipient(r);
   return r;
 }
@@ -172,8 +184,8 @@ async function checkVault(d: EngineDeps, v: Vault, cached: CachedState | null): 
   }
 }
 
-/** The recipients that may hold the key: enrolled by their own device, which is on the wallet now. */
-async function validRecipients(d: EngineDeps, recipients: readonly Recipient[], active: readonly Uint8Array[]): Promise<Set<string>> {
+/** The recipients that may hold the key: bound by their own passkey, a device on the wallet now. */
+async function validRecipients(d: EngineDeps, recipients: readonly Recipient[], active: readonly ActiveDevice[]): Promise<Set<string>> {
   const out = new Set<string>();
   for (const r of recipients) if (await recipientValid(d.chain, d.wallet, r, active, d.chainTag)) out.add(r.pub);
   return out;
@@ -219,16 +231,16 @@ async function migrate(d: EngineDeps, key: DeviceKey, st: Open): Promise<{ st: O
 }
 
 /** See the file header. */
-export async function sync(d: EngineDeps): Promise<SyncResult> {
-  return (await syncOpen(d)).result;
+export async function sync(d: EngineDeps, opts: SyncOptions = {}): Promise<SyncResult> {
+  return (await syncOpen(d, opts)).result;
 }
 
-async function syncOpen(d: EngineDeps): Promise<{ result: SyncResult; st?: Open }> {
+async function syncOpen(d: EngineDeps, opts: SyncOptions = {}): Promise<{ result: SyncResult; st?: Open }> {
   const notes: SyncNote[] = [];
   const key = await d.local.device();
   if (!key) return { result: { status: "locked", notes } };
   const snap = await d.api.read();
-  const active = await deviceKeys(d.chain, d.wallet);
+  const active = await activeDevices(d.chain, d.wallet);
   const cached = await d.local.cache();
   const mine = hex(key.pub);
 
@@ -236,9 +248,13 @@ async function syncOpen(d: EngineDeps): Promise<{ result: SyncResult; st?: Open 
   let recipients = snap.recipients;
   const own = recipients.find((r) => r.pub === mine);
   if (!own || !(await recipientValid(d.chain, d.wallet, own, active, d.chainTag))) {
+    // Signing the binding needs a passkey prompt: only when the user asked (the unlock button, a change).
+    if (!opts.interactive) return { result: { status: "locked", notes } };
     const r = await enroll(d, key);
     recipients = [...recipients.filter((x) => x.pub !== mine), r];
   }
+  // Every key wrapped for below passed recipientValid (this device's own key included: it was
+  // just checked or enrolled), so a key the server substituted or a removed device never gets DK.
   const valid = await validRecipients(d, recipients, active);
   valid.add(mine);
 
@@ -285,7 +301,7 @@ export async function unlock(d: EngineDeps, prf: Uint8Array | null): Promise<Syn
   const persisted = await d.local.saveDevice(key);
   // A random key that cannot be kept would be lost at the next visit (and its enrollment with it).
   if (!persisted && key.kind === "local") throw new ContactsUnavailable("storage", "This browser cannot keep the contacts key (private window or blocked storage)");
-  return sync(d);
+  return sync(d, { interactive: true });
 }
 
 /**
@@ -294,7 +310,7 @@ export async function unlock(d: EngineDeps, prf: Uint8Array | null): Promise<Syn
  */
 export async function mutate(d: EngineDeps, change: (list: ContactEntry[]) => ContactEntry[], attempts = 3): Promise<ContactEntry[]> {
   for (let i = 0; ; i++) {
-    const { st: cur } = await syncOpen(d);
+    const { st: cur } = await syncOpen(d, { interactive: true });
     if (!cur) throw new ContactsCryptoError("no-wrap", "this device cannot open the contacts yet");
     const next = change(cur.contacts.map((c) => ({ ...c })));
     try {

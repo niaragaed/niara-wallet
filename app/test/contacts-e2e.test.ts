@@ -18,14 +18,18 @@ import {
   newDataKey,
   newLocalDeviceKey,
   openBox,
+  recipientMessage,
+  recipientValid,
   sealBox,
   unwrapKey,
   vaultMessage,
   wrapKey,
   type ContactEntry,
   type DeviceKey,
+  type Recipient,
   type Vault,
 } from "../src/lib/contacts-crypto.ts";
+import { activeDevices } from "../src/lib/charge-verify.ts";
 import { ContactsNeedSession, VaultConflict, mutate, sync, unlock, type CachedState, type ContactsApi, type EngineDeps, type LocalStore } from "../src/lib/contacts-engine.ts";
 import { guard, nonceFor, contactsFor, type ApiResult } from "../src/lib/server/charges-api.ts";
 import { vaultAction, vaultFor } from "../src/lib/server/contacts-vault-api.ts";
@@ -49,13 +53,15 @@ interface Device {
   pubkey: Uint8Array;
   hex: string;
   key: KeyObject;
+  /** SHA-256 of the passkey's credential id, as on-chain. */
+  cred: Uint8Array;
 }
 
 function newDevice(): Device {
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const jwk = publicKey.export({ format: "jwk" });
   const pubkey = new Uint8Array([Buffer.from(jwk.y!, "base64url")[31]! & 1 ? 3 : 2, ...Buffer.from(jwk.x!, "base64url")]);
-  return { pubkey, hex: hex(pubkey), key: privateKey };
+  return { pubkey, hex: hex(pubkey), key: privateKey, cred: createHash("sha256").update(Keypair.generate().publicKey.toBytes()).digest() };
 }
 
 async function passkeyProof(d: Device, message: Uint8Array) {
@@ -86,7 +92,7 @@ class World {
     return {
       getAccountInfo: async (key: PublicKey) => {
         if (key.equals(this.wallet)) {
-          const keys = this.devices.flatMap((d) => [d.pubkey, new Uint8Array(32)]);
+          const keys = this.devices.flatMap((d) => [d.pubkey, d.cred]);
           const data = concat(DISC.wallet, new Uint8Array(32), u32(this.devices.length), ...keys, i64(0n), Uint8Array.of(255), Uint8Array.of(1), i64(0n), i64(0n), i64(0n), u32(0));
           return { owner: PROGRAM_ID, data: Buffer.from(data), lamports: 1, executable: false };
         }
@@ -149,7 +155,7 @@ function serverApi(w: World, over: Partial<ContactsApi> = {}): ContactsApi {
 }
 
 function engine(w: World, d: Device, local: LocalStore, api: ContactsApi = serverApi(w)): EngineDeps {
-  return { wallet: w.wallet, chainTag: DEVNET_CHAIN_TAG, chain: w.chain, api, signer: { device: d.hex, prove: (m) => passkeyProof(d, m) }, local, now: () => w.clock };
+  return { wallet: w.wallet, chainTag: DEVNET_CHAIN_TAG, chain: w.chain, api, signer: { device: d.hex, cred: hex(d.cred), prove: (m) => passkeyProof(d, m), assert: (m) => passkeyProof(d, m) }, local, now: () => w.clock };
 }
 
 const entry = (name: string, over: Partial<ContactEntry> = {}): ContactEntry => {
@@ -497,4 +503,147 @@ test("server: the plaintext hash is deleted only with an owner signature and onc
   const notOwner = await guard(async () => vaultAction(w.serverDeps(), { action: "delete-legacy", wallet, seq: 1, at: w.clock, nonce: n2, proof: await passkeyProof(stranger, m2) }));
   assert.equal(notOwner.status, 400);
   assert.equal(await legacyCount(wallet), 1);
+});
+
+// ------------------------------------------------------------------ W7b: device-key binding
+
+/** The vault as stored on the server now. */
+const stored = async (w: World) => JSON.parse((await getVaultRaw(w.wallet.toBase58()))!) as Vault;
+
+/** A server that answers reads with `edit(snapshot)` (a compromised operator) and is honest otherwise. */
+function lyingServer(w: World, edit: (recipients: Recipient[]) => Recipient[]): ContactsApi {
+  const honest = serverApi(w);
+  return { ...honest, read: async () => {
+    const snap = await honest.read();
+    return { ...snap, recipients: edit(snap.recipients) };
+  } };
+}
+
+/** A device enrollment of `pub` signed by `signer`'s passkey, naming `device` and `cred` (both may be lies). */
+async function enrollment(w: World, signer: Device, pub: Uint8Array, over: { device?: string; cred?: string; kind?: "prf" | "local" } = {}): Promise<Recipient> {
+  const base = { device: over.device ?? signer.hex, cred: over.cred ?? hex(signer.cred), pub: hex(pub), kind: over.kind ?? ("local" as const), at: w.clock, nonce: (await nonceFor({ wallet: w.wallet.toBase58() })).body.nonce as string };
+  const message = recipientMessage({ chainTag: DEVNET_CHAIN_TAG, wallet: w.wallet, ...base });
+  return { ...base, message: toBase64Url(message), proof: await passkeyProof(signer, message) };
+}
+
+test("binding: recipientValid accepts only the device's own passkey assertion over its key and on-chain credential, for an active device", async () => {
+  const a = newDevice();
+  const b = newDevice();
+  const outsider = newDevice();
+  const w = new World(a, b);
+  const active = await activeDevices(w.chain, w.wallet);
+  const key = (await newLocalDeviceKey()).pub;
+  const ok = await enrollment(w, b, key);
+  assert.equal(await recipientValid(w.chain, w.wallet, ok, active), true, "b's own passkey over b's key and credential");
+
+  const attacker = (await newLocalDeviceKey()).pub;
+  const cases: [string, Recipient][] = [
+    ["the public key swapped after signing", { ...ok, pub: hex(attacker) }],
+    ["another credential id hash than on-chain", await enrollment(w, b, key, { cred: hex(a.cred) })],
+    ["signed by another device of the wallet in b's name", await enrollment(w, a, attacker, { device: b.hex, cred: hex(b.cred) })],
+    ["signed by a passkey that is not on the wallet", await enrollment(w, outsider, attacker, { device: b.hex, cred: hex(b.cred) })],
+    ["an outsider enrolling itself", await enrollment(w, outsider, attacker)],
+    ["a v1 record (no credential hash in what was signed)", { ...ok, message: toBase64Url(new Uint8Array(32)) }],
+    ["a session-key proof instead of the passkey", { ...ok, proof: { kind: "session", delegation: {} as never, signature: ok.proof.kind === "passkey" ? ok.proof.signature : "" } }],
+  ];
+  for (const [why, r] of cases) assert.equal(await recipientValid(w.chain, w.wallet, r, active), false, why);
+
+  w.remove(b);
+  assert.equal(await recipientValid(w.chain, w.wallet, ok, await activeDevices(w.chain, w.wallet)), false, "a removed device's binding no longer counts");
+});
+
+test("binding: a public key the server substitutes is refused and nothing is wrapped for it (grant and rotation)", async () => {
+  const a = newDevice();
+  const b = newDevice();
+  const w = new World(a, b);
+  const la = memLocal();
+  await unlock(engine(w, a, la), null);
+  await mutate(engine(w, a, la), (l) => [...l, entry("Padaria")]);
+  const lb = memLocal();
+  assert.equal((await unlock(engine(w, b, lb), null)).status, "pending");
+
+  // The operator swaps b's enrolled key for its own (keeping b's signature), and adds a key it signed nowhere.
+  const attacker = (await newLocalDeviceKey()).pub;
+  const forged = await enrollment(w, newDevice(), attacker, { device: b.hex, cred: hex(b.cred) });
+  const lying = lyingServer(w, (rs) => [...rs.map((r) => (r.device === b.hex ? { ...r, pub: hex(attacker) } : r)), forged]);
+  const before = await stored(w);
+  const r = await sync(engine(w, a, la, lying));
+  assert.equal(r.status, "ready");
+  assert.deepEqual(r.notes, [], "no grant to a substituted key");
+  const after = await stored(w);
+  assert.equal(after.seq, before.seq, "nothing was written");
+  assert.ok(!after.wraps.some((x) => x.to === hex(attacker)), "no wrap for the substituted key");
+
+  // With the honest list, b's real key is granted, and only it.
+  assert.deepEqual((await sync(engine(w, a, la))).notes, [{ kind: "granted", count: 1 }]);
+  assert.deepEqual((await stored(w)).wraps.map((x) => x.to).sort(), [hex(la.key!.pub), hex(lb.key!.pub)].sort());
+
+  // A rotation (a third device removed) never wraps for a substituted key either.
+  const c = newDevice();
+  w.devices.push(c);
+  const lc = memLocal();
+  await unlock(engine(w, c, lc), null);
+  await sync(engine(w, a, la));
+  w.remove(c);
+  const rot = await sync(engine(w, a, la, lyingServer(w, (rs) => rs.map((x) => (x.device === b.hex ? { ...x, pub: hex(attacker) } : x)))));
+  assert.deepEqual(rot.notes, [{ kind: "rotated" }]);
+  const rotated = await stored(w);
+  assert.deepEqual(rotated.wraps.map((x) => x.to), [hex(la.key!.pub)], "rotation wraps only verified keys: b's record was tampered with, the attacker's key got nothing");
+  // b's honest record is back on the next read: b is granted the new key automatically.
+  assert.deepEqual((await sync(engine(w, a, la))).notes, [{ kind: "granted", count: 1 }]);
+  assert.equal((await sync(engine(w, b, lb))).status, "ready");
+});
+
+test("binding: the server refuses an enrollment that is not the device's own passkey assertion over its on-chain credential", async () => {
+  const a = newDevice();
+  const b = newDevice();
+  const w = new World(a, b);
+  const key = (await newLocalDeviceKey()).pub;
+  const write = (recipient: Recipient) => guard(() => vaultAction(w.serverDeps(), { wallet: w.wallet.toBase58(), action: "recipient", recipient }));
+  assert.equal((await write(await enrollment(w, b, key))).status, 200);
+  for (const r of [await enrollment(w, b, key, { cred: hex(a.cred) }), await enrollment(w, a, key, { device: b.hex, cred: hex(b.cred) }), await enrollment(w, newDevice(), key)]) {
+    assert.notEqual((await write(r)).status, 200);
+  }
+  const removed = await enrollment(w, b, (await newLocalDeviceKey()).pub);
+  w.remove(b);
+  assert.notEqual((await write(removed)).status, 200, "a removed device cannot enroll");
+});
+
+test("automatic grants: a device removed before it was granted never receives the key, even if the server still lists it", async () => {
+  const a = newDevice();
+  const b = newDevice();
+  const w = new World(a, b);
+  const la = memLocal();
+  await unlock(engine(w, a, la), null);
+  const lb = memLocal();
+  assert.equal((await unlock(engine(w, b, lb), null)).status, "pending");
+  const kept = (await vaultFor(w.wallet.toBase58())).body.recipients as Recipient[];
+  w.remove(b);
+  // The server keeps serving b's (once valid) enrollment.
+  const r = await sync(engine(w, a, la, lyingServer(w, () => kept)));
+  assert.deepEqual(r.notes, [], "no grant");
+  assert.deepEqual((await stored(w)).wraps.map((x) => x.to), [hex(la.key!.pub)]);
+  assert.deepEqual((await sync(engine(w, a, la))).notes, []);
+  assert.deepEqual((await stored(w)).wraps.map((x) => x.to), [hex(la.key!.pub)]);
+});
+
+test("binding prompts only when the user acts: a background sync with an unsigned binding is locked and writes nothing", async () => {
+  const a = newDevice();
+  const w = new World(a);
+  const la = memLocal();
+  await unlock(engine(w, a, la), null);
+  const seq = (await stored(w)).seq;
+  let prompts = 0;
+  const counting = (): EngineDeps => {
+    const d = engine(w, a, la, lyingServer(w, () => []));
+    return { ...d, signer: { ...d.signer, assert: (m) => (prompts++, passkeyProof(a, m)) } };
+  };
+  // The server lost (or never had a valid) enrollment for this device: e.g. a pre-W7b record.
+  assert.equal((await sync(counting())).status, "locked");
+  assert.equal(prompts, 0, "no passkey prompt without a user action");
+  assert.equal((await stored(w)).seq, seq);
+  // The unlock button (interactive): one prompt signs the binding of the SAME key; the list opens.
+  const r = await sync(counting(), { interactive: true });
+  assert.equal(r.status, "ready");
+  assert.equal(prompts, 1);
 });

@@ -6,7 +6,7 @@ import "server-only";
 import { PublicKey } from "@solana/web3.js";
 import { toBase64Url } from "../bytes.ts";
 import { ChargeError, CHARGE_CLOCK_SKEW_SEC, parseKey } from "../charges.ts";
-import { deviceKeys, parseProof, verifyWriteProof } from "../charge-verify.ts";
+import { activeDevices, deviceKeys, parseProof, verifyWriteProof } from "../charge-verify.ts";
 import { hex } from "../bytes.ts";
 import { DEVNET_CHAIN_TAG } from "../niara.ts";
 import { ContactsCryptoError, MAX_RECIPIENTS, legacyDeleteMessage, parseRecipient, parseVault, recipientMessage, vaultMessage, type Recipient, type Vault } from "../contacts-crypto.ts";
@@ -70,12 +70,13 @@ export async function vaultFor(wallet: string): Promise<ApiResult> {
   return ok({ vault, recipients: storedRecipients(await listRecipientsRaw(wallet)), legacy: await legacyCount(wallet) });
 }
 
-async function ownerProof(deps: Deps, wallet: PublicKey, message: Uint8Array, body: Record<string, unknown>, at: number) {
+async function ownerProof(deps: Deps, wallet: PublicKey, message: Uint8Array, body: Record<string, unknown>, at: number, allowSession = true) {
   const proof = parseProof(body.proof);
+  if (!allowSession && proof.kind !== "passkey") throw new ChargeError("a device key is enrolled with that device's passkey only");
   if (typeof body.nonce !== "string") throw new ChargeError("nonce: missing");
   if (!(await consumeNonce(body.nonce, wallet.toBase58()))) throw new ChargeError("this approval was already used or has expired; try again");
   if (proof.kind === "session" && deps.nowSec > proof.delegation.expiresAt) throw new ChargeError("the 12-hour charges session has ended; approve with your passkey again");
-  const signer = await verifyWriteProof(deps.connection, wallet, message, proof, { allowAgent: false, allowSession: true, activeAt: at });
+  const signer = await verifyWriteProof(deps.connection, wallet, message, proof, { allowAgent: false, allowSession, activeAt: at });
   return { proof, signer };
 }
 
@@ -107,16 +108,23 @@ export async function writeVault(deps: Deps, body: Record<string, unknown>): Pro
   return ok({ seq: vault.seq }, proof.kind === "passkey" ? wallet.toBase58() : undefined);
 }
 
-/** A device enrolls its own contacts key: signed by that device (its passkey or its session key), which must be on the wallet. */
+/**
+ * A device enrolls its own contacts key (the binding, W7b): a WebAuthn assertion of that device's
+ * passkey (no session key) over the key and the passkey's credential id hash, both matching a device
+ * on the wallet now. Readers check the same again before wrapping (contacts-crypto.ts recipientValid):
+ * this check only keeps junk out of the store, it is not what the security rests on.
+ */
 export async function writeRecipient(deps: Deps, body: Record<string, unknown>): Promise<ApiResult> {
   const wallet = parseKey(body.wallet, "wallet");
   const r = asCharge(() => parseRecipient(body.recipient));
   const at = signedAt(deps, r.at);
-  const message = recipientMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, device: r.device, pub: r.pub, kind: r.kind, at, nonce: r.nonce });
+  const message = asCharge(() => recipientMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, device: r.device, cred: r.cred, pub: r.pub, kind: r.kind, at, nonce: r.nonce }));
   if (r.message !== toBase64Url(message)) throw new ChargeError("the enrollment does not match what was signed");
-  const { proof, signer } = await ownerProof(deps, wallet, message, { proof: r.proof, nonce: r.nonce }, at);
+  const { proof, signer } = await ownerProof(deps, wallet, message, { proof: r.proof, nonce: r.nonce }, at, false);
   if (signer.kind !== "owner" || signer.passkey !== r.device) throw new ChargeError("a device enrolls only its own key");
-  if (!(await deviceKeys(deps.connection, wallet)).some((k) => hex(k) === r.device)) throw new ChargeError("this device is not on the wallet");
+  const device = (await activeDevices(deps.connection, wallet)).find((k) => hex(k.pubkey) === r.device);
+  if (!device) throw new ChargeError("this device is not on the wallet");
+  if (hex(device.credentialIdHash) !== r.cred) throw new ChargeError("the credential does not match this device's passkey on-chain");
   if (!(await saveRecipient(wallet.toBase58(), r.pub, JSON.stringify(r), MAX_RECIPIENTS))) return fail(409, "too-many", `At most ${MAX_RECIPIENTS} device keys`);
   return ok({ recipient: r.pub }, proof.kind === "passkey" ? wallet.toBase58() : undefined);
 }

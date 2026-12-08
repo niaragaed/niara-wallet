@@ -105,10 +105,21 @@ export function parseProof(p: unknown): WriteProof {
 
 /** The wallet's device keys, read from its on-chain account. */
 export async function deviceKeys(chain: AccountReader, wallet: PublicKey): Promise<Uint8Array[]> {
+  return (await activeDevices(chain, wallet)).map((p) => p.pubkey);
+}
+
+/** A device on the wallet now: its passkey's public key and the hash of its credential id, as on-chain. */
+export interface ActiveDevice {
+  pubkey: Uint8Array;
+  credentialIdHash: Uint8Array;
+}
+
+/** The wallet's devices now (on-chain). Throws ChargeError if it is not a Niara wallet. */
+export async function activeDevices(chain: AccountReader, wallet: PublicKey): Promise<ActiveDevice[]> {
   const info = await chain.getAccountInfo(wallet, "confirmed");
   if (!info || !info.owner.equals(PROGRAM_ID) || !equalBytes(info.data.subarray(0, 8), DISC.wallet)) throw new ChargeError("not a Niara wallet");
   try {
-    return decodeWallet(info.data).passkeys.map((p) => p.pubkey);
+    return decodeWallet(info.data).passkeys.map((p) => ({ pubkey: p.pubkey, credentialIdHash: p.credentialIdHash }));
   } catch {
     throw new ChargeError("not a Niara wallet");
   }
