@@ -60,9 +60,8 @@ export function Shell() {
   const links: { href: string; label: string; also?: string[] }[] = [
     { href: "/", label: t.nav.home },
     { href: "/pay", label: t.nav.pay },
-    // Charges is a sub-area of Receive (ReceiveTabs); the header keeps Contacts and Cards instead.
+    // Charges is a sub-area of Receive (ReceiveTabs); contacts live inside Pay (W7).
     { href: "/receive", label: t.nav.receive, also: ["/charges"] },
-    { href: "/contacts", label: t.nav.contacts },
     { href: "/cards", label: t.nav.cards },
     { href: "/agents", label: t.nav.agents },
     { href: "/settings", label: t.nav.settings },

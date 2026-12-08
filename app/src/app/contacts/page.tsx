@@ -1,8 +1,6 @@
-"use client";
+// Contacts live inside Pay since W7: /contacts (old links, bookmarks) goes to Pay's contacts section.
+import { redirect } from "next/navigation";
 
-import { ContactsScreen } from "@/components/ContactsScreen";
-import { WithSession } from "@/components/WithSession";
-
-export default function Page() {
-  return <WithSession>{(session) => <ContactsScreen session={session} />}</WithSession>;
+export default function Page(): never {
+  redirect("/pay?tab=contacts");
 }

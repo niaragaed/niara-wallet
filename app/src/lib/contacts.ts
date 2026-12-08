@@ -181,3 +181,13 @@ export function findContact<T extends Pick<ContactFields, "kind" | "target" | "a
   const handle = who.handle?.trim().replace(/^@/, "").toLowerCase();
   return list.find((c) => (who.address !== undefined && c.address === who.address) || (handle !== undefined && c.kind === "alias" && c.target === handle));
 }
+
+/**
+ * The contacts list order in Pay: favourites first, then the rest, each alphabetical in the user's
+ * language, ignoring case and accents ("Álvaro" next to "alvaro", before "Bruno"), numbers in
+ * numeric order ("Loja 2" before "Loja 10"). Ties keep a stable order by id.
+ */
+export function sortContacts<T extends { name: string; id: string; fav?: boolean }>(list: readonly T[], lang: "en" | "pt"): T[] {
+  const collator = new Intl.Collator(lang === "pt" ? "pt-BR" : "en", { sensitivity: "base", numeric: true });
+  return [...list].sort((a, b) => Number(!!b.fav) - Number(!!a.fav) || collator.compare(a.name, b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}

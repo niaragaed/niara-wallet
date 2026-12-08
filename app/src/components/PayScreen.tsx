@@ -25,7 +25,7 @@ import { AliasWarningNotice } from "./AliasWarning";
 import { ContactSearch } from "./ContactSearch";
 import { LegacyContactsSync } from "./LegacyContactsSync";
 import { useContacts } from "./use-contacts";
-import { ContactsStatus, contactsErrorText } from "./ContactsPanel";
+import { ContactsPanel, contactsErrorText } from "./ContactsPanel";
 import { CosignPanel } from "./share";
 import { Button, Card, Input, Mono, Notice, PageTitle, Row, TxLink, short } from "./ui";
 
@@ -216,17 +216,28 @@ export function PayScreen({ session }: { session: Session }) {
     };
   }, [openRequest, t]);
 
-  // /pay?contact=<id> (from Contacts) opens the Contact tab with that contact chosen.
+  // /pay?tab=contacts (and /contacts, which redirects here) opens the contacts section;
+  // /pay?contact=<id> (an older link) opens it and pays that contact once the list is known.
   useEffect(() => {
-    const id = new URLSearchParams(window.location.search).get("contact");
-    if (!id) return;
+    const q = new URLSearchParams(window.location.search);
+    const id = q.get("contact");
+    if (!id && q.get("tab") !== "contacts") return;
     const timer = setTimeout(() => {
       setTab("contact");
-      setContactId(id);
-      void loadContacts();
+      if (id) setContactId(id);
     }, 0);
     return () => clearTimeout(timer);
-  }, [loadContacts]);
+  }, []);
+  useEffect(() => {
+    if (!contactId || !contacts) return;
+    const c = contacts.find((x) => x.id === contactId);
+    const timer = setTimeout(() => {
+      setContactId("");
+      if (c) void payContact(c);
+    }, 0);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [contactId, contacts]);
 
   /**
    * Pays a saved contact. A payment-key contact is resolved again now: if the key points to another
@@ -389,7 +400,7 @@ export function PayScreen({ session }: { session: Session }) {
     { key: "scan", label: t.pay.scan, icon: ScanLine },
     { key: "paste", label: t.pay.paste, icon: ClipboardPaste },
     { key: "alias", label: t.pay.alias, icon: AtSign },
-    { key: "contact", label: t.pay.contact, icon: Users },
+    { key: "contact", label: t.contacts.title, icon: Users },
   ];
 
   return (
@@ -499,53 +510,21 @@ export function PayScreen({ session }: { session: Session }) {
 
           {tab === "contact" ? (
             <div className="space-y-3">
-              <ContactsStatus state={contactsState} compact />
-              {contacts === null ? (
-                contactsState.status === "loading" ? <p className="text-sm">{t.common.loading}</p> : null
-              ) : contacts.length === 0 ? (
-                <p className="text-sm text-text-secondary" data-testid="pay-contacts-empty">{t.pay.contactNone}</p>
-              ) : (
-                <form
-                  className="space-y-3"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const c = contacts.find((x) => x.id === contactId);
-                    if (c) void payContact(c);
-                  }}
+              <div className="flex items-center justify-end gap-2">
+                <label className="text-xs text-text-secondary" htmlFor="pay-contact-asset">
+                  {t.contacts.payIn}
+                </label>
+                <select
+                  id="pay-contact-asset"
+                  value={contactAsset}
+                  onChange={(e) => setContactAsset(e.target.value as CurrencyCode | "SOL")}
+                  className="rounded-md border border-border bg-bg-base px-3 py-1.5 text-sm text-text-primary"
+                  data-testid="pay-contact-asset"
                 >
-                  <div className="grid grid-cols-[1fr_auto] gap-2">
-                    <select
-                      value={contactId}
-                      onChange={(e) => {
-                        setContactId(e.target.value);
-                        setContactBlocked(null);
-                      }}
-                      className="rounded-md border border-border bg-bg-base px-3 py-2.5 text-text-primary"
-                      aria-label={t.pay.contactPick}
-                      data-testid="pay-contact"
-                    >
-                      <option value="">{t.pay.contactPick}</option>
-                      {contacts.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name} · {c.kind === "alias" ? c.target : short(c.address)}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      value={contactAsset}
-                      onChange={(e) => setContactAsset(e.target.value as CurrencyCode | "SOL")}
-                      className="rounded-md border border-border bg-bg-base px-3 text-text-primary"
-                      aria-label={t.common.token}
-                      data-testid="pay-contact-asset"
-                    >
-                      {assetOptions}
-                    </select>
-                  </div>
-                  <Button type="submit" disabled={!contactId} data-testid="pay-contact-use">
-                    {t.pay.contactUse}
-                  </Button>
-                </form>
-              )}
+                  {assetOptions}
+                </select>
+              </div>
+              <ContactsPanel session={session} state={contactsState} onPay={(c) => void payContact(c)} />
               {contactBlocked ? (
                 <Notice kind="error">
                   <span data-testid="pay-contact-blocked" data-reason={contactBlocked}>

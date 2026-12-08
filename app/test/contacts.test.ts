@@ -106,3 +106,14 @@ test("W6b: a new contact's name is never a document number; findContact matches 
   assert.ok(findContact(list, { address: addr }));
   assert.equal(findContact(list, { handle: "ana" }), undefined);
 });
+
+test("W7: Pay's list puts favourites first, then alphabetical in the user's language, ignoring case and accents", async () => {
+  const { sortContacts } = await import("../src/lib/contacts.ts");
+  const c = (name: string, fav = false, id = name) => ({ id, name, fav });
+  const list = [c("bruno"), c("Zé", true), c("Álvaro"), c("alvaro", false, "b"), c("Loja 10"), c("Loja 2"), c("Érica"), c("Ana", true), c("ana", false, "z")];
+  assert.deepEqual(
+    sortContacts(list, "pt").map((x) => x.name),
+    ["Ana", "Zé", "alvaro", "Álvaro", "ana", "bruno", "Érica", "Loja 2", "Loja 10"], // equal names: by id
+  );
+  assert.deepEqual(sortContacts([c("Émile"), c("Eve"), c("eagle")], "en").map((x) => x.name), ["eagle", "Émile", "Eve"]);
+});
