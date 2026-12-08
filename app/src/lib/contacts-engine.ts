@@ -123,7 +123,11 @@ export class ContactsUnavailable extends Error {
 export type SyncNote = { kind: "rotated" } | { kind: "granted"; count: number } | { kind: "migrated"; count: number } | { kind: "legacy-kept"; error: string };
 
 export type SyncResult =
-  | { status: "ready"; contacts: ContactEntry[]; notes: SyncNote[] }
+  /**
+   * `soleLocalDevice`: this is the wallet's only device and its key lives in this browser's
+   * IndexedDB (no PRF): clearing the browser would lose the contacts (no recovery code, W7b).
+   */
+  | { status: "ready"; contacts: ContactEntry[]; notes: SyncNote[]; soleLocalDevice: boolean }
   /** Enrolled; waiting for a device that holds the key to wrap it for this one. */
   | { status: "pending"; notes: SyncNote[] }
   /** This browser has no device key yet, or its key's binding must be signed again: unlock first. */
@@ -289,7 +293,7 @@ async function syncOpen(d: EngineDeps, opts: SyncOptions = {}): Promise<{ result
     if (m.note) notes.push(m.note);
   }
   await d.local.saveCache({ epoch: st.epoch, seq: st.seq, dk: st.dk, contacts: st.contacts });
-  return { result: { status: "ready", contacts: st.contacts, notes }, st };
+  return { result: { status: "ready", contacts: st.contacts, notes, soleLocalDevice: active.length === 1 && key.kind === "local" }, st };
 }
 
 /**

@@ -100,6 +100,7 @@ export const pt: Dictionary = {
     deleteConfirmName: (name: string) => `Remover ${name} dos seus contatos?`,
     addOpen: "Adicionar contato",
     lockedText: "Desbloqueie seus contatos neste aparelho com a sua passkey: eles são criptografados de ponta a ponta, então só os seus aparelhos conseguem lê-los.",
+    singleDevice: "Adicione um segundo aparelho para não perder seus contatos",
     unlock: "Desbloquear contatos neste aparelho",
     pendingText: "Este aparelho está esperando a chave dos contatos. Abra a Niara uma vez em outro aparelho seu: ele compartilha a chave com este automaticamente. A Niara não pode fazer isso por você, porque não consegue ler seus contatos.",
     disabled: (reason: "webcrypto" | "indexeddb" | "webauthn"): string =>

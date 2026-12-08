@@ -647,3 +647,28 @@ test("binding prompts only when the user acts: a background sync with an unsigne
   assert.equal(r.status, "ready");
   assert.equal(prompts, 1);
 });
+
+test("the single-device notice: only when the wallet's one device keeps its key in this browser (no PRF)", async () => {
+  const sole = async (prf: Uint8Array | null, devices: number) => {
+    const ds = Array.from({ length: devices }, () => newDevice());
+    const w = new World(...ds);
+    const r = await unlock(engine(w, ds[0]!, memLocal()), prf);
+    assert.equal(r.status, "ready");
+    return r.status === "ready" && r.soleLocalDevice;
+  };
+  assert.equal(await sole(null, 1), true, "one device, IndexedDB key");
+  assert.equal(await sole(prfBytes(9), 1), false, "one device, PRF key (the passkey re-derives it)");
+  assert.equal(await sole(null, 2), false, "two devices");
+  assert.equal(await sole(prfBytes(9), 2), false);
+
+  // Down to one device after a removal: the notice appears.
+  const a = newDevice();
+  const b = newDevice();
+  const w = new World(a, b);
+  const la = memLocal();
+  const first = await unlock(engine(w, a, la), null);
+  assert.equal(first.status === "ready" && first.soleLocalDevice, false);
+  w.remove(b);
+  const after = await sync(engine(w, a, la));
+  assert.equal(after.status === "ready" && after.soleLocalDevice, true);
+});

@@ -341,6 +341,8 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await expect(a.getByTestId("legacy-sync")).toHaveCount(0);
   await expect(a.locator('[data-testid="contact-row-name"]', { hasText: "Padaria" })).toBeVisible();
   expect(await a.evaluate((key) => localStorage.getItem(key), legacyKey)).toBeNull(); // deleted after the sync
+  // W7b: this wallet's only device keeps its contacts key in IndexedDB (no PRF here): the notice shows.
+  await expect(a.getByTestId("contacts-single-device")).toHaveText("Add a second device so you don't lose your contacts");
 
   // W7 task C: favourites first, then alphabetical ignoring case and accents; add, star, pay, remove.
   const names = a.getByTestId("contact-row-name");

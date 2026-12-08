@@ -99,6 +99,7 @@ export const en = {
     deleteConfirmName: (name: string) => `Remove ${name} from your contacts?`,
     addOpen: "Add contact",
     lockedText: "Unlock your contacts on this device with your passkey: they are end-to-end encrypted, so only your devices can read them.",
+    singleDevice: "Add a second device so you don't lose your contacts",
     unlock: "Unlock contacts on this device",
     pendingText: "This device is waiting for its contacts key. Open Niara once on another of your devices: it shares the key with this one automatically. Niara cannot do it for you, because it cannot read your contacts.",
     disabled: (reason: "webcrypto" | "indexeddb" | "webauthn"): string =>

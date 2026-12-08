@@ -193,7 +193,7 @@ unwrap the old DK, but it never had a reason to see more than the list it alread
 | Passkey with PRF, synced to a new phone | Derives the same device key → opens DK directly (one passkey prompt per browser). |
 | Newly joined device (new passkey) with or without PRF | No wrap yet: it enrolls its public key (signed) and shows "pending: open Niara on one of your other devices". The next device that opens contacts wraps DK for it automatically (founder decision, W7b): only for devices active on-chain whose key binding verifies (§3.5); a removed device never. |
 | Device without PRF and without a wrap, and no other device ever opens | Contacts unavailable, with the explanation. |
-| Browser data cleared on a "local" device | Its device key is gone; it re-enrolls and waits for another device. **If it was the only device holding DK, the contacts are unrecoverable** (§8, open). |
+| Browser data cleared on a "local" device | Its device key is gone; it re-enrolls and waits for another device. **If it was the only device holding DK, the contacts are unrecoverable.** No recovery code (founder decision, W7b); instead, when the wallet's only device keeps its key in IndexedDB, Pay's contacts show "Adicione um segundo aparelho para não perder seus contatos / Add a second device so you don't lose your contacts". |
 | No WebCrypto (`crypto.subtle` exists only in secure contexts, [MDN](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/subtle)), no IndexedDB, or no WebAuthn | Contacts disabled with an explanation; payments keep working (paying by payment key, link, QR). |
 
 **Device-to-device transfer (designed, not built in W7).** For a device that cannot wait for
@@ -230,9 +230,9 @@ localStorage keep the one-time, explicit sync, now into the vault.
 
 ## 8. Open points
 
-- **Recovery.** A wallet whose only DK holders are "local" devices loses its contacts if all of
-  them lose their browser data. A recovery code (DK wrapped under a printed secret) would fix it;
-  not in W7.
+- **Recovery: decided, no recovery code (W7b).** A wallet whose only DK holders are "local"
+  devices loses its contacts if all of them lose their browser data; the single-device notice (§5)
+  asks the owner to add a second device.
 - **Automatic grant: decided, yes (W7b)**, only for devices active on-chain whose key binding
   verifies (§3.5). Adding a device already needs the wallet's approval policy.
 - The QR transfer of §5.

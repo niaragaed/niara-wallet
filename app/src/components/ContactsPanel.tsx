@@ -170,6 +170,11 @@ export function ContactsPanel({ session, state, onPay }: { session: Session; sta
     <div className="space-y-4" data-testid="contacts-panel">
       <p className="text-xs text-text-muted">{t.contacts.intro}</p>
       <ContactsStatus state={state} />
+      {state.status === "ready" && state.soleLocalDevice ? (
+        <Notice kind="warning">
+          <span data-testid="contacts-single-device">{t.contacts.singleDevice}</span>
+        </Notice>
+      ) : null}
       {error ? <Notice kind="error"><span data-testid="contacts-error">{error}</span></Notice> : null}
       {notice ? <Notice kind="success"><span data-testid="contacts-notice">{notice}</span></Notice> : null}
 

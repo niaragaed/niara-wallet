@@ -233,6 +233,8 @@ test("removing a device keeps the open charges it created payable, ends its char
   await a.getByTestId("contacts-unlock").click();
   await expect(a.getByTestId("contacts-status")).toHaveAttribute("data-status", "ready", { timeout: 60_000 });
   expect(await contactsKeyKind(a)).toEqual(["prf:false"]);
+  // W7b: two devices, and A's key comes from its passkey (PRF): no single-device notice.
+  await expect(a.getByTestId("contacts-single-device")).toHaveCount(0);
   await a.getByTestId("contact-add-open").click();
   await a.getByTestId("contact-name").fill("Ana");
   await a.getByTestId("contact-target").fill(Keypair.generate().publicKey.toBase58());
@@ -246,6 +248,7 @@ test("removing a device keeps the open charges it created payable, ends its char
   await expect(a.getByTestId("contacts-note-granted")).toBeVisible({ timeout: 60_000 });
   await b.reload();
   await expect(b.locator('[data-testid="contact-row-name"]', { hasText: "Ana" })).toBeVisible({ timeout: 60_000 });
+  await expect(b.getByTestId("contacts-single-device")).toHaveCount(0); // local key, but two devices
 
   // Device A removes B: nothing to sign again first.
   await a.goto("/settings");
@@ -261,6 +264,8 @@ test("removing a device keeps the open charges it created payable, ends its char
 
   await a.goto("/pay?tab=contacts");
   await expect(a.locator('[data-testid="contact-row-name"]', { hasText: "Ana" })).toBeVisible({ timeout: 60_000 });
+  // A is now the only device, but its key is PRF-derived (the passkey re-derives it): still no notice.
+  await expect(a.getByTestId("contacts-single-device")).toHaveCount(0);
 
   // The charge is still open on-chain: /c opens Pay, it does not refuse.
   expect(await opens()).toBe(200);

@@ -16,7 +16,7 @@ export type ContactsStatus =
   | "disabled"
   /** No charges session: the cached list (if any) is shown; one tap syncs. */
   | "needs-session"
-  /** This browser has no contacts key yet. */
+  /** This browser has no contacts key yet, or its key's binding must be signed (one passkey tap). */
   | "locked"
   /** Enrolled; another device of the wallet must open Niara once to grant this one. */
   | "pending"
@@ -29,6 +29,8 @@ export interface ContactsState {
   /** The list (cached or synced), null when none is known on this browser. */
   contacts: ContactEntry[] | null;
   notes: SyncNote[];
+  /** This is the wallet's only device and its key is in this browser only (no PRF): one copy, no recovery. */
+  soleLocalDevice: boolean;
   error: unknown;
   /** Opens the charges session (one tap) and syncs; gives this browser its key when it has none. */
   open: () => Promise<void>;
@@ -43,6 +45,7 @@ export function useContacts(session: Session, opts: { sync?: boolean } = {}): Co
   const [blocker, setBlocker] = useState<ContactsBlocker | null>(null);
   const [contacts, setContacts] = useState<ContactEntry[] | null>(null);
   const [notes, setNotes] = useState<SyncNote[]>([]);
+  const [soleLocalDevice, setSoleLocalDevice] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const live = useRef(true);
 
@@ -51,7 +54,10 @@ export function useContacts(session: Session, opts: { sync?: boolean } = {}): Co
     setStatus(r.status);
     setNotes(r.notes);
     setError(null);
-    if (r.status === "ready") setContacts(r.contacts);
+    if (r.status === "ready") {
+      setContacts(r.contacts);
+      setSoleLocalDevice(r.soleLocalDevice);
+    }
   }, []);
 
   const fail = useCallback((e: unknown) => {
@@ -120,7 +126,7 @@ export function useContacts(session: Session, opts: { sync?: boolean } = {}): Co
     [session, apply],
   );
 
-  return { status, blocker, contacts, notes, error, open, reload, change };
+  return { status, blocker, contacts, notes, soleLocalDevice, error, open, reload, change };
 }
 
 /** This device cannot open the contacts yet (another device must grant it). */
