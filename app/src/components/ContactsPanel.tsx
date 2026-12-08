@@ -12,7 +12,6 @@ import { ContactsCryptoError, type ContactEntry } from "@/lib/contacts-crypto";
 import { errorText } from "@/lib/error-text";
 import type { Session } from "@/lib/session";
 import { AliasWarningNotice } from "./AliasWarning";
-import { LegacyContactsSync } from "./LegacyContactsSync";
 import { useI18n } from "./providers";
 import { Button, Field, Input, Mono, Notice, short } from "./ui";
 import { ContactsPendingError, type ContactsState } from "./use-contacts";
@@ -220,8 +219,6 @@ export function ContactsPanel({ session, state, onPay }: { session: Session; sta
           ))}
         </ul>
       )}
-
-      {usable ? <LegacyContactsSync session={session} state={state} /> : null}
 
       {usable && !adding ? (
         <Button variant="ghost" onClick={() => setAdding(true)} data-testid="contact-add-open">

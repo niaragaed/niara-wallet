@@ -28,7 +28,8 @@ export function LegacyContactsSync({ session, state }: { session: Session; state
     return () => clearTimeout(id);
   }, [wallet]);
 
-  if (count === 0 || state.status === "loading") return null;
+  // Not while contacts cannot be written in this browser (off, or waiting for another device).
+  if (count === 0 || state.status === "loading" || state.status === "disabled" || state.status === "pending") return null;
 
   async function sync() {
     const store = browserStore();
