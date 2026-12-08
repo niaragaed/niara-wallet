@@ -52,8 +52,6 @@ async function payByAlias(page: Page, alias: string, amount: string) {
   await page.goto("/pay");
   await page.getByTestId("pay-tab-alias").click();
   await page.getByTestId("pay-alias").fill(alias);
-  // The contact list floats over the Find button; Escape dismisses it, as a user would.
-  await page.getByTestId("pay-alias").press("Escape");
   await page.getByTestId("pay-alias-find").click();
   await page.getByTestId("pay-amount-input").fill(amount);
   await page.getByTestId("pay-confirm").click();

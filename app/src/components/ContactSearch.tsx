@@ -2,11 +2,18 @@
 
 // Pay's contact search: an ARIA combobox (input + listbox) that filters the contacts while the user
 // types (lib/contact-search.ts). A payment key typed in full that is not a contact is looked up
-// on-chain and offered as one more option. The list floats over the page (position: absolute): taking
-// it out of the flow when it closes would move the button under the field between a click's mouse
-// down (which blurs the field) and its mouse up, and the click would be lost. Keyboard: Up/Down move, Enter chooses, Escape closes;
-// the options are announced through aria-activedescendant and a polite live region.
-import { useEffect, useId, useState } from "react";
+// on-chain and offered as one more option.
+//
+// The list is IN the page flow (it pushes the controls below it down; it never floats over them), so
+// it can never cover or swallow a click meant for "Find" or any other control. Because it takes
+// space, it must not collapse between a click's pointer down and its click (the control would move
+// under the pointer and the click would be lost). So a pointer press outside the component does not
+// close it on blur: it closes after that press's click has been delivered. Tab (keyboard) closes it
+// on blur at once. Choosing an option works with mouse, touch and pen through `click` (the input
+// keeps focus: pointer down is not allowed to move it). Keyboard: Up/Down move, Enter on the
+// highlighted option chooses it, Escape closes; choosing closes. The options are announced through
+// aria-activedescendant and a polite live region.
+import { useEffect, useId, useRef, useState } from "react";
 import type { PublicKey } from "@solana/web3.js";
 import { resolveAlias } from "@/lib/chain";
 import { filterContacts, keyToResolve } from "@/lib/contact-search";
@@ -36,6 +43,36 @@ export function ContactSearch({
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const [lookup, setLookup] = useState<Lookup | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+  /** A pointer press that started outside the component and has not been clicked through yet. */
+  const pressOutside = useRef(false);
+
+  // While open: remember a press outside, and close once its click has been delivered (a timeout
+  // after the capture phase, so the clicked control's own handler runs first, on the unmoved layout).
+  useEffect(() => {
+    if (!open) return;
+    const down = (e: PointerEvent) => {
+      pressOutside.current = !root.current?.contains(e.target as Node | null);
+    };
+    const finish = () => {
+      if (!pressOutside.current) return;
+      pressOutside.current = false;
+      setTimeout(() => setOpen(false), 0);
+    };
+    const key = () => {
+      pressOutside.current = false;
+    };
+    document.addEventListener("keydown", key, true);
+    document.addEventListener("pointerdown", down, true);
+    document.addEventListener("click", finish, true);
+    document.addEventListener("pointercancel", finish, true);
+    return () => {
+      document.removeEventListener("keydown", key, true);
+      document.removeEventListener("pointerdown", down, true);
+      document.removeEventListener("click", finish, true);
+      document.removeEventListener("pointercancel", finish, true);
+    };
+  }, [open]);
 
   const handle = keyToResolve(contacts, value);
   // Resolve a complete payment key that is not a contact, after the typing pauses.
@@ -71,9 +108,11 @@ export function ContactSearch({
 
   return (
     <div
-      className="relative space-y-1.5"
+      ref={root}
+      className="space-y-1.5"
       onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOpen(false);
+        // Focus left by keyboard: close now. By a pointer press outside: the press's click closes it.
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null) && !pressOutside.current) setOpen(false);
       }}
     >
       <label htmlFor={`${id}-input`} className="block text-sm text-text-secondary">
@@ -125,7 +164,7 @@ export function ContactSearch({
         role="listbox"
         aria-label={t.pay.searchLabel}
         hidden={!(open && options.length > 0)}
-        className="absolute left-0 right-0 z-10 max-h-64 overflow-auto rounded-md border border-border bg-bg-elevated shadow-lg"
+        className="max-h-64 overflow-auto rounded-md border border-border bg-bg-elevated"
         data-testid="pay-search-list"
       >
         {options.map((o, i) => (
@@ -134,11 +173,9 @@ export function ContactSearch({
             id={optionId(i)}
             role="option"
             aria-selected={i === activeIndex}
-            // mousedown (not click) so the input keeps focus and the blur handler does not close the list first.
-            onMouseDown={(e) => {
-              e.preventDefault();
-              pick(o);
-            }}
+            // Pointer down must not move focus off the input; the choice is made on click (mouse, touch, pen).
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => pick(o)}
             onMouseEnter={() => setActive(i)}
             className={`cursor-pointer px-3 py-2 text-sm ${i === activeIndex ? "bg-bg-surface" : ""}`}
             data-testid="pay-search-option"
