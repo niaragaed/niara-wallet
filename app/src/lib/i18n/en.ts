@@ -70,10 +70,10 @@ export const en = {
   },
   contacts: {
     title: "Contacts",
-    intro: "Wallets you pay, saved by a name only you see. Each contact is signed by you and checked on this device before it is shown.",
-    openHint: "Your contacts are read inside your 12-hour charges session. Open it with your passkey.",
+    intro: "Wallets you pay, saved by a name only you see. Your contacts are end-to-end encrypted on your devices: Niara stores them but cannot read them.",
+    openHint: "Your contacts sync inside your 12-hour charges session. Open it with your passkey.",
     open: "Open with passkey",
-    syncText: (n: number) => `This device still holds ${n} ${n === 1 ? "contact" : "contacts"} from an earlier version. Sync ${n === 1 ? "it" : "them"} to your signed contacts (the copy on this device is deleted afterwards).`,
+    syncText: (n: number) => `This device still holds ${n} ${n === 1 ? "contact" : "contacts"} from an earlier version. Sync ${n === 1 ? "it" : "them"} to your end-to-end encrypted contacts (the copy on this device is deleted afterwards).`,
     syncButton: (n: number) => `Sync ${n} ${n === 1 ? "contact" : "contacts"} from this device`,
     syncTooMany: "Not enough room: the contact list is limited to 200.",
     empty: "No contacts yet.",
@@ -92,6 +92,23 @@ export const en = {
     aliasNotFound: "No wallet uses this payment key",
     ownWallet: "This is your own wallet",
     invalidTarget: "Type a Solana address or a payment key (3 to 32 characters: a–z, 0–9, dot, dash, underscore)",
+    lockedText: "This device does not have your contacts key yet. Unlock it with your passkey: your contacts are end-to-end encrypted, so only your devices can read them.",
+    unlock: "Unlock contacts on this device",
+    pendingText: "This device is waiting for its contacts key. Open Niara once on another of your devices: it shares the key with this one automatically. Niara cannot do it for you, because it cannot read your contacts.",
+    disabled: (reason: "webcrypto" | "indexeddb" | "webauthn"): string =>
+      reason === "webcrypto"
+        ? "This browser does not offer the encryption contacts need (an old browser, or the page is not on https). Contacts are off here; payments by payment key, link or QR code work normally."
+        : reason === "indexeddb"
+          ? "This browser cannot keep the contacts key (a private window, or site storage is blocked). Contacts are off here; payments by payment key, link or QR code work normally."
+          : "This browser has no passkey support, so contacts cannot be unlocked here. Contacts are off here.",
+    cached: "Showing the copy kept on this device. Sync to see changes made on your other devices.",
+    sync: "Sync with passkey",
+    rotated: "A device was removed, so your contacts were re-encrypted with a new key that it does not have.",
+    granted: (n: number) => `Your contacts key was shared with ${n} new ${n === 1 ? "device" : "devices"} of this wallet.`,
+    migrated: "Your contacts are now end-to-end encrypted; the readable copy on Niara's server was deleted.",
+    legacyKept: "Some contacts are still stored the old way on the server; moving them will be tried again next time.",
+    checkFailed: "The contact list from the server failed its check (signature or encryption) and was not shown. Nothing was changed.",
+    pending: "Contacts are not available on this device yet.",
   },
   cards: {
     title: "Cards",
@@ -441,6 +458,7 @@ export const en = {
     linkExpires: "Agent's link valid until",
   },
   settings: {
+    contactsRotationDeferred: "Your contacts will be re-encrypted with a new key, without the removed device, the next time you open them on one of your devices.",
     title: "Settings",
     intro: "Devices that control this wallet and how many of them must approve important actions.",
     devices: "Devices (passkeys)",

@@ -27,6 +27,16 @@ export interface Assertion {
   signature: Uint8Array;
 }
 
+/**
+ * Ask the passkey for its WebAuthn PRF output over `salt` during an assertion (W3C WebAuthn L3, prf
+ * extension). `onResult` gets the 32 bytes, or null when the browser or authenticator returned none
+ * (never assume PRF: feature-detected on every call). The output is a secret: never log or send it.
+ */
+export interface PrfRequest {
+  salt: Uint8Array;
+  onResult: (prf: Uint8Array | null) => void;
+}
+
 function wrap(e: unknown): PasskeyError {
   if (e instanceof PasskeyError) return e;
   const name = (e as { name?: string })?.name;
@@ -53,6 +63,8 @@ export async function createPasskey(rpId: string, label: string): Promise<NewPas
         authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" },
         attestation: "none",
         timeout: 120_000,
+        // Security keys enable PRF (hmac-secret) only when asked at creation; others ignore it.
+        extensions: { prf: {} } as AuthenticationExtensionsClientInputs,
       },
     })) as PublicKeyCredential | null;
     if (!cred) throw new PasskeyError("cancelled", "No passkey was created");
@@ -68,7 +80,7 @@ export async function createPasskey(rpId: string, label: string): Promise<NewPas
 }
 
 /** Asks a passkey to sign `challenge` (32 bytes). Without `credentialId`, the user picks one. */
-export async function getAssertion(rpId: string, challenge: Uint8Array, credentialId?: Uint8Array): Promise<Assertion> {
+export async function getAssertion(rpId: string, challenge: Uint8Array, credentialId?: Uint8Array, prf?: PrfRequest): Promise<Assertion> {
   ensureSupport();
   try {
     const cred = (await navigator.credentials.get({
@@ -78,10 +90,12 @@ export async function getAssertion(rpId: string, challenge: Uint8Array, credenti
         userVerification: "required",
         allowCredentials: credentialId ? [{ type: "public-key", id: credentialId as BufferSource }] : [],
         timeout: 120_000,
+        ...(prf ? { extensions: { prf: { eval: { first: prf.salt as BufferSource } } } as AuthenticationExtensionsClientInputs } : {}),
       },
     })) as PublicKeyCredential | null;
     if (!cred) throw new PasskeyError("cancelled", "No passkey answered");
     const res = cred.response as AuthenticatorAssertionResponse;
+    if (prf) prf.onResult(prfFirst(cred));
     return {
       credentialId: new Uint8Array(cred.rawId),
       authenticatorData: new Uint8Array(res.authenticatorData),
@@ -91,6 +105,36 @@ export async function getAssertion(rpId: string, challenge: Uint8Array, credenti
   } catch (e) {
     throw wrap(e);
   }
+}
+
+/** The PRF output of an assertion, or null when none came back. */
+function prfFirst(cred: PublicKeyCredential): Uint8Array | null {
+  try {
+    const ext = cred.getClientExtensionResults() as { prf?: { results?: { first?: ArrayBuffer | ArrayBufferView } } };
+    const first = ext.prf?.results?.first;
+    if (!first) return null;
+    const out = first instanceof ArrayBuffer ? new Uint8Array(first.slice(0)) : new Uint8Array(first.buffer.slice(first.byteOffset, first.byteOffset + first.byteLength));
+    return out.length === 32 ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A hint only (a supporting client may sit in front of an authenticator without PRF): false when the browser says it has no PRF. */
+export async function prfMaybeSupported(): Promise<boolean> {
+  try {
+    const caps = await (PublicKeyCredential as unknown as { getClientCapabilities?: () => Promise<Record<string, boolean>> }).getClientCapabilities?.();
+    return caps?.["extension:prf"] !== false;
+  } catch {
+    return true;
+  }
+}
+
+/** Asks this device's passkey only for its PRF output (one prompt). null: none came back. */
+export async function evaluatePrf(rpId: string, credentialId: Uint8Array, salt: Uint8Array): Promise<Uint8Array | null> {
+  let out: Uint8Array | null = null;
+  await getAssertion(rpId, crypto.getRandomValues(new Uint8Array(32)), credentialId, { salt, onResult: (r) => (out = r) });
+  return out;
 }
 
 /**

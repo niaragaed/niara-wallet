@@ -71,10 +71,10 @@ export const pt: Dictionary = {
   },
   contacts: {
     title: "Contatos",
-    intro: "Carteiras que você paga, salvas com um nome que só você vê. Cada contato é assinado por você e verificado neste aparelho antes de ser mostrado.",
-    openHint: "Seus contatos são lidos dentro da sua sessão de cobranças de 12 horas. Abra com a sua passkey.",
+    intro: "Carteiras que você paga, salvas com um nome que só você vê. Seus contatos são criptografados de ponta a ponta nos seus aparelhos: a Niara guarda, mas não consegue ler.",
+    openHint: "Seus contatos sincronizam dentro da sua sessão de cobranças de 12 horas. Abra com a sua passkey.",
     open: "Abrir com passkey",
-    syncText: (n: number) => `Este aparelho ainda guarda ${n} ${n === 1 ? "contato" : "contatos"} de uma versão anterior. Sincronize ${n === 1 ? "o contato" : "os contatos"} com seus contatos assinados (a cópia neste aparelho é apagada depois).`,
+    syncText: (n: number) => `Este aparelho ainda guarda ${n} ${n === 1 ? "contato" : "contatos"} de uma versão anterior. Sincronize ${n === 1 ? "o contato" : "os contatos"} com seus contatos criptografados (a cópia neste aparelho é apagada depois).`,
     syncButton: (n: number) => `Sincronizar ${n} ${n === 1 ? "contato" : "contatos"} deste aparelho`,
     syncTooMany: "Não há espaço: a lista de contatos é limitada a 200.",
     empty: "Nenhum contato ainda.",
@@ -93,6 +93,23 @@ export const pt: Dictionary = {
     aliasNotFound: "Nenhuma carteira usa esta chave de pagamento",
     ownWallet: "Esta é a sua própria carteira",
     invalidTarget: "Digite um endereço Solana ou uma chave de pagamento (3 a 32 caracteres: a–z, 0–9, ponto, hífen, sublinhado)",
+    lockedText: "Este aparelho ainda não tem a chave dos seus contatos. Desbloqueie com a sua passkey: seus contatos são criptografados de ponta a ponta, então só os seus aparelhos conseguem lê-los.",
+    unlock: "Desbloquear contatos neste aparelho",
+    pendingText: "Este aparelho está esperando a chave dos contatos. Abra a Niara uma vez em outro aparelho seu: ele compartilha a chave com este automaticamente. A Niara não pode fazer isso por você, porque não consegue ler seus contatos.",
+    disabled: (reason: "webcrypto" | "indexeddb" | "webauthn"): string =>
+      reason === "webcrypto"
+        ? "Este navegador não oferece a criptografia de que os contatos precisam (um navegador antigo, ou a página não está em https). Os contatos ficam desligados aqui; pagamentos por chave de pagamento, link ou QR code funcionam normalmente."
+        : reason === "indexeddb"
+          ? "Este navegador não consegue guardar a chave dos contatos (janela anônima, ou o armazenamento do site está bloqueado). Os contatos ficam desligados aqui; pagamentos por chave de pagamento, link ou QR code funcionam normalmente."
+          : "Este navegador não tem suporte a passkeys, então os contatos não podem ser desbloqueados aqui. Os contatos ficam desligados aqui.",
+    cached: "Mostrando a cópia guardada neste aparelho. Sincronize para ver mudanças feitas nos seus outros aparelhos.",
+    sync: "Sincronizar com passkey",
+    rotated: "Um aparelho foi removido, então seus contatos foram criptografados de novo com uma chave nova que ele não tem.",
+    granted: (n: number) => `A chave dos seus contatos foi compartilhada com ${n} ${n === 1 ? "aparelho novo" : "aparelhos novos"} desta carteira.`,
+    migrated: "Seus contatos agora são criptografados de ponta a ponta; a cópia legível no servidor da Niara foi apagada.",
+    legacyKept: "Alguns contatos ainda estão guardados do jeito antigo no servidor; a mudança será tentada de novo na próxima vez.",
+    checkFailed: "A lista de contatos vinda do servidor não passou na verificação (assinatura ou criptografia) e não foi mostrada. Nada foi alterado.",
+    pending: "Os contatos ainda não estão disponíveis neste aparelho.",
   },
   cards: {
     title: "Cartões",
@@ -444,6 +461,7 @@ export const pt: Dictionary = {
     linkExpires: "Link do agente válido até",
   },
   settings: {
+    contactsRotationDeferred: "Seus contatos serão criptografados de novo com uma chave nova, sem o aparelho removido, na próxima vez que você abri-los em um dos seus aparelhos.",
     title: "Configurações",
     intro: "Aparelhos que controlam esta carteira e quantos deles precisam aprovar ações importantes.",
     devices: "Aparelhos (passkeys)",

@@ -35,6 +35,7 @@ export async function handle(
   request: Request,
   kind: "write" | "read",
   fn: (deps: Deps, body: Record<string, unknown>) => Promise<ApiResult>,
+  maxBodyBytes: number = MAX_BODY_BYTES,
 ): Promise<NextResponse> {
   // Production without the shared store: refuse, never fall back to one instance's memory.
   if (sharedStoreMissing()) return respond(failure(503, "store-missing", STORE_MISSING_MESSAGE), request);
@@ -45,7 +46,7 @@ export async function handle(
   let body: Record<string, unknown> = {};
   if (request.method === "POST") {
     const text = await request.text();
-    if (text.length > MAX_BODY_BYTES) return respond(failure(413, "too-large", "Request body too large"), request);
+    if (text.length > maxBodyBytes) return respond(failure(413, "too-large", "Request body too large"), request);
     try {
       const parsed = JSON.parse(text) as unknown;
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error();

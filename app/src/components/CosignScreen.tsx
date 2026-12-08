@@ -4,6 +4,7 @@
 // Shows exactly what will happen and who already approved, re-checks every
 // approval locally, then adds this device's approval and either sends the
 // transaction or hands the link to the next device.
+import { rotateAfterRemoval } from "@/lib/contacts-client";
 import { useEffect, useMemo, useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import type { PublicKey } from "@solana/web3.js";
@@ -220,7 +221,11 @@ export function CosignScreen({ session, fragment }: { session: Session; fragment
     setBusy(true);
     setError(null);
     try {
-      setResult(await cosign(session, req, Math.floor(Date.now() / 1000)));
+      const r = await cosign(session, req, Math.floor(Date.now() / 1000));
+      setResult(r);
+      // A removal that this approval completed: re-encrypt the contacts without that device (best
+      // effort and never a prompt; otherwise the next open of the contacts does it).
+      if ("signature" in r && req.action.kind === "removePasskey") void rotateAfterRemoval(session);
     } catch (e) {
       setError(errorText(e, t));
     } finally {

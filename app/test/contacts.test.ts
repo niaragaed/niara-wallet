@@ -3,13 +3,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { Keypair, type Connection, type PublicKey } from "@solana/web3.js";
-import { ed25519 } from "@noble/curves/ed25519";
 import { DISC } from "../src/lib/accounts.ts";
 import { concat, hex, toBase64Url } from "../src/lib/bytes.ts";
 import { ChargeError, chargeChallenge } from "../src/lib/charges.ts";
 import { DEVNET_CHAIN_TAG, PROGRAM_ID, base64url } from "../src/lib/niara.ts";
 import { contactCheck, contactMessage, findContact, newContactId, parseContactTarget, validateContactFields, verifiedContacts, type Contact, type ContactFields } from "../src/lib/contacts.ts";
-import { contactsFor, guard, nonceFor, setContact } from "../src/lib/server/charges-api.ts";
+import { contactsFor, nonceFor } from "../src/lib/server/charges-api.ts";
+import { saveContact as seedPlaintext } from "../src/lib/server/charge-store.ts";
 
 delete process.env.UPSTASH_REDIS_REST_URL;
 delete process.env.KV_REST_API_URL;
@@ -31,22 +31,23 @@ const chain = {
     return key.equals(wallet) ? { owner: PROGRAM_ID, data: Buffer.from(walletData), lamports: 1, executable: false } : null;
   },
 } as unknown as Connection;
-const deps = { connection: chain, nowSec: NOW };
 
 async function passkeyProof(message: Uint8Array) {
   const clientDataJSON = Buffer.from(`{"type":"webauthn.get","challenge":"${base64url(await chargeChallenge(message))}","origin":"http://localhost:3000","crossOrigin":false}`);
   const authenticatorData = Buffer.concat([createHash("sha256").update("localhost").digest(), Buffer.from([0x05]), Buffer.alloc(4)]);
   const sig = sign("sha256", Buffer.concat([authenticatorData, createHash("sha256").update(clientDataJSON).digest()]), { key: privateKey, dsaEncoding: "der" });
-  return { kind: "passkey", passkey: hex(passkey), authenticatorData: toBase64Url(authenticatorData), clientDataJSON: toBase64Url(clientDataJSON), signature: toBase64Url(sig) };
+  return { kind: "passkey" as const, passkey: hex(passkey), authenticatorData: toBase64Url(authenticatorData), clientDataJSON: toBase64Url(clientDataJSON), signature: toBase64Url(sig) };
 }
 const nonce = async () => (await nonceFor({ wallet: wallet.toBase58() })).body.nonce as string;
 const maria = Keypair.generate().publicKey.toBase58();
 const fields = (over: Partial<ContactFields> = {}): ContactFields => ({ id: newContactId(), name: "Maria", kind: "alias", target: "maria.silva", address: maria, ...over });
 
+/** A pre-W7 plaintext record as the old store held it (W7 reads them only to migrate them). */
 async function save(f: ContactFields) {
   const n = await nonce();
-  const proof = await passkeyProof(contactMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, op: "save", id: f.id, fields: f, at: NOW, nonce: n }));
-  return guard(() => setContact(deps, { wallet: wallet.toBase58(), op: "save", id: f.id, fields: f, at: NOW, nonce: n, proof }));
+  const message = contactMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, op: "save", id: f.id, fields: f, at: NOW, nonce: n });
+  await seedPlaintext({ ...f, wallet: wallet.toBase58(), at: NOW, nonce: n, message: toBase64Url(message), proof: await passkeyProof(message) }, 200);
+  return { status: 200, body: {} };
 }
 
 test("contact fields: a name of 1 to 32 characters, an address contact targets its own address, a payment key is normalized", () => {
@@ -76,7 +77,7 @@ test("the signed message binds the name, the target, the saved address, the oper
   }
 });
 
-test("the owner saves a contact with a passkey; readers keep only contacts whose signature verifies", async () => {
+test("pre-W7 plaintext records: readers (the migration) keep only those whose owner signature verifies", async () => {
   const f = fields();
   const r = await save(f);
   assert.equal(r.status, 200, JSON.stringify(r.body));
@@ -85,25 +86,6 @@ test("the owner saves a contact with a passkey; readers keep only contacts whose
   // Written into the store without the owner: another address, or the same contact on another wallet.
   const forged = [{ ...stored, address: Keypair.generate().publicKey.toBase58() }, { ...stored, name: "Bank" }, { ...stored, wallet: Keypair.generate().publicKey.toBase58() }];
   assert.equal((await verifiedContacts(chain, wallet.toBase58(), forged)).length, 0);
-});
-
-test("an agent can never write a contact, and a delete needs the owner's signature too", async () => {
-  const f = fields();
-  const n = await nonce();
-  const agent = Keypair.generate();
-  const msg = contactMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, op: "save", id: f.id, fields: f, at: NOW, nonce: n });
-  const r = await guard(() => setContact(deps, { wallet: wallet.toBase58(), op: "save", id: f.id, fields: f, at: NOW, nonce: n, proof: { kind: "agent", agent: agent.publicKey.toBase58(), signature: toBase64Url(ed25519.sign(msg, agent.secretKey.subarray(0, 32))) } }));
-  assert.equal(r.status, 400);
-
-  const g = fields({ name: "To delete" });
-  await save(g);
-  const k = await nonce();
-  const unsigned = await guard(async () => setContact(deps, { wallet: wallet.toBase58(), op: "delete", id: g.id, at: NOW, nonce: k, proof: await passkeyProof(contactMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, op: "delete", id: newContactId(), at: NOW, nonce: k })) }));
-  assert.equal(unsigned.status, 400, "a signature over another contact's id");
-  const k2 = await nonce();
-  const del = await guard(async () => setContact(deps, { wallet: wallet.toBase58(), op: "delete", id: g.id, at: NOW, nonce: k2, proof: await passkeyProof(contactMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, op: "delete", id: g.id, at: NOW, nonce: k2 })) }));
-  assert.equal(del.status, 200, JSON.stringify(del.body));
-  assert.ok(!((await contactsFor(wallet.toBase58())).body.contacts as Contact[]).some((c) => c.id === g.id));
 });
 
 test("alias hijack: a payment key that now resolves elsewhere, or nowhere, blocks payment", () => {

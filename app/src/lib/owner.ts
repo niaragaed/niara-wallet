@@ -7,7 +7,7 @@ import { approvalPolicy, type WalletAccount } from "./accounts.ts";
 import { equalBytes, hex } from "./bytes.ts";
 import { COSIGN_TTL_SEC, CosignError, verifyCosign, type CosignRequest } from "./cosign.ts";
 import { recheckPasskeys } from "./engine.ts";
-import { getAssertion } from "./passkey.ts";
+import { getAssertion, type PrfRequest } from "./passkey.ts";
 import type { Session } from "./session.ts";
 import { associatedTokenAddress, createAtaIdempotentIx } from "./spl.ts";
 import {
@@ -64,9 +64,9 @@ export async function approvalsNeeded(walletKey: PublicKey, action: WalletAction
   return wallet ? requiredApprovals(approvalPolicy(wallet), action) : 1;
 }
 
-async function signWith(session: Session, req: Pick<CosignRequest, "wallet" | "action" | "nonce" | "expiresAt">, chainTag = DEVNET_CHAIN_TAG) {
+async function signWith(session: Session, req: Pick<CosignRequest, "wallet" | "action" | "nonce" | "expiresAt">, chainTag = DEVNET_CHAIN_TAG, prf?: PrfRequest) {
   const challenge = await executePayloadHash(chainTag, req.wallet, req.action, req.nonce, req.expiresAt);
-  const assertion = await getAssertion(session.rpId, challenge, session.credentialId);
+  const assertion = await getAssertion(session.rpId, challenge, session.credentialId, prf);
   return { pubkey: session.passkeyPubkey, assertion };
 }
 
@@ -148,6 +148,8 @@ export async function runOwnerAction(
     removal?: { device: string };
     /** Called with the signed request before it is sent (the charges session keeps the assertion as its delegation). */
     onSigned?: (req: CosignRequest) => void;
+    /** Also ask the passkey for its PRF output in the same prompt (contacts' device key). */
+    prf?: PrfRequest;
   } = {},
 ): Promise<string> {
   // A removal is never signed unless prepareRemoval ran for that device.
@@ -175,7 +177,7 @@ export async function runOwnerAction(
     accounts: opts.accounts ?? {},
     note: "",
   };
-  const req: CosignRequest = { ...base, approvals: [await signWith(session, base, chainTag)] };
+  const req: CosignRequest = { ...base, approvals: [await signWith(session, base, chainTag, opts.prf)] };
   if (required > 1) throw new NeedsApproval(req, required);
   opts.onSigned?.(req);
   return submit(req, opts.before ?? []);

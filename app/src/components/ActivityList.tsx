@@ -13,16 +13,16 @@ import { aliasesOf } from "@/lib/chain";
 import type { ActivityItem } from "@/lib/activity";
 import { amountText, byAgent, isOutgoing, isTransfer, signOf, type Decimals, type TransferItem } from "@/lib/activity-view";
 import { EMPTY_BOOK, displayName, formatWhen, type NameBook } from "@/lib/display-name";
-import type { Contact } from "@/lib/contacts";
+import type { ContactFields } from "@/lib/contacts";
 import type { Session } from "@/lib/session";
-import { useSyncedContacts } from "./use-synced-contacts";
+import { useContacts } from "./use-contacts";
 import { NiaOrb } from "./icons/NiaOrb";
 import { ReceiptDialog } from "./Receipt";
 import { useI18n } from "./providers";
 import { Mono } from "./ui";
 
-/** The synced contacts (empty while the charges session is closed: names then fall back to payment keys) plus the payment keys of the counterparties on screen (looked up a few at a time). */
-export function useNameBook(synced: readonly Contact[] | null, items: readonly ActivityItem[] | null): NameBook {
+/** The contacts this browser keeps (its encrypted cache: no session or network needed; none before the first unlock, and names then fall back to payment keys) plus the payment keys of the counterparties on screen (looked up a few at a time). */
+export function useNameBook(synced: readonly ContactFields[] | null, items: readonly ActivityItem[] | null): NameBook {
   const contacts: NameBook["contacts"] = useMemo(() => synced ?? [], [synced]);
   const [keys, setKeys] = useState<ReadonlyMap<string, string>>(new Map());
   const counterparties = useMemo(() => {
@@ -111,8 +111,9 @@ export function ActivityRow({ item, decimals, book, onOpen }: { item: ActivityIt
 }
 
 export function ActivityList({ items, decimals, session, ownKey }: { items: readonly ActivityItem[]; decimals: Decimals; session: Session; ownKey: string | null }) {
-  const synced = useSyncedContacts(session);
-  const book = useNameBook(synced.contacts, items);
+  // The encrypted local cache only: names show without the charges session and never prompt.
+  const contacts = useContacts(session, { sync: false });
+  const book = useNameBook(contacts.contacts, items);
   const [open, setOpen] = useState<TransferItem | null>(null);
   const trigger = useRef<HTMLElement | null>(null);
   const close = useCallback(() => {

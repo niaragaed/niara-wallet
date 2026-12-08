@@ -207,7 +207,7 @@ localStorage keep the one-time, explicit sync, now into the vault.
 
 ## 7. What the server still sees
 
-- That a wallet uses contacts; vault size rounded up to 1 KiB of plaintext (≈ 6 contacts per step).
+- That a wallet uses contacts; vault size rounded up to 1 KiB of plaintext (about 4 to 5 contacts per step).
 - Number of enrolled device keys and their public keys, which device (passkey, already public
   on-chain) enrolled each, and whether it is "prf" or "local".
 - Write times, `seq` (number of edits), `epoch` (number of rotations), and the signer.

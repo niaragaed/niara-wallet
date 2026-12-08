@@ -12,16 +12,17 @@
 // which accepts them only when they match the label hash on the charge account.
 import { PublicKey } from "@solana/web3.js";
 import { equalBytes, fromHex, hex, toBase64Url } from "./bytes.ts";
-import { CHARGE_SESSION_TTL_SEC, listProofMessage, type ChargeIndex, type PublicCharge, type SessionDelegation, type StoredCharge } from "./charges.ts";
+import { CHARGE_SESSION_TTL_SEC, listProofMessage, type ChargeIndex, type PublicCharge, type SessionDelegation, type StoredCharge, type WriteProof } from "./charges.ts";
 import { forgetSessionKey, generateSessionKey, loadSessionKey, saveSessionKey, signForPrecompile, signWithSessionKey, type ChargeSessionKey } from "./charge-session-key.ts";
-import { getAssertion } from "./passkey.ts";
+import { getAssertion, type PrfRequest } from "./passkey.ts";
 import { chargeChallenge } from "./charges.ts";
 import { agentNameMessage, verifiedAgentNames, validateAgentName, type AgentName } from "./agent-names.ts";
-import { cachedReader, type AccountReader } from "./charge-verify.ts";
+import type { AccountReader } from "./charge-verify.ts";
 import type { ChargeStateJson } from "./charge-chain.ts";
 import { labelHash } from "./charge-chain.ts";
 import type { Session } from "./session.ts";
-import { contactMessage, verifiedContacts, type Contact, type ContactFields, type ContactOp } from "./contacts.ts";
+import type { Contact } from "./contacts.ts";
+import { ContactsNeedSession, VaultConflict, type ContactsApi, type VaultSnapshot } from "./contacts-engine.ts";
 import { configInfo, connection, relay, relayerPubkey } from "./chain.ts";
 import { DISC } from "./accounts.ts";
 import { checkChargeUnits, isChargeMint, type Currency } from "./currencies.ts";
@@ -89,14 +90,14 @@ async function openListCookie(session: Session, key: ChargeSessionKey): Promise<
  * Opens the owner's 12-hour session with ONE passkey tap: a new non-extractable key pair on this
  * device, registered on-chain (execute OpenChargeSession) as a charge-only key, and the list cookie.
  */
-export async function openChargesSession(session: Session): Promise<ChargeSessionKey> {
+export async function openChargesSession(session: Session, prf?: PrfRequest): Promise<ChargeSessionKey> {
   const wallet = session.wallet.toBase58();
   const { privateKey, publicKey } = await generateSessionKey();
   const compressed = compressP256(publicKey);
   // The program refuses more than 12 hours by the CHAIN's clock, which can trail this device's: ask for a little less.
   const expiresAt = nowSec() + CHARGE_SESSION_TTL_SEC - SESSION_EXPIRY_MARGIN_SEC;
   let signed: CosignRequest | null = null;
-  await runOwnerAction(session, { kind: "openChargeSession", sessionKey: compressed, expiresAt: BigInt(expiresAt) }, { onSigned: (r) => (signed = r) });
+  await runOwnerAction(session, { kind: "openChargeSession", sessionKey: compressed, expiresAt: BigInt(expiresAt) }, { onSigned: (r) => (signed = r), prf });
   const req = signed as CosignRequest | null;
   const a = req?.approvals[0];
   if (!req || !a) throw new Error("the session was not signed");
@@ -272,33 +273,50 @@ export async function fetchAgentNames(session: Session, chain: AccountReader): P
   return verifiedAgentNames(chain, session.wallet.toBase58(), names);
 }
 
-// ---------------------------------------------------------------- contacts (lib/contacts.ts)
+// ---------------------------------------------------------------- contacts (docs/contacts-e2e-design.md)
 
-/** Saves (or replaces) a contact, or deletes it. Signed by the session key when one is valid, otherwise one passkey assertion. */
-async function writeContact(session: Session, op: ContactOp, id: string, fields?: ContactFields): Promise<Contact | null> {
+/** The owner's proof over `message`: the session key when one is valid on this device, otherwise one passkey assertion. */
+export async function ownerProof(session: Session, message: Uint8Array): Promise<WriteProof> {
+  const key = await loadSessionKey(session.wallet.toBase58(), nowSec());
+  return key ? { kind: "session", delegation: key.delegation, signature: toBase64Url(await signWithSessionKey(key.privateKey, message)) } : await passkeyOver(session, message);
+}
+
+/** The encrypted contacts' server side (/api/charges/contacts-vault), for the engine (contacts-engine.ts). */
+export function contactsApi(session: Session): ContactsApi {
   const wallet = session.wallet.toBase58();
-  const key = await loadSessionKey(wallet, nowSec());
-  const { nonce, chainTag } = await freshNonce(session);
-  const at = nowSec();
-  const message = contactMessage({ chainTag, wallet: session.wallet, op, id, fields, at, nonce });
-  const proof = key
-    ? { kind: "session" as const, delegation: key.delegation, signature: toBase64Url(await signWithSessionKey(key.privateKey, message)) }
-    : await passkeyOver(session, message);
-  const body = { wallet, op, id, ...(fields ? { fields } : {}), nonce, at, proof };
-  const out = await call<{ contact?: Contact }>("/api/charges/contacts", { method: "POST", body });
-  return out.contact ?? null;
-}
-
-export async function saveContact(session: Session, fields: ContactFields): Promise<Contact> {
-  return (await writeContact(session, "save", fields.id, fields))!;
-}
-
-export async function deleteContact(session: Session, id: string): Promise<void> {
-  await writeContact(session, "delete", id);
-}
-
-/** The owner's contacts whose signature verifies. Throws ChargesApiError 401 when no charges session is open. */
-export async function fetchContacts(session: Session, chain: AccountReader): Promise<Contact[]> {
-  const list = (await call<{ contacts: Contact[] }>("/api/charges/contacts")).contacts;
-  return verifiedContacts(cachedReader(chain), session.wallet.toBase58(), list);
+  const post = (body: Record<string, unknown>) => call("/api/charges/contacts-vault", { method: "POST", body: { wallet, ...body } });
+  const needSession = (e: unknown) => (e instanceof ChargesApiError && e.status === 401 ? new ContactsNeedSession() : e);
+  return {
+    async read() {
+      try {
+        return await call<VaultSnapshot>("/api/charges/contacts-vault");
+      } catch (e) {
+        throw needSession(e);
+      }
+    },
+    async writeVault(vault, prevSeq) {
+      try {
+        await post({ action: "vault", vault, prevSeq });
+      } catch (e) {
+        if (e instanceof ChargesApiError && e.status === 409 && (e.code === "conflict" || e.code === "busy")) throw new VaultConflict();
+        throw e;
+      }
+    },
+    async writeRecipient(recipient) {
+      await post({ action: "recipient", recipient });
+    },
+    async legacy() {
+      try {
+        return (await call<{ contacts: Contact[] }>("/api/charges/contacts")).contacts;
+      } catch (e) {
+        throw needSession(e);
+      }
+    },
+    async deleteLegacy(p) {
+      await post({ action: "delete-legacy", ...p });
+    },
+    async nonce() {
+      return (await freshNonce(session)).nonce;
+    },
+  };
 }

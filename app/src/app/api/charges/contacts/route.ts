@@ -1,8 +1,10 @@
-// GET  /api/charges/contacts: the session wallet's contacts (httpOnly charges session cookie).
-// POST /api/charges/contacts { wallet, op: "save" | "delete", id, fields?, at, nonce, proof }: the
-//      owner saves or deletes one contact, signed by its session key or a passkey. See lib/contacts.ts.
+// GET  /api/charges/contacts: the session wallet's pre-W7 PLAINTEXT contacts (httpOnly charges
+//      session cookie), read only by the owner's device to move them into the end-to-end encrypted
+//      vault (/api/charges/contacts-vault), which then deletes them. See docs/contacts-e2e-design.md.
+// POST /api/charges/contacts: refused (410). Contacts are written encrypted only.
+import { NextResponse } from "next/server";
 import { handle, respond, sessionWallet } from "@/lib/server/charges-http";
-import { contactsFor, setContact } from "@/lib/server/charges-api";
+import { contactsFor } from "@/lib/server/charges-api";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -13,6 +15,6 @@ export async function GET(request: Request) {
   return handle(request, "read", () => contactsFor(wallet));
 }
 
-export function POST(request: Request) {
-  return handle(request, "write", (deps, body) => setContact(deps, body));
+export function POST() {
+  return NextResponse.json({ ok: false, code: "gone", error: "Contacts are end-to-end encrypted now; update the app (reload the page)" }, { status: 410, headers: { "Cache-Control": "no-store" } });
 }

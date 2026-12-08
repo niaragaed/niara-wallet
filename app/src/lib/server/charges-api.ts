@@ -12,8 +12,7 @@ import { parseProof, verifyWriteProof, deviceKeys } from "../charge-verify.ts";
 import { equalBytes, fromBase64Url, fromHex, toBase64Url } from "../bytes.ts";
 import { DEVNET_CHAIN_TAG, PROGRAM_ID, chargeSessionPda, decodeChargeSessionAccount, sha256 } from "../niara.ts";
 import { DISC } from "../accounts.ts";
-import { consumeNonce, deleteContact, getCharge, insertCharge, issueNonce, listAgentNames, listCharges, listContacts, saveAgentName, saveCharge, saveContact } from "./charge-store.ts";
-import { MAX_CONTACTS, contactMessage, parseContactId, validateContactFields, type Contact } from "../contacts.ts";
+import { consumeNonce, getCharge, insertCharge, issueNonce, listAgentNames, listCharges, listContacts, saveAgentName, saveCharge } from "./charge-store.ts";
 import { agentNameMessage, validateAgentName, type AgentName } from "../agent-names.ts";
 import { CHARGE_CLOCK_SKEW_SEC } from "../charges.ts";
 
@@ -155,33 +154,10 @@ export async function agentNamesFor(wallet: string): Promise<ApiResult> {
 }
 
 /**
- * The owner saves or deletes one contact (lib/contacts.ts): signed by a passkey, or by the session
- * key inside its delegation. An agent can never write contacts. `op` is "save" or "delete".
+ * The session wallet's pre-W7 plaintext contacts, as stored: read once by the owner's device to move
+ * them into the encrypted vault (contacts-engine.ts), then deleted (contacts-vault-api.ts).
+ * Writing plaintext contacts is refused since W7.
  */
-export async function setContact(deps: Deps, body: Record<string, unknown>): Promise<ApiResult> {
-  const wallet = parseKey(body.wallet, "wallet");
-  const op = body.op;
-  if (op !== "save" && op !== "delete") return fail(400, "bad-request", "op must be save or delete");
-  const id = body.id;
-  parseContactId(id);
-  const fields = op === "save" ? validateContactFields({ ...(body.fields as object), id }) : undefined;
-  const proof = parseProof(body.proof);
-  if (typeof body.nonce !== "string") throw new ChargeError("nonce: missing");
-  const at = signedAt(deps, body.at);
-  const message = contactMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, op, id: id as string, fields, at, nonce: body.nonce });
-  if (!(await consumeNonce(body.nonce, wallet.toBase58()))) throw new ChargeError("this approval was already used or has expired; try again");
-  if (proof.kind === "session" && deps.nowSec > proof.delegation.expiresAt) throw new ChargeError("the 12-hour charges session has ended; approve with your passkey again");
-  await verifyWriteProof(deps.connection, wallet, message, proof, { allowAgent: false, allowSession: true, activeAt: at });
-  if (op === "delete") {
-    await deleteContact(wallet.toBase58(), id as string);
-    return ok({ deleted: id }, proof.kind === "passkey" ? wallet.toBase58() : undefined);
-  }
-  const record: Contact = { ...fields!, wallet: wallet.toBase58(), at, nonce: body.nonce, message: toBase64Url(message), proof };
-  if (!(await saveContact(record, MAX_CONTACTS))) return fail(409, "too-many", `At most ${MAX_CONTACTS} contacts`);
-  return ok({ contact: record }, proof.kind === "passkey" ? record.wallet : undefined);
-}
-
-/** The session wallet's contacts, as stored: the owner's browser shows only those whose signature verifies. */
 export async function contactsFor(wallet: string): Promise<ApiResult> {
   return ok({ contacts: await listContacts(wallet) });
 }

@@ -8,6 +8,8 @@
 // Removing a device: the open charges it created are first signed again by THIS device (one
 // passkey tap at most, then the 12-hour session key), so payers can still verify them once the
 // device is gone; only then is the removal sent. If that step fails, nothing is removed.
+// Once the removal is confirmed, the end-to-end encrypted contacts get a new key that the removed
+// device does not have (contacts-client.ts rotateAfterRemoval; deferred to the next open if needed).
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { History, MonitorSmartphone, Plus, Trash2 } from "lucide-react";
@@ -18,6 +20,7 @@ import { equalBytes, hex } from "@/lib/bytes";
 import { errorText } from "@/lib/error-text";
 import { MAX_PASSKEYS, type WalletAction } from "@/lib/niara";
 import { NeedsApproval, prepareRemoval, runOwnerAction } from "@/lib/owner";
+import { rotateAfterRemoval } from "@/lib/contacts-client";
 import type { Session } from "@/lib/session";
 import { useI18n } from "./providers";
 import { PolicyForm, SetupBanner, type SetPolicy } from "./policy";
@@ -34,6 +37,7 @@ export function SettingsScreen({ session }: { session: Session }) {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<{ text: string; sig: string } | null>(null);
   const [pending, setPending] = useState<NeedsApproval | null>(null);
+  const [contactsRotation, setContactsRotation] = useState<"rotated" | "deferred" | "none" | null>(null);
   /** The on-chain device history (spec §7): devices removed from the wallet, with when. */
   const [history, setHistory] = useState<DeviceHistoryEntry[] | null>(null);
   const date = (sec: number) => new Date(sec * 1000).toLocaleString(lang === "pt" ? "pt-BR" : "en-US");
@@ -66,9 +70,11 @@ export function SettingsScreen({ session }: { session: Session }) {
     setError(null);
     setDone(null);
     setPending(null);
+    setContactsRotation(null);
     try {
       const sig = await runOwnerAction(session, action, { removal });
       setDone({ text, sig });
+      if (removal) setContactsRotation(await rotateAfterRemoval(session));
       await load();
     } catch (e) {
       if (e instanceof NeedsApproval) setPending(e);
@@ -115,6 +121,13 @@ export function SettingsScreen({ session }: { session: Session }) {
         </Notice>
       ) : null}
       {pending ? <CosignPanel pending={pending} /> : null}
+      {contactsRotation === "rotated" || contactsRotation === "deferred" ? (
+        <Notice kind="info">
+          <span data-testid="settings-contacts-rotation" data-result={contactsRotation}>
+            {contactsRotation === "rotated" ? t.contacts.rotated : t.settings.contactsRotationDeferred}
+          </span>
+        </Notice>
+      ) : null}
       {wallet.legacy ? <Notice kind="info">{t.settings.legacy}</Notice> : null}
 
       <Card title={t.settings.devices}>

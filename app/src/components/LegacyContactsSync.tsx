@@ -1,19 +1,19 @@
 "use client";
 
-// W6 kept contacts only on this device. The signed, synced store is the only one now, so when this
-// browser still holds some, the owner is offered ONCE to sync them (each is signed like any other
-// contact: the charges session key, or one passkey prompt), and only after every one is saved is the
-// device copy deleted. Nothing is migrated or deleted without that tap.
+// W6 kept contacts only on this device. When this browser still holds some, the owner is offered
+// ONCE to move them into the end-to-end encrypted contacts (one signed write: the charges session
+// key, or one passkey prompt), and only after that write is the device copy deleted. Nothing is
+// migrated or deleted without that tap.
 import { useEffect, useState } from "react";
-import { ChargesApiError, saveContact } from "@/lib/charges-client";
-import { MAX_CONTACTS, type Contact } from "@/lib/contacts";
+import { MAX_CONTACTS } from "@/lib/contacts";
 import { browserStore, clearLegacyContacts, loadLegacyContacts, toSync } from "@/lib/legacy-contacts";
-import { errorText } from "@/lib/error-text";
 import type { Session } from "@/lib/session";
+import { contactsErrorText } from "./ContactsPanel";
 import { useI18n } from "./providers";
 import { Button, Card, Notice } from "./ui";
+import type { ContactsState } from "./use-contacts";
 
-export function LegacyContactsSync({ session, synced, needsSession, openSession, onSynced }: { session: Session; synced: readonly Contact[] | null; needsSession: boolean; openSession: () => Promise<void>; onSynced: () => void }) {
+export function LegacyContactsSync({ session, state }: { session: Session; state: ContactsState }) {
   const { t } = useI18n();
   const wallet = session.wallet.toBase58();
   const [count, setCount] = useState(0);
@@ -28,7 +28,7 @@ export function LegacyContactsSync({ session, synced, needsSession, openSession,
     return () => clearTimeout(id);
   }, [wallet]);
 
-  if (count === 0 || synced === null) return null;
+  if (count === 0 || state.status === "loading") return null;
 
   async function sync() {
     const store = browserStore();
@@ -36,17 +36,18 @@ export function LegacyContactsSync({ session, synced, needsSession, openSession,
     setBusy(true);
     setError(null);
     try {
-      if (needsSession) await openSession();
       const legacy = loadLegacyContacts(store, wallet);
-      const todo = toSync(legacy, synced ?? []);
-      if ((synced?.length ?? 0) + todo.length > MAX_CONTACTS) throw new Error(t.contacts.syncTooMany);
-      for (const c of todo) await saveContact(session, c);
-      // Every entry is now a synced contact: only now is the device copy deleted.
+      const at = Math.floor(Date.now() / 1000);
+      await state.change((list) => {
+        const todo = toSync(legacy, list);
+        if (list.length + todo.length > MAX_CONTACTS) throw new Error(t.contacts.syncTooMany);
+        return [...list, ...todo.map((c) => ({ ...c, fav: false, at }))];
+      });
+      // Every entry is now in the encrypted list: only now is the device copy deleted.
       clearLegacyContacts(store, wallet);
       setCount(0);
-      onSynced();
     } catch (e) {
-      setError(e instanceof ChargesApiError && e.status === 401 ? t.contacts.openHint : errorText(e, t));
+      setError(contactsErrorText(e, t));
     } finally {
       setBusy(false);
     }
