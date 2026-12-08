@@ -177,6 +177,7 @@ export const pt: Dictionary = {
     signInNotFound: "Nenhuma carteira foi encontrada para esta passkey. A carteira é encontrada pela passkey que a criou.",
   },
   home: {
+    updating: "atualizando…",
     balances: "Saldos",
     sol: "SOL",
     // The devnet test tokens are named "<code> (test)" (lib/currencies.ts); only "(test)" is translated.

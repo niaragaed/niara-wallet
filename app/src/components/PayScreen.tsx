@@ -18,6 +18,7 @@ import { fetchPublicCharge } from "@/lib/charges-client";
 import { contactCheck, findContact, newContactId, validateContactName, type ContactFields } from "@/lib/contacts";
 import { chargeState } from "@/lib/charge-chain";
 import { formatUnits, toBaseUnits } from "@/lib/units";
+import { refreshUntilChanged } from "@/lib/rpc/refresh";
 import type { Session } from "@/lib/session";
 import { useI18n } from "./providers";
 import { QrScanner } from "./qr";
@@ -301,23 +302,40 @@ export function PayScreen({ session }: { session: Session }) {
   }
 
   // Balance of the asset being paid.
+  const readBalance = useCallback(
+    async (d: Draft): Promise<bigint> => {
+      if (d.token) {
+        const ata = associatedTokenAddress(session.wallet, d.token.mint, d.token.tokenProgram);
+        const info = await connection().getAccountInfo(ata);
+        return info ? decodeTokenAccount(info.data).amount : 0n;
+      }
+      const b = await fetchBalances(session.wallet, true);
+      return b.lamports > b.rentReserve ? b.lamports - b.rentReserve : 0n;
+    },
+    [session.wallet],
+  );
   useEffect(() => {
     if (!draft) return;
     let live = true;
-    (async () => {
-      if (draft.token) {
-        const ata = associatedTokenAddress(session.wallet, draft.token.mint, draft.token.tokenProgram);
-        const info = await connection().getAccountInfo(ata);
-        if (live) setBalance(info ? decodeTokenAccount(info.data).amount : 0n);
-      } else {
-        const b = await fetchBalances(session.wallet);
-        if (live) setBalance(b.lamports > b.rentReserve ? b.lamports - b.rentReserve : 0n);
-      }
-    })().catch(() => live && setBalance(null));
+    readBalance(draft).then(
+      (b) => live && setBalance(b),
+      () => live && setBalance(null),
+    );
     return () => {
       live = false;
     };
-  }, [draft, session.wallet]);
+  }, [draft, readBalance]);
+  /** After a payment is confirmed: the balance row is re-read until it changes (at most 10 s), marked "updating" meanwhile. */
+  const [balanceUpdating, setBalanceUpdating] = useState(false);
+  async function refreshBalanceAfterPayment(d: Draft, before: bigint | null) {
+    setBalanceUpdating(true);
+    try {
+      const r = await refreshUntilChanged(() => readBalance(d), (v) => before === null || v !== before, { onValue: setBalance });
+      setBalanceUpdating(!r.changed);
+    } catch {
+      setBalanceUpdating(false);
+    }
+  }
 
   const decimals = draft ? (draft.token ? draft.token.decimals : SOL_DECIMALS) : 0;
   let amount: bigint | null = draft?.fixedAmount ?? null;
@@ -387,6 +405,7 @@ export function PayScreen({ session }: { session: Session }) {
         sig = await runOwnerAction(session, { kind: "transferSol", recipient, lamports: amount, reference });
       }
       setSent(sig);
+      void refreshBalanceAfterPayment(draft, balance);
       void saveContactAfterPayment();
     } catch (e) {
       if (e instanceof NeedsApproval) setPending(e);
@@ -591,9 +610,12 @@ export function PayScreen({ session }: { session: Session }) {
             ) : null}
             {balance !== null ? (
               <Row label={t.home.balances}>
-                <Mono>
-                  {amountText(balance, decimals, draft.token, lang)}
-                </Mono>
+                <Mono data-testid="pay-balance">{amountText(balance, decimals, draft.token, lang)}</Mono>
+                {balanceUpdating ? (
+                  <span className="block text-xs text-text-muted" role="status" data-testid="pay-balance-updating">
+                    {t.home.updating}
+                  </span>
+                ) : null}
               </Row>
             ) : null}
           </dl>

@@ -9,7 +9,8 @@ import { aliasesOf, fetchBalances, invalidateChainCache, requestFaucet, type Bal
 import { fetchActivity, type ActivityItem } from "@/lib/activity";
 import { errorText, isRpcBusy } from "@/lib/error-text";
 import { backoffDelay } from "@/lib/rpc/backoff";
-import { pollDelay } from "@/lib/rpc/poll";
+import { pollDelay, startPolling } from "@/lib/rpc/poll";
+import { WALLET_CHANGED_EVENT, balanceFingerprint, balancesBeforeLastChange, lastSeenBalances, lastWalletChangeAt, refreshUntilChanged } from "@/lib/rpc/refresh";
 import { formatUnits } from "@/lib/units";
 import type { Decimals } from "@/lib/activity-view";
 import type { AliasAccount } from "@/lib/accounts";
@@ -30,6 +31,16 @@ export function HomeScreen({ session }: { session: Session }) {
   const [faucetBusy, setFaucetBusy] = useState(false);
   const [faucetCode, setFaucetCode] = useState<CurrencyCode>(defaultCurrency().code);
   const [faucetMsg, setFaucetMsg] = useState<{ kind: "success" | "error"; text: string; sig?: string } | null>(null);
+  /** A transaction confirmed but the RPC still answers with the old balances: the latest values show, marked "updating". */
+  const [updating, setUpdating] = useState(false);
+  const walletKey = session.wallet.toBase58();
+  const showBalances = useCallback(
+    (b: Balances) => {
+      setBalances(b);
+      lastSeenBalances.set(walletKey, balanceFingerprint(b));
+    },
+    [walletKey],
+  );
 
   const fetchHome = useCallback(async () => {
     const b = await fetchBalances(session.wallet);
@@ -53,7 +64,7 @@ export function HomeScreen({ session }: { session: Session }) {
       attempt.current = 0;
       setBusy(false);
       setError(null);
-      setBalances(d.b);
+      showBalances(d.b);
       setAliases(d.a);
       setActivity(d.act);
     } catch (e) {
@@ -68,7 +79,80 @@ export function HomeScreen({ session }: { session: Session }) {
         setError(errorText(e, t));
       }
     }
-  }, [fetchHome, t]);
+  }, [fetchHome, showBalances, t]);
+
+  /**
+   * Right after a confirmation (this tab's own transaction, or an incoming payment the poll saw):
+   * balances and activity again, re-read with a short backoff for up to 10 s until the balances
+   * differ from what was on screen; then the latest values stay, marked "updating", until a later
+   * read shows the change.
+   */
+  const refreshing = useRef(false);
+  const refreshAfterChange = useCallback(
+    async (before: string | null) => {
+      if (refreshing.current) return;
+      refreshing.current = true;
+      setUpdating(true);
+      try {
+        const r = await refreshUntilChanged(
+          () => fetchBalances(session.wallet, true),
+          (b) => before === null || balanceFingerprint(b) !== before,
+          { onValue: (b) => alive.current && setBalances(b) },
+        );
+        if (!alive.current) return;
+        showBalances(r.value);
+        const act = await fetchActivity(session.wallet, r.value.tokens.map((x) => x.account));
+        if (!alive.current) return;
+        setActivity(act);
+        setUpdating(!r.changed);
+      } catch {
+        // The regular load and the poll keep trying.
+      } finally {
+        refreshing.current = false;
+      }
+    },
+    [session.wallet, showBalances],
+  );
+
+  // This tab's transactions: refetch as soon as one is confirmed (no page reload).
+  useEffect(() => {
+    const on = () => void refreshAfterChange(lastSeenBalances.get(walletKey));
+    window.addEventListener(WALLET_CHANGED_EVENT, on);
+    return () => window.removeEventListener(WALLET_CHANGED_EVENT, on);
+  }, [refreshAfterChange, walletKey]);
+
+  // Arriving here right after paying elsewhere in the app (client-side navigation): if the first
+  // read still shows what was on screen before that confirmation, re-read as above. Once per visit.
+  const checkedArrival = useRef(false);
+  useEffect(() => {
+    if (!balances || checkedArrival.current) return;
+    checkedArrival.current = true;
+    const before = balancesBeforeLastChange(walletKey);
+    if (!before || Date.now() - lastWalletChangeAt() > 30_000 || balanceFingerprint(balances) !== before) return;
+    const timer = setTimeout(() => void refreshAfterChange(before), 0);
+    return () => clearTimeout(timer);
+  }, [balances, refreshAfterChange, walletKey]);
+
+  // Incoming payments while the page is open: a light balance read every 15 s (slower in a hidden
+  // tab); a change refreshes balances and activity (and so the receipts) at once.
+  useEffect(() => {
+    return startPolling(
+      async () => {
+        const before = lastSeenBalances.get(walletKey);
+        if (before === null || refreshing.current) return;
+        const b = await fetchBalances(session.wallet, true);
+        const fp = balanceFingerprint(b);
+        if (fp === before) {
+          // Still the old values: the "updating" mark stays for a minute after this tab's confirmation.
+          if (alive.current && Date.now() - lastWalletChangeAt() > 60_000) setUpdating(false);
+          return;
+        }
+        await refreshAfterChange(before);
+      },
+      15_000,
+      false,
+    );
+  }, [refreshAfterChange, session.wallet, walletKey]);
 
   useEffect(() => {
     loadRef.current = load;
@@ -92,7 +176,7 @@ export function HomeScreen({ session }: { session: Session }) {
     try {
       const sig = await requestFaucet(session.wallet, faucetCode);
       setFaucetMsg({ kind: "success", text: t.home.faucetDone(faucetCode), sig });
-      await load();
+      // The confirmation already started the refresh (WALLET_CHANGED_EVENT).
     } catch (e) {
       setFaucetMsg({ kind: "error", text: errorText(e, t) });
     } finally {
@@ -115,7 +199,18 @@ export function HomeScreen({ session }: { session: Session }) {
       ) : null}
       {error ? <Notice kind="error">{error}</Notice> : null}
       <div className="grid gap-6 md:grid-cols-2">
-        <Card title={t.home.balances}>
+        <Card
+          title={
+            <span className="flex items-center justify-between">
+              {t.home.balances}
+              {updating ? (
+                <span className="text-xs font-normal text-text-muted" role="status" data-testid="balances-updating">
+                  {t.home.updating}
+                </span>
+              ) : null}
+            </span>
+          }
+        >
           <dl className="space-y-4">
             {/* Every allowlisted currency (lib/currencies.ts), USDT and USDC first. */}
             {balances ? (

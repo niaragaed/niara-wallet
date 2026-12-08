@@ -8,6 +8,7 @@ import { chargeCurrencies, readMintMeta, type Currency, type CurrencyCode } from
 import { retryingFetch } from "./rpc/backoff.ts";
 import { dedupingFetch } from "./rpc/dedupe-fetch.ts";
 import { createMemo } from "./rpc/memo.ts";
+import { notifyWalletChanged } from "./rpc/refresh.ts";
 import {
   DISC,
   SIZE,
@@ -125,7 +126,9 @@ export function balanceOf(b: Balances, code: Currency["code"]): TokenBalance | u
   return b.tokens.find((x) => x.currency.code === code);
 }
 
-export function fetchBalances(wallet: PublicKey): Promise<Balances> {
+/** `fresh`: bypass the short cache (re-reads right after a confirmation, and the incoming-payment poll). */
+export function fetchBalances(wallet: PublicKey, fresh = false): Promise<Balances> {
+  if (fresh) return readBalances(wallet);
   return memo.run(`balances:${wallet.toBase58()}`, BALANCES_TTL_MS, () => readBalances(wallet));
 }
 
@@ -255,6 +258,8 @@ async function post(url: string, body: unknown): Promise<string> {
   if (!out.ok) throw new RelayError(out.code, out.error, out.logs);
   const signature = await confirm(out);
   invalidateChainCache();
+  // Confirmed: screens that show balances and activity refetch now (rpc/refresh.ts).
+  notifyWalletChanged(signature);
   return signature;
 }
 

@@ -175,6 +175,7 @@ export const en = {
     signInNotFound: "No wallet was found for this passkey. A wallet is found by the passkey that created it.",
   },
   home: {
+    updating: "updating…",
     balances: "Balances",
     sol: "SOL",
     tokenName: (name: string) => name,
