@@ -275,16 +275,21 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await expect(a.getByTestId("pay-balance")).not.toHaveText(balanceBefore, { timeout: 15_000 });
   await expect(b.getByTestId("usdt-balance")).toHaveText(`US$ ${115 + extra}.00 USDT`, { timeout: 60_000 });
   // W7 task B: saving the contact unlocked contacts on this device (this authenticator has no PRF:
-  // a non-extractable key in IndexedDB), and the server holds ciphertext only.
+  // a key kept in IndexedDB), and the server holds ciphertext only. W7c: the key is X-Wing. Where the
+  // engine can store a native MLKEM768-X25519 key it is a non-extractable CryptoKey; Chromium 159 has
+  // the algorithm but cannot store its keys (IndexedDB returns null), so there the seed is kept
+  // sealed under a non-extractable AES key ("js:sealed").
   expect(await a.evaluate(() => new Promise((resolve) => {
     const req = indexedDB.open("niara-wallet-contacts");
     req.onsuccess = () => {
       const get = req.result.transaction("device").objectStore("device").getAll();
-      get.onsuccess = () => resolve(get.result.map((r: { kind: string; privateKey: CryptoKey }) => `${r.kind}:${r.privateKey.extractable}`));
+      get.onsuccess = () => resolve(get.result.map((r: { v?: number; kind: string; secret?: { kind: string; key?: CryptoKey }; privateKey?: CryptoKey }) => (r.v === 3 ? `${r.kind}:${r.secret!.kind}:${r.secret!.kind === "native" ? r.secret!.key!.extractable : "sealed"}` : `w7:${r.kind}:${r.privateKey?.extractable}`)));
     };
-  }))).toEqual(["local:false"]);
+  }))).toEqual([expect.stringMatching(/^local:(native:false|js:sealed)$/)]);
   const stored = await a.evaluate(() => fetch("/api/charges/contacts-vault").then((r) => r.text()));
-  expect(stored).toContain('"vault":{"v":1');
+  expect(stored).toContain('"vault":{"v":2');
+  expect(stored).toContain('"alg":"XWING768-HKDF256-A256GCM"');
+  expect(stored).toContain('"alg":"MLKEM768-X25519"');
   expect(stored).not.toContain(aliasB);
   expect(await a.evaluate(() => fetch("/api/charges/contacts").then((r) => r.json()))).toMatchObject({ contacts: [] });
   // W6b: the contact is a signed, synced contact: the search reads it once the charges session is open.

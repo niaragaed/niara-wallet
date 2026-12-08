@@ -9,35 +9,62 @@
 //            wrapped for only when its binding verifies (contacts-crypto.ts recipientValid: its own
 //            passkey's assertion, a device active on-chain with that credential id hash); grants
 //            are automatic for those, never for a removed device or a key the server substituted.
-//   unlock   give this browser a device key (from the passkey's PRF output, else a random
-//            non-extractable one), enroll it (one passkey assertion), then sync.
+//   upgrade  (W7c) a W7 vault (v1, P-256 wraps) is opened ONCE by a device that still holds its W7
+//            key and written again as v2: a NEW data key at epoch + 1, wrapped with X-Wing only for
+//            the devices whose v3 binding verifies, in a single write. The W7 key is then forgotten
+//            locally. Nothing on the server stays decryptable from a v1 wrap, and the v1 data key
+//            opens nothing written after it.
+//   unlock   give this browser a device key (from the passkey's PRF output, else a random one),
+//            enroll it (one passkey assertion), then sync.
 //   mutate   apply one change to the list and write it (retried on a concurrent write).
+//   delete   "Delete all contacts": an owner-signed tombstone replaces the vault, and the server
+//            drops every device enrollment and any plaintext record. Other devices verify the
+//            tombstone and clear their cached copy.
 import type { PublicKey } from "@solana/web3.js";
-import { hex, toBase64Url } from "./bytes.ts";
+import { fromBase64Url, toBase64Url } from "./bytes.ts";
 import type { WriteProof } from "./charges.ts";
 import { activeDevices, type AccountReader, type ActiveDevice } from "./charge-verify.ts";
 import { MAX_CONTACTS, verifiedContacts, type Contact } from "./contacts.ts";
 import {
   ContactsCryptoError,
+  KEM_ALG,
+  deleteAllMessage,
   deviceKeyFromPrf,
   legacyDeleteMessage,
+  legacyDeviceKeyFromPrf,
   newDataKey,
   newLocalDeviceKey,
   openBox,
+  openLegacyVault,
+  parseLegacyVault,
+  parseRecipient,
+  parseTombstone,
+  parseVault,
+  recipientId,
   recipientMessage,
   recipientValid,
   sealVaultBody,
   unwrapKey,
   vaultMessage,
+  verifyLegacyVault,
+  verifyTombstone,
   verifyVault,
   type ContactEntry,
   type DeviceKey,
+  type LegacyDeviceKey,
+  type LegacyVault,
   type Recipient,
+  type Tombstone,
   type Vault,
 } from "./contacts-crypto.ts";
 
+/** What the server returns. The engine parses every part again (a reader never trusts the server's shapes). */
 export interface VaultSnapshot {
   vault: Vault | null;
+  /** A W7 vault (P-256 wraps) still to upgrade. */
+  v1?: LegacyVault | null;
+  /** The owner-signed marker of "Delete all contacts", when that is what is stored. */
+  deleted?: Tombstone | null;
   recipients: Recipient[];
   /** How many plaintext records (the pre-W7 store) are still on the server. */
   legacy: number;
@@ -54,6 +81,8 @@ export interface ContactsApi {
   legacy(): Promise<Contact[]>;
   /** Deletes the old plaintext hash; the server checks the proof and that the vault reached `seq`. */
   deleteLegacy(p: { seq: number; at: number; nonce: string; proof: WriteProof }): Promise<void>;
+  /** Replaces the vault at `prevSeq` with the tombstone and drops every enrollment. Throws VaultConflict like writeVault. */
+  deleteAll(t: Tombstone, prevSeq: number): Promise<void>;
   /** A fresh single-use server nonce. */
   nonce(): Promise<string>;
 }
@@ -73,16 +102,26 @@ export interface Signer {
 export interface CachedState {
   epoch: number;
   seq: number;
+  /** Empty after a deletion. */
   dk: Uint8Array;
   contacts: ContactEntry[];
 }
 
 export interface LocalStore {
+  /** This browser's X-Wing device key (null: none yet, even if a W7 key is still kept). */
   device(): Promise<DeviceKey | null>;
-  /** false when the key could not be persisted (kept for this page only). */
+  /** false when the key could not be persisted (kept for this page only). Keeps a W7 key already stored. */
   saveDevice(k: DeviceKey): Promise<boolean>;
+  /** The W7 P-256 key this browser kept, until the v1 vault is upgraded. */
+  legacyDevice(): Promise<LegacyDeviceKey | null>;
+  dropLegacy(): Promise<void>;
   cache(): Promise<CachedState | null>;
   saveCache(s: CachedState): Promise<void>;
+  /**
+   * Whether a native WebCrypto KEM key survives this store (absent: yes). Chromium 159 has the
+   * native algorithm but gives its keys back as null from IndexedDB; there the key is kept in JS.
+   */
+  nativeKeysPersist?(): Promise<boolean>;
 }
 
 export interface EngineDeps {
@@ -120,7 +159,17 @@ export class ContactsUnavailable extends Error {
 }
 
 /** What happened during a sync, for the screen (never contact data). */
-export type SyncNote = { kind: "rotated" } | { kind: "granted"; count: number } | { kind: "migrated"; count: number } | { kind: "legacy-kept"; error: string };
+export type SyncNote =
+  | { kind: "rotated" }
+  | { kind: "granted"; count: number }
+  | { kind: "migrated"; count: number }
+  | { kind: "legacy-kept"; error: string }
+  /** The W7 vault was written again with X-Wing wraps under a new data key (W7c). */
+  | { kind: "upgraded" }
+  /** The owner deleted all contacts (here or on another device): this browser's copy was cleared. */
+  | { kind: "cleared" }
+  /** The server had no vault and no deletion marker: this browser's last list was written back. */
+  | { kind: "restored"; count: number };
 
 export type SyncResult =
   /**
@@ -133,9 +182,11 @@ export type SyncResult =
   /** This browser has no device key yet, or its key's binding must be signed again: unlock first. */
   | { status: "locked"; notes: SyncNote[] };
 
-/** `interactive`: a passkey prompt is allowed now (the user clicked), to sign this device's key binding. */
 export interface SyncOptions {
+  /** A passkey prompt is allowed now (the user clicked), to sign this device's key binding. */
   interactive?: boolean;
+  /** The W7 key derived from this unlock's PRF output (a new browser on a PRF passkey can upgrade a v1 vault). */
+  legacy?: LegacyDeviceKey | null;
 }
 
 interface Open {
@@ -143,31 +194,31 @@ interface Open {
   epoch: number;
   seq: number;
   contacts: ContactEntry[];
-  /** Recipient public keys (hex) the current vault is wrapped for. */
+  /** Recipient ids the current vault is wrapped for. */
   wrapped: string[];
 }
 
-const fromHexPub = (h: string) => Uint8Array.from(h.match(/../g)!.map((x) => parseInt(x, 16)));
+/** Recipient id -> X-Wing public key, of the keys allowed to hold the data key. */
+type Keys = Map<string, Uint8Array>;
 
 /** Enrolls this device's public key: the binding, a WebAuthn assertion of this device's passkey. */
 async function enroll(d: EngineDeps, key: DeviceKey): Promise<Recipient> {
   const nonce = await d.api.nonce();
   const at = d.now();
-  const base = { device: d.signer.device, cred: d.signer.cred, pub: hex(key.pub), kind: key.kind, at, nonce };
+  const base = { alg: KEM_ALG as typeof KEM_ALG, device: d.signer.device, cred: d.signer.cred, pub: toBase64Url(key.pub), kind: key.kind, at, nonce };
   const message = recipientMessage({ chainTag: d.chainTag, wallet: d.wallet, ...base });
   const r: Recipient = { ...base, message: toBase64Url(message), proof: await d.signer.assert(message) };
   await d.api.writeRecipient(r);
   return r;
 }
 
-/** Seals and writes the list at `prev.seq + 1`, wrapped for `pubs`. Returns the new open state. */
-async function commit(d: EngineDeps, dk: Uint8Array, epoch: number, prevSeq: number, contacts: ContactEntry[], pubs: readonly string[]): Promise<Open> {
-  const seq = prevSeq + 1;
-  const { wraps, box } = await sealVaultBody(dk, contacts, pubs.map(fromHexPub), { chainTag: d.chainTag, wallet: d.wallet, epoch, seq });
+/** Seals and writes the list at `seq` (default `prevSeq + 1`), wrapped for `keys`. Returns the new open state. */
+async function commit(d: EngineDeps, dk: Uint8Array, epoch: number, prevSeq: number, contacts: ContactEntry[], keys: Keys, seq = prevSeq + 1): Promise<Open> {
+  const { wraps, box } = await sealVaultBody(dk, contacts, [...keys.values()], { chainTag: d.chainTag, wallet: d.wallet, epoch, seq });
   const nonce = await d.api.nonce();
   const at = d.now();
   const message = await vaultMessage({ chainTag: d.chainTag, wallet: d.wallet, epoch, seq, wraps, box, at, nonce });
-  const vault: Vault = { v: 1, wallet: d.wallet.toBase58(), epoch, seq, wraps, box, at, nonce, message: toBase64Url(message), proof: await d.signer.prove(message) };
+  const vault: Vault = { v: 2, wallet: d.wallet.toBase58(), epoch, seq, wraps, box, at, nonce, message: toBase64Url(message), proof: await d.signer.prove(message) };
   await d.api.writeVault(vault, prevSeq);
   return { dk, epoch, seq, contacts, wrapped: wraps.map((w) => w.to) };
 }
@@ -179,19 +230,60 @@ async function openVault(d: EngineDeps, v: Vault, key: DeviceKey): Promise<Open>
   return { dk, epoch: v.epoch, seq: v.seq, contacts, wrapped: v.wraps.map((w) => w.to) };
 }
 
+const rollback = () => new ContactsCryptoError("rollback", "the server returned an older contact list than this device already saw");
+
 /** Signature and rollback checks on a vault the server returned. */
 async function checkVault(d: EngineDeps, v: Vault, cached: CachedState | null): Promise<void> {
   if (v.wallet !== d.wallet.toBase58()) throw new ContactsCryptoError("bad-signature", "the vault belongs to another wallet");
   await verifyVault(d.chain, v, d.chainTag);
-  if (cached && (v.seq < cached.seq || v.epoch < cached.epoch)) {
-    throw new ContactsCryptoError("rollback", "the server returned an older contact list than this device already saw");
+  if (cached && (v.seq < cached.seq || v.epoch < cached.epoch)) throw rollback();
+}
+
+/** What the server stores, parsed and verified: a v2 vault, a W7 vault, a deletion, or nothing. */
+type Stored = { kind: "vault"; vault: Vault } | { kind: "v1"; vault: LegacyVault } | { kind: "deleted"; t: Tombstone } | { kind: "none" };
+
+async function stored(d: EngineDeps, snap: VaultSnapshot, cached: CachedState | null): Promise<Stored> {
+  if (snap.vault) {
+    const vault = parseVault(snap.vault);
+    await checkVault(d, vault, cached);
+    return { kind: "vault", vault };
   }
+  if (snap.v1) {
+    const vault = parseLegacyVault(snap.v1);
+    if (vault.wallet !== d.wallet.toBase58()) throw new ContactsCryptoError("bad-signature", "the vault belongs to another wallet");
+    await verifyLegacyVault(d.chain, vault, d.chainTag);
+    if (cached && (vault.seq < cached.seq || vault.epoch < cached.epoch)) throw rollback();
+    return { kind: "v1", vault };
+  }
+  if (snap.deleted) {
+    const t = parseTombstone(snap.deleted);
+    if (t.wallet !== d.wallet.toBase58()) throw new ContactsCryptoError("bad-signature", "the deletion belongs to another wallet");
+    await verifyTombstone(d.chain, t, d.chainTag);
+    if (cached && t.seq < cached.seq) throw rollback();
+    return { kind: "deleted", t };
+  }
+  return { kind: "none" };
+}
+
+/** The enrollments the server listed, parsed (a junk or older-format record is skipped) with their ids. */
+async function parsedRecipients(raws: readonly unknown[]): Promise<{ r: Recipient; id: string; pub: Uint8Array }[]> {
+  const out: { r: Recipient; id: string; pub: Uint8Array }[] = [];
+  for (const raw of raws) {
+    try {
+      const r = parseRecipient(raw);
+      const pub = fromBase64Url(r.pub);
+      out.push({ r, id: await recipientId(pub), pub });
+    } catch {
+      // refused: an unknown algorithm or a malformed record never receives the key
+    }
+  }
+  return out;
 }
 
 /** The recipients that may hold the key: bound by their own passkey, a device on the wallet now. */
-async function validRecipients(d: EngineDeps, recipients: readonly Recipient[], active: readonly ActiveDevice[]): Promise<Set<string>> {
-  const out = new Set<string>();
-  for (const r of recipients) if (await recipientValid(d.chain, d.wallet, r, active, d.chainTag)) out.add(r.pub);
+async function validRecipients(d: EngineDeps, recipients: readonly { r: Recipient; id: string; pub: Uint8Array }[], active: readonly ActiveDevice[]): Promise<Keys> {
+  const out: Keys = new Map();
+  for (const x of recipients) if (await recipientValid(d.chain, d.wallet, x.r, active, d.chainTag)) out.set(x.id, x.pub);
   return out;
 }
 
@@ -200,7 +292,7 @@ async function validRecipients(d: EngineDeps, recipients: readonly Recipient[], 
  * there, and only then ask the server to delete the plaintext hash. Any failure leaves the
  * plaintext in place (the next sync tries again) and is reported as a note.
  */
-async function migrate(d: EngineDeps, key: DeviceKey, st: Open): Promise<{ st: Open; note: SyncNote | null }> {
+async function migrate(d: EngineDeps, key: DeviceKey, st: Open, keys: Keys): Promise<{ st: Open; note: SyncNote | null }> {
   // The newest state known to be on the server: a write is trusted only once it was read back.
   let known = st;
   try {
@@ -210,10 +302,11 @@ async function migrate(d: EngineDeps, key: DeviceKey, st: Open): Promise<{ st: O
       .filter((c) => !have.has(c.id))
       .map((c) => ({ id: c.id, name: c.name, kind: c.kind, target: c.target, address: c.address, fav: false, at: c.at }));
     if (st.contacts.length + add.length > MAX_CONTACTS) throw new Error(`more than ${MAX_CONTACTS} contacts after the migration`);
-    if (add.length > 0) await commit(d, st.dk, st.epoch, st.seq, [...st.contacts, ...add], st.wrapped);
+    if (add.length > 0) await commit(d, st.dk, st.epoch, st.seq, [...st.contacts, ...add], keys);
     // Read back what the server now holds and check it opens and holds every migrated contact.
-    const back = (await d.api.read()).vault;
-    if (!back) throw new Error("the vault could not be read back");
+    const snap = await d.api.read();
+    if (!snap.vault) throw new Error("the vault could not be read back");
+    const back = parseVault(snap.vault);
     await checkVault(d, back, null);
     const opened = await openVault(d, back, key);
     for (const c of legacy) {
@@ -239,73 +332,106 @@ export async function sync(d: EngineDeps, opts: SyncOptions = {}): Promise<SyncR
   return (await syncOpen(d, opts)).result;
 }
 
-async function syncOpen(d: EngineDeps, opts: SyncOptions = {}): Promise<{ result: SyncResult; st?: Open }> {
+async function syncOpen(d: EngineDeps, opts: SyncOptions = {}): Promise<{ result: SyncResult; st?: Open; keys?: Keys }> {
   const notes: SyncNote[] = [];
   const key = await d.local.device();
   if (!key) return { result: { status: "locked", notes } };
   const snap = await d.api.read();
   const active = await activeDevices(d.chain, d.wallet);
-  const cached = await d.local.cache();
-  const mine = hex(key.pub);
+  let cached = await d.local.cache();
+  const now = await stored(d, snap, cached);
+
+  // A verified deletion clears this browser's copy at once (no prompt needed for that).
+  if (now.kind === "deleted" && (!cached || cached.seq < now.t.seq || cached.contacts.length > 0)) {
+    cached = { epoch: now.t.epoch, seq: now.t.seq, dk: new Uint8Array(0), contacts: [] };
+    await d.local.saveCache(cached);
+    notes.push({ kind: "cleared" });
+  }
 
   // This device's enrollment must be on the server and valid (re-enrolled if it was dropped).
-  let recipients = snap.recipients;
-  const own = recipients.find((r) => r.pub === mine);
-  if (!own || !(await recipientValid(d.chain, d.wallet, own, active, d.chainTag))) {
+  const mine = await recipientId(key.pub);
+  let recipients = await parsedRecipients(snap.recipients ?? []);
+  const own = recipients.find((x) => x.id === mine);
+  if (!own || !(await recipientValid(d.chain, d.wallet, own.r, active, d.chainTag))) {
     // Signing the binding needs a passkey prompt: only when the user asked (the unlock button, a change).
     if (!opts.interactive) return { result: { status: "locked", notes } };
     const r = await enroll(d, key);
-    recipients = [...recipients.filter((x) => x.pub !== mine), r];
+    recipients = [...recipients.filter((x) => x.id !== mine), { r, id: mine, pub: key.pub }];
   }
   // Every key wrapped for below passed recipientValid (this device's own key included: it was
   // just checked or enrolled), so a key the server substituted or a removed device never gets DK.
-  const valid = await validRecipients(d, recipients, active);
-  valid.add(mine);
+  const keys = await validRecipients(d, recipients, active);
+  keys.set(mine, key.pub);
 
   let st: Open;
-  if (!snap.vault) {
-    // The first vault of this wallet: a new data key, wrapped for every valid device key.
-    st = await commit(d, newDataKey(), 1, 0, [], [...valid]);
-  } else {
-    await checkVault(d, snap.vault, cached);
+  if (now.kind === "vault") {
     try {
-      st = await openVault(d, snap.vault, key);
+      st = await openVault(d, now.vault, key);
     } catch (e) {
       if (e instanceof ContactsCryptoError && e.code === "no-wrap") return { result: { status: "pending", notes } };
       throw e;
     }
-    const stale = st.wrapped.filter((p) => !valid.has(p));
-    const missing = [...valid].filter((p) => !st.wrapped.includes(p));
+    const stale = st.wrapped.filter((id) => !keys.has(id));
+    const missing = [...keys.keys()].filter((id) => !st.wrapped.includes(id));
     if (stale.length > 0) {
       // A wrap is addressed to a device no longer on the wallet (or never validly enrolled): new
       // data key, new epoch, wrapped for the valid devices only.
-      st = await commit(d, newDataKey(), st.epoch + 1, st.seq, st.contacts, [...valid]);
+      st = await commit(d, newDataKey(), st.epoch + 1, st.seq, st.contacts, keys);
       notes.push({ kind: "rotated" });
     } else if (missing.length > 0) {
-      st = await commit(d, st.dk, st.epoch, st.seq, st.contacts, [...st.wrapped, ...missing]);
+      st = await commit(d, st.dk, st.epoch, st.seq, st.contacts, keys);
       notes.push({ kind: "granted", count: missing.length });
     }
+  } else if (now.kind === "v1") {
+    // The W7 vault: only a device that still holds its W7 key can open it; the others wait for it.
+    const legacy = opts.legacy ?? (await d.local.legacyDevice());
+    if (!legacy) return { result: { status: "pending", notes } };
+    let old: { dk: Uint8Array; contacts: ContactEntry[] };
+    try {
+      old = await openLegacyVault(now.vault, legacy, d.chainTag);
+    } catch (e) {
+      if (e instanceof ContactsCryptoError && e.code === "no-wrap") return { result: { status: "pending", notes } };
+      throw e;
+    }
+    // Re-wrapped with X-Wing AND rotated in one write: the v1 data key opens nothing from here on.
+    st = await commit(d, newDataKey(), now.vault.epoch + 1, now.vault.seq, old.contacts, keys);
+    old.dk.fill(0);
+    await d.local.dropLegacy();
+    notes.push({ kind: "upgraded" });
+  } else if (now.kind === "deleted") {
+    // The first vault after a deletion: a new data key at a higher epoch, the empty list.
+    st = await commit(d, newDataKey(), now.t.epoch + 1, now.t.seq, [], keys);
+  } else {
+    // Nothing stored and no deletion marker. A first vault, or the server lost the vault: then this
+    // browser's last list is written back (never silently replaced by an empty one), after the
+    // version it last saw so no device takes it for a rollback.
+    const contacts = cached?.contacts ?? [];
+    st = await commit(d, newDataKey(), (cached?.epoch ?? 0) + 1, 0, contacts, keys, (cached?.seq ?? 0) + 1);
+    if (contacts.length > 0) notes.push({ kind: "restored", count: contacts.length });
   }
 
   if (snap.legacy > 0) {
-    const m = await migrate(d, key, st);
+    const m = await migrate(d, key, st, keys);
     st = m.st;
     if (m.note) notes.push(m.note);
   }
   await d.local.saveCache({ epoch: st.epoch, seq: st.seq, dk: st.dk, contacts: st.contacts });
-  return { result: { status: "ready", contacts: st.contacts, notes, soleLocalDevice: active.length === 1 && key.kind === "local" }, st };
+  return { result: { status: "ready", contacts: st.contacts, notes, soleLocalDevice: active.length === 1 && key.kind === "local" }, st, keys };
 }
 
 /**
  * Gives this browser a device key, then syncs. `prf`: the passkey's PRF output for this wallet's
- * salt (contacts-crypto.ts prfSalt), or null when the authenticator returned none.
+ * salt (contacts-crypto.ts prfSalt), or null when the authenticator returned none. From a PRF
+ * output, the W7 key is derived too (in memory only), so a v1 vault can be upgraded from here.
  */
 export async function unlock(d: EngineDeps, prf: Uint8Array | null): Promise<SyncResult> {
-  const key = prf ? await deviceKeyFromPrf(prf, d.wallet) : await newLocalDeviceKey();
+  const legacy = prf ? await legacyDeviceKeyFromPrf(prf.slice(), d.wallet) : null;
+  const native = d.local.nativeKeysPersist ? await d.local.nativeKeysPersist() : true;
+  const key = prf ? await deviceKeyFromPrf(prf, d.wallet, { native }) : await newLocalDeviceKey({ native });
   const persisted = await d.local.saveDevice(key);
   // A random key that cannot be kept would be lost at the next visit (and its enrollment with it).
   if (!persisted && key.kind === "local") throw new ContactsUnavailable("storage", "This browser cannot keep the contacts key (private window or blocked storage)");
-  return sync(d, { interactive: true });
+  return sync(d, { interactive: true, legacy });
 }
 
 /**
@@ -314,16 +440,46 @@ export async function unlock(d: EngineDeps, prf: Uint8Array | null): Promise<Syn
  */
 export async function mutate(d: EngineDeps, change: (list: ContactEntry[]) => ContactEntry[], attempts = 3): Promise<ContactEntry[]> {
   for (let i = 0; ; i++) {
-    const { st: cur } = await syncOpen(d, { interactive: true });
-    if (!cur) throw new ContactsCryptoError("no-wrap", "this device cannot open the contacts yet");
+    const { st: cur, keys } = await syncOpen(d, { interactive: true });
+    if (!cur || !keys) throw new ContactsCryptoError("no-wrap", "this device cannot open the contacts yet");
     const next = change(cur.contacts.map((c) => ({ ...c })));
     try {
-      const st = await commit(d, cur.dk, cur.epoch, cur.seq, next, cur.wrapped);
+      const st = await commit(d, cur.dk, cur.epoch, cur.seq, next, keys);
       await d.local.saveCache({ epoch: st.epoch, seq: st.seq, dk: st.dk, contacts: st.contacts });
       return st.contacts;
     } catch (e) {
       if (!(e instanceof VaultConflict) || i + 1 >= attempts) throw e;
     }
+  }
+}
+
+/**
+ * "Delete all contacts": the owner signs a deletion at the next version, the server replaces the
+ * vault with it and drops every device enrollment and any plaintext record; this browser's copy
+ * and W7 key are cleared. Needs no device key (a browser that never opened the list can delete it).
+ */
+export async function deleteAll(d: EngineDeps, attempts = 3): Promise<void> {
+  for (let i = 0; ; i++) {
+    const snap = await d.api.read();
+    const cached = await d.local.cache();
+    const now = await stored(d, snap, cached);
+    const prevSeq = now.kind === "vault" || now.kind === "v1" ? now.vault.seq : now.kind === "deleted" ? now.t.seq : 0;
+    const prevEpoch = now.kind === "vault" || now.kind === "v1" ? now.vault.epoch : now.kind === "deleted" ? now.t.epoch : 0;
+    const seq = Math.max(prevSeq, cached?.seq ?? 0) + 1;
+    const epoch = Math.max(prevEpoch, cached?.epoch ?? 0);
+    const nonce = await d.api.nonce();
+    const at = d.now();
+    const message = deleteAllMessage({ chainTag: d.chainTag, wallet: d.wallet, seq, epoch, at, nonce });
+    const t: Tombstone = { v: "deleted", wallet: d.wallet.toBase58(), seq, epoch, at, nonce, message: toBase64Url(message), proof: await d.signer.prove(message) };
+    try {
+      await d.api.deleteAll(t, prevSeq);
+    } catch (e) {
+      if (!(e instanceof VaultConflict) || i + 1 >= attempts) throw e;
+      continue;
+    }
+    await d.local.saveCache({ epoch, seq, dk: new Uint8Array(0), contacts: [] });
+    await d.local.dropLegacy();
+    return;
   }
 }
 

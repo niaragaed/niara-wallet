@@ -1,6 +1,6 @@
 # Browser compatibility
 
-Status: W7 task E, December 2026. TESTNET ONLY.
+Status: W7 task E, updated in W7c (native ML-KEM, measured 2026-12-08), December 2026. TESTNET ONLY.
 
 The goal is that the site runs on any device and browser. Where a browser lacks a feature, the
 app keeps working with less: **payments never depend on contacts, sharing or PRF**. This page
@@ -20,6 +20,7 @@ the sources in §4; where the sources disagree, the row says so.
 | **WebAuthn** (`navigator.credentials`, passkeys) | Creating and signing for the wallet (`passkey.ts`) | Chrome 67, Firefox 60, Safari 13; synced passkeys need recent OS (iOS 16+, macOS 13+, Android 9+) | The wallet cannot be created or used on that browser (`PasskeyError("unsupported-browser")`; Onboarding explains it for a wrong host). Charge pages (`/c/…`) still offer "connect another wallet" and a Solana Pay QR, so a payer is never stuck. Contacts show `contacts-disabled` with reason `webauthn`. |
 | **WebAuthn PRF extension** | Root of the contacts device key (`docs/contacts-e2e-design.md` §2) | Varies by authenticator, not only by browser: Chrome with Google Password Manager passkeys and with security keys; Windows Hello only from the Feb 2026 Windows update (24H2/25H2); Safari 18+ with iCloud Keychain passkeys (reports differ for security keys and the cross-device QR flow); Firefox: reports differ | Feature-detected per prompt: no PRF output means a random, **non-extractable** ECDH key kept in IndexedDB (kind `local`). Contacts work the same; the difference is that a new browser on the same passkey cannot open the list by itself and waits for a grant (`contacts-pending`). `getClientCapabilities()` is read only as a hint. |
 | **WebCrypto** (`crypto.subtle`: AES-GCM, ECDH P-256, HKDF, SHA-256) | Contacts encryption, the local cache, the charge session key (`charge-session-key.ts`), joining a device (`JoinScreen.tsx`) | All current engines; needs a **secure context** (HTTPS or localhost), like WebAuthn, so in practice a browser that can use passkeys has it | Contacts disabled with reason `webcrypto`. Transfers are signed by the passkey and encoded with `@noble` code, not `crypto.subtle`. |
+| **Native ML-KEM** (`SubtleCrypto.supports()` and `MLKEM768-X25519` with `encapsulateBits` / `decapsulateBits`, WICG "Modern Algorithms in the Web Cryptography API", a Community Group draft, not a W3C standard) | The contacts device keys (X-Wing, W7c, `contacts-kem.ts`) as non-extractable `CryptoKey`s, **only where the engine can also store them in IndexedDB** | Chromium 159 implements it and matches the JS answers, **but cannot store its keys**: IndexedDB and `structuredClone` give an ML-KEM `CryptoKey` back as `null` (measured, §3), so Chromium uses it for encapsulation only. Firefox 159 and the WebKit build here: absent (no `supports()`) | The pure-JS X-Wing (`@noble/post-quantum` 0.7.1, the same bytes; not independently audited): the key is a 32-byte seed sealed with AES-256-GCM under a non-extractable key in IndexedDB. Contacts work the same, post-quantum on both paths. The native path is used only after a known-answer check against the JS one, and for a stored key only after a store-and-read-back check (`nativeKemKeysPersist`, `contacts-local.ts`). |
 | **IndexedDB** with stored `CryptoKey` objects | Contacts device key and encrypted cache (`niara-wallet-contacts`), charge session key (`niara-wallet`) | All current engines. Storing a **non-extractable** ECDH key was historically refused by Firefox (DataCloneError, Mozilla bugs 1133698, 1434898); Firefox 159 and WebKit store it and give it back usable (measured, §3). Private modes: Firefox supports IndexedDB in private browsing (encrypted, gone at the end of the session); Safari private windows keep it for the session. | `indexedDB.open` fails: contacts disabled with reason `indexeddb`. Storing the key fails (`DataCloneError` or quota): the key lives in memory for this page only (`contacts-local.ts`); the page still works, a reload asks again. |
 | **Web Share API with files** (`navigator.share`, `canShare({files})`) | Sharing the receipt PNG (`receipt-image.ts`) | Safari 15+ (iOS and macOS), Chrome on Android, Chrome/Edge on Windows and ChromeOS; not Firefox desktop, not Chrome on Linux | Download through `<a download>` on an object URL (`shareOrDownload` returns `"downloaded"`). The user closing the share sheet is `"cancelled"`, not an error. |
 | **Canvas 2D + `toBlob`** | Drawing the receipt PNG; the QR scanner reads camera frames | All current engines | The receipt button shows the error text; the receipt page itself is HTML and readable. |
@@ -65,15 +66,20 @@ run there.
 AES-GCM; a **non-extractable** ECDH key and AES key stored in IndexedDB, read back after the
 database is closed and reopened, still non-extractable and still usable; BigInt with 64-bit
 `DataView`; `Intl.Collator` ignoring accents and case. It records WebAuthn, PRF (as
-`getClientCapabilities` reports it) and Web Share with files.
+`getClientCapabilities` reports it) and Web Share with files. Since W7c it also runs the app's
+pinned pure-JS X-Wing (`@noble/post-quantum` 0.7.1) against known answers computed in Node
+(required), and records native `MLKEM768-X25519` (`SubtleCrypto.supports`): where offered, the
+native key must give the same answers and be non-extractable; whether it survives IndexedDB is
+recorded (`nativeIdbPersist`).
 
 Results on this machine (Ubuntu 26.04, WSL2, Playwright 1.65.1, December 2026):
 
 | Engine | Specs | Required checks | Recorded |
 | --- | --- | --- | --- |
 | Chromium (Playwright build) | all, passed | all pass | WebAuthn yes; PRF reported `true`; Web Share with files no (Linux) |
-| Firefox 159 | 5 of 5 passed (compat, language ×3, receipt PNG) | all pass, **including the non-extractable ECDH key in IndexedDB** (the old Firefox refusal no longer applies) | WebAuthn yes; PRF reported `true`; Web Share with files no |
-| WebKit (Safari 27.2 engine, Linux WPE build) | 4 passed, 1 skipped (see below) | all pass | WebAuthn **no** in this build (the app would show contacts disabled with reason `webauthn`; real Safari has WebAuthn); PRF absent; Web Share with files no |
+| Chromium 159.0.8154.6, W7c re-run | compat 2/2, wallet 1/1 (4.0 min, with export and delete-all), multi-device 2/2, language + receipt PNG 4/4 | all pass, JS X-Wing known answers included | native `MLKEM768-X25519`: **yes**, same public key and shared secret as the JS path, private keys non-extractable; **`nativeIdbPersist: false`**: the key written to IndexedDB reads back as `null` (also through `structuredClone`, for private, public and extractable ML-KEM keys alike; ECDH keys read back fine). The app therefore keeps Chromium device keys on the JS path (`js:sealed`) and uses the native code for encapsulation only |
+| Firefox 159 | 5 of 5 passed (compat, language ×3, receipt PNG); W7c re-run: 6 of 6 (the X-Wing test added), JS X-Wing known answers pass, no native ML-KEM (`supports()` absent) | all pass, **including the non-extractable ECDH key in IndexedDB** (the old Firefox refusal no longer applies) | WebAuthn yes; PRF reported `true`; Web Share with files no |
+| WebKit (Safari 27.2 engine, Linux WPE build) | 4 passed, 1 skipped (see below); W7c re-run: 5 passed, 1 skipped, JS X-Wing known answers pass, no native ML-KEM | all pass | WebAuthn **no** in this build (the app would show contacts disabled with reason `webauthn`; real Safari has WebAuthn); PRF absent; Web Share with files no |
 
 The charge-link spec was also tried in Firefox and WebKit: it stops at its first step, creating the
 owner's wallet, with "CDP session is only available in Chromium", as expected.

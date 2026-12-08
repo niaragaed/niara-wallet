@@ -116,6 +116,9 @@ export const en = {
     legacyKept: "Some contacts are still stored the old way on the server; moving them will be tried again next time.",
     checkFailed: "The contact list from the server failed its check (signature or encryption) and was not shown. Nothing was changed.",
     pending: "Contacts are not available on this device yet.",
+    upgraded: "Your contacts now use post-quantum encryption, under a new key.",
+    cleared: "Your contacts were deleted on another of your devices, so the copy on this device was removed too.",
+    restored: (n: number) => `Niara's server had lost your contacts; the ${n} ${n === 1 ? "contact" : "contacts"} kept on this device ${n === 1 ? "was" : "were"} saved again.`,
   },
   cards: {
     title: "Cards",

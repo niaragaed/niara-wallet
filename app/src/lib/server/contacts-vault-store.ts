@@ -1,6 +1,8 @@
 // The encrypted contacts (docs/contacts-e2e-design.md) in the app's Upstash store, with NO expiry:
-//   niara-wallet:contacts-vault:<wallet>        string: Vault JSON (ciphertext and wraps, owner-signed)
-//   niara-wallet:contacts-recipients:<wallet>   hash: device public key (hex) -> Recipient JSON
+//   niara-wallet:contacts-vault:<wallet>        string: Vault JSON (ciphertext and wraps, owner-signed),
+//                                               or the owner-signed tombstone of "Delete all contacts"
+//   niara-wallet:contacts-recipients:<wallet>   hash: recipient id (SHA-256 of the device's X-Wing
+//                                               public key, hex) -> Recipient JSON
 //   niara-wallet:contacts:<wallet>              the pre-W7 plaintext hash (charge-store.ts): read for
 //                                               migration, then deleted with DEL
 // Without Upstash, this instance's memory is used (local development and tests).
@@ -49,12 +51,22 @@ export async function putVaultIf(wallet: string, prevSeq: number, json: string, 
 }
 
 export async function listRecipientsRaw(wallet: string): Promise<string[]> {
-  const all = await kv(["HGETALL", recipientsKey(wallet)]);
-  if (all) return Array.isArray(all.result) ? all.result.filter((_, i) => i % 2 === 1).map(String) : [];
-  return [...(memRecipients.get(wallet)?.values() ?? [])];
+  return (await listRecipientEntries(wallet)).map(([, json]) => json);
 }
 
-/** Stores (or replaces) one device key's enrollment. false when the wallet already has `max` others. */
+/** Every stored enrollment as [field, JSON] (the field is what deleteRecipients takes). */
+export async function listRecipientEntries(wallet: string): Promise<[string, string][]> {
+  const all = await kv(["HGETALL", recipientsKey(wallet)]);
+  if (all) {
+    const flat = Array.isArray(all.result) ? all.result.map(String) : [];
+    const out: [string, string][] = [];
+    for (let i = 0; i + 1 < flat.length; i += 2) out.push([flat[i]!, flat[i + 1]!]);
+    return out;
+  }
+  return [...(memRecipients.get(wallet)?.entries() ?? [])];
+}
+
+/** Stores (or replaces) one device key's enrollment under its recipient id. false when the wallet already has `max` others. */
 export async function saveRecipient(wallet: string, pub: string, json: string, max: number): Promise<boolean> {
   const key = recipientsKey(wallet);
   const exists = await kv(["HEXISTS", key, pub]);
@@ -70,7 +82,13 @@ export async function saveRecipient(wallet: string, pub: string, json: string, m
   return true;
 }
 
-/** Deletes the enrollments of these device public keys. */
+/** Deletes every enrollment of the wallet: exactly `DEL niara-wallet:contacts-recipients:<wallet>`. */
+export async function deleteAllRecipients(wallet: string): Promise<void> {
+  if (await kv(["DEL", recipientsKey(wallet)])) return;
+  memRecipients.delete(wallet);
+}
+
+/** Deletes the enrollments stored under these fields (recipient ids). */
 export async function deleteRecipients(wallet: string, pubs: readonly string[]): Promise<void> {
   if (pubs.length === 0) return;
   if (await kv(["HDEL", recipientsKey(wallet), ...pubs])) return;

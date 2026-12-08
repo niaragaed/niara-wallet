@@ -2,20 +2,40 @@
 // so it is tested with a fake chain. The server never sees a key or a contact: it stores the
 // owner-signed ciphertext vault and the device enrollments, and checks every write's owner
 // signature against the wallet's on-chain device keys, as for any other owner record.
+//
+// W7c: only vault v2 (X-Wing wraps, algorithm ids) and v3 enrollments (X-Wing public keys) are
+// accepted. A stored W7 vault (v1) is still served so a device can upgrade it, and the vault that
+// replaces it must move to a higher epoch (a new data key). W7 enrollments (P-256) are pruned.
 import "server-only";
 import { PublicKey } from "@solana/web3.js";
-import { toBase64Url } from "../bytes.ts";
+import { fromBase64Url, toBase64Url } from "../bytes.ts";
 import { ChargeError, CHARGE_CLOCK_SKEW_SEC, parseKey } from "../charges.ts";
-import { activeDevices, deviceKeys, parseProof, verifyWriteProof } from "../charge-verify.ts";
+import { activeDevices, parseProof, verifyWriteProof } from "../charge-verify.ts";
 import { hex } from "../bytes.ts";
 import { DEVNET_CHAIN_TAG } from "../niara.ts";
-import { ContactsCryptoError, MAX_RECIPIENTS, legacyDeleteMessage, parseRecipient, parseVault, recipientMessage, vaultMessage, type Recipient, type Vault } from "../contacts-crypto.ts";
+import {
+  ContactsCryptoError,
+  MAX_RECIPIENTS,
+  deleteAllMessage,
+  legacyDeleteMessage,
+  parseLegacyVault,
+  parseRecipient,
+  parseTombstone,
+  parseVault,
+  recipientId,
+  recipientMessage,
+  vaultMessage,
+  type LegacyVault,
+  type Recipient,
+  type Tombstone,
+  type Vault,
+} from "../contacts-crypto.ts";
 import { consumeNonce } from "./charge-store.ts";
-import { deleteLegacyHash, deleteRecipients, getVaultRaw, legacyCount, listRecipientsRaw, putVaultIf, saveRecipient } from "./contacts-vault-store.ts";
+import { deleteAllRecipients, deleteLegacyHash, deleteRecipients, getVaultRaw, legacyCount, listRecipientEntries, putVaultIf, saveRecipient } from "./contacts-vault-store.ts";
 import type { ApiResult, Deps } from "./charges-api.ts";
 
-/** Request body limit of this route: a full vault (200 contacts, base64url) and its proof. */
-export const VAULT_BODY_BYTES = 160 * 1024;
+/** Request body limit of this route: a full vault (200 contacts, base64url, 32 X-Wing wraps) and its proof. */
+export const VAULT_BODY_BYTES = 256 * 1024;
 
 const ok = (body: Record<string, unknown>, ownerWallet?: string): ApiResult => ({ status: 200, body: { ok: true, ...body }, ownerWallet });
 const fail = (status: number, code: string, error: string): ApiResult => ({ status, body: { ok: false, code, error } });
@@ -35,39 +55,56 @@ const asCharge = <T>(fn: () => T): T => {
   }
 };
 
-const seqOf = (raw: string) => {
+/** The version and epoch of what is stored (a v2 vault, a W7 vault or a tombstone). */
+const head = (raw: string): { v: unknown; seq: number; epoch: number } => {
   try {
-    const s = (JSON.parse(raw) as { seq?: unknown }).seq;
-    return typeof s === "number" ? s : 0;
+    const o = JSON.parse(raw) as { v?: unknown; seq?: unknown; epoch?: unknown };
+    return { v: o.v, seq: typeof o.seq === "number" ? o.seq : 0, epoch: typeof o.epoch === "number" ? o.epoch : 0 };
   } catch {
-    return 0;
+    return { v: null, seq: 0, epoch: 0 };
   }
 };
+const seqOf = (raw: string) => head(raw).seq;
 
-function storedRecipients(raws: readonly string[]): Recipient[] {
-  const out: Recipient[] = [];
-  for (const raw of raws) {
-    try {
-      out.push(parseRecipient(JSON.parse(raw)));
-    } catch {
-      // skip a malformed record: readers would refuse it anyway
-    }
-  }
-  return out;
+/** `seq` follows the stored version by one; with nothing stored (prevSeq 0) any version from 1 (a device restoring its copy continues after what it saw). */
+function checkSeq(seq: number, prevSeq: unknown): number {
+  if (typeof prevSeq !== "number" || !Number.isSafeInteger(prevSeq) || prevSeq < 0) throw new ChargeError("prevSeq: the stored version");
+  if (prevSeq === 0 ? seq < 1 : seq !== prevSeq + 1) throw new ChargeError("seq: the vault must be the stored version plus one");
+  return prevSeq;
 }
 
-/** The session wallet's vault (or null), its device enrollments, and how many plaintext records are left. */
+/** Enrollments that parse as v3 and belong to a device on the wallet now. */
+async function currentRecipients(wallet: string): Promise<{ keep: Recipient[]; drop: string[] }> {
+  const keep: Recipient[] = [];
+  const drop: string[] = [];
+  for (const [field, raw] of await listRecipientEntries(wallet)) {
+    try {
+      keep.push(parseRecipient(JSON.parse(raw)));
+    } catch {
+      drop.push(field); // a W7 (P-256) or malformed record: readers refuse it anyway
+    }
+  }
+  return { keep, drop };
+}
+
+/** The session wallet's vault (v2), or the W7 vault still to upgrade, or the deletion marker; its device enrollments; how many plaintext records are left. */
 export async function vaultFor(wallet: string): Promise<ApiResult> {
   const raw = await getVaultRaw(wallet);
   let vault: Vault | null = null;
+  let v1: LegacyVault | null = null;
+  let deleted: Tombstone | null = null;
   if (raw) {
+    const v = head(raw).v;
     try {
-      vault = parseVault(JSON.parse(raw));
+      const o = JSON.parse(raw) as unknown;
+      if (v === 2) vault = parseVault(o);
+      else if (v === 1) v1 = parseLegacyVault(o);
+      else if (v === "deleted") deleted = parseTombstone(o);
     } catch {
-      vault = null;
+      // unreadable: served as nothing (a device then writes its own copy back, contacts-engine.ts)
     }
   }
-  return ok({ vault, recipients: storedRecipients(await listRecipientsRaw(wallet)), legacy: await legacyCount(wallet) });
+  return ok({ vault, v1, deleted, recipients: (await currentRecipients(wallet)).keep, legacy: await legacyCount(wallet) });
 }
 
 async function ownerProof(deps: Deps, wallet: PublicKey, message: Uint8Array, body: Record<string, unknown>, at: number, allowSession = true) {
@@ -80,53 +117,63 @@ async function ownerProof(deps: Deps, wallet: PublicKey, message: Uint8Array, bo
   return { proof, signer };
 }
 
+/** Drops enrollments of devices no longer on the wallet, and any that is not v3. */
+async function pruneRecipients(deps: Deps, wallet: PublicKey): Promise<void> {
+  const active = new Set((await activeDevices(deps.connection, wallet)).map((k) => hex(k.pubkey)));
+  const { keep, drop } = await currentRecipients(wallet.toBase58());
+  const gone = await Promise.all(keep.filter((r) => !active.has(r.device)).map((r) => recipientId(fromBase64Url(r.pub))));
+  await deleteRecipients(wallet.toBase58(), [...drop, ...gone]);
+}
+
 /**
- * Stores a new vault version: owner-signed over its ciphertext, at exactly the stored `seq + 1`
- * (`prevSeq` must be the stored seq, 0 for the first), never at a lower epoch. Enrollments of
- * devices no longer on the wallet are dropped.
+ * Stores a new vault version: v2 only (unknown algorithm ids refused), owner-signed over its
+ * ciphertext, at exactly the stored `seq + 1` (`prevSeq` must be the stored seq, 0 for none), never
+ * at a lower epoch; replacing a W7 vault or a deletion needs a higher epoch (a new data key).
+ * Enrollments of devices no longer on the wallet, and W7 enrollments, are dropped.
  */
 export async function writeVault(deps: Deps, body: Record<string, unknown>): Promise<ApiResult> {
   const wallet = parseKey(body.wallet, "wallet");
   const vault = asCharge(() => parseVault(body.vault));
   if (vault.wallet !== wallet.toBase58()) throw new ChargeError("the vault names another wallet");
-  const prevSeq = body.prevSeq;
-  if (typeof prevSeq !== "number" || !Number.isSafeInteger(prevSeq) || prevSeq < 0 || vault.seq !== prevSeq + 1) throw new ChargeError("seq: the vault must be the stored version plus one");
+  const prevSeq = checkSeq(vault.seq, body.prevSeq);
   const at = signedAt(deps, vault.at);
   const message = await vaultMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, epoch: vault.epoch, seq: vault.seq, wraps: vault.wraps, box: vault.box, at, nonce: vault.nonce });
   if (vault.message !== toBase64Url(message)) throw new ChargeError("the vault does not match what was signed");
   const { proof } = await ownerProof(deps, wallet, message, { proof: vault.proof, nonce: vault.nonce }, at);
   const result = await putVaultIf(wallet.toBase58(), prevSeq, JSON.stringify(vault), seqOf, (raw) => {
-    const cur = raw ? (JSON.parse(raw) as { epoch?: number }).epoch ?? 0 : 0;
-    if (vault.epoch < cur) throw new ChargeError("epoch: a vault never goes back to an older data key");
+    if (!raw) return;
+    const cur = head(raw);
+    if (vault.epoch < cur.epoch) throw new ChargeError("epoch: a vault never goes back to an older data key");
+    if (cur.v !== 2 && vault.epoch <= cur.epoch) throw new ChargeError("epoch: the vault after a W7 vault or a deletion uses a new data key");
   });
   if (result === "busy") return fail(409, "busy", "Another write is in progress; try again");
   if (result === "conflict") return fail(409, "conflict", "The contacts changed on another device; try again");
-  // Device keys of devices removed from the wallet are dropped (their wraps went with the rotation).
-  const active = new Set((await deviceKeys(deps.connection, wallet)).map(hex));
-  const gone = storedRecipients(await listRecipientsRaw(wallet.toBase58())).filter((r) => !active.has(r.device));
-  await deleteRecipients(wallet.toBase58(), gone.map((r) => r.pub));
+  await pruneRecipients(deps, wallet);
   return ok({ seq: vault.seq }, proof.kind === "passkey" ? wallet.toBase58() : undefined);
 }
 
 /**
- * A device enrolls its own contacts key (the binding, W7b): a WebAuthn assertion of that device's
- * passkey (no session key) over the key and the passkey's credential id hash, both matching a device
- * on the wallet now. Readers check the same again before wrapping (contacts-crypto.ts recipientValid):
- * this check only keeps junk out of the store, it is not what the security rests on.
+ * A device enrolls its own contacts key (the binding, W7b; v3 in W7c): a WebAuthn assertion of that
+ * device's passkey (no session key) over its X-Wing public key and the passkey's credential id hash,
+ * both matching a device on the wallet now. Readers check the same again before wrapping
+ * (contacts-crypto.ts recipientValid): this check only keeps junk out of the store, it is not what
+ * the security rests on.
  */
 export async function writeRecipient(deps: Deps, body: Record<string, unknown>): Promise<ApiResult> {
   const wallet = parseKey(body.wallet, "wallet");
   const r = asCharge(() => parseRecipient(body.recipient));
   const at = signedAt(deps, r.at);
-  const message = asCharge(() => recipientMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, device: r.device, cred: r.cred, pub: r.pub, kind: r.kind, at, nonce: r.nonce }));
+  const message = asCharge(() => recipientMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, device: r.device, cred: r.cred, alg: r.alg, pub: r.pub, kind: r.kind, at, nonce: r.nonce }));
   if (r.message !== toBase64Url(message)) throw new ChargeError("the enrollment does not match what was signed");
   const { proof, signer } = await ownerProof(deps, wallet, message, { proof: r.proof, nonce: r.nonce }, at, false);
   if (signer.kind !== "owner" || signer.passkey !== r.device) throw new ChargeError("a device enrolls only its own key");
   const device = (await activeDevices(deps.connection, wallet)).find((k) => hex(k.pubkey) === r.device);
   if (!device) throw new ChargeError("this device is not on the wallet");
   if (hex(device.credentialIdHash) !== r.cred) throw new ChargeError("the credential does not match this device's passkey on-chain");
-  if (!(await saveRecipient(wallet.toBase58(), r.pub, JSON.stringify(r), MAX_RECIPIENTS))) return fail(409, "too-many", `At most ${MAX_RECIPIENTS} device keys`);
-  return ok({ recipient: r.pub }, proof.kind === "passkey" ? wallet.toBase58() : undefined);
+  await pruneRecipients(deps, wallet);
+  const id = await recipientId(fromBase64Url(r.pub));
+  if (!(await saveRecipient(wallet.toBase58(), id, JSON.stringify(r), MAX_RECIPIENTS))) return fail(409, "too-many", `At most ${MAX_RECIPIENTS} device keys`);
+  return ok({ recipient: id }, proof.kind === "passkey" ? wallet.toBase58() : undefined);
 }
 
 /**
@@ -142,16 +189,42 @@ export async function deleteLegacy(deps: Deps, body: Record<string, unknown>): P
   if (typeof body.nonce !== "string") throw new ChargeError("nonce: missing");
   const message = legacyDeleteMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, seq, at, nonce: body.nonce });
   const raw = await getVaultRaw(wallet.toBase58());
-  if (!raw || seqOf(raw) < seq) return fail(409, "no-vault", "The encrypted contacts are not stored yet; the plaintext ones are kept");
+  if (!raw || head(raw).v !== 2 || seqOf(raw) < seq) return fail(409, "no-vault", "The encrypted contacts are not stored yet; the plaintext ones are kept");
   const { proof } = await ownerProof(deps, wallet, message, body, at);
   const deleted = await deleteLegacyHash(wallet.toBase58());
   return ok({ deleted }, proof.kind === "passkey" ? wallet.toBase58() : undefined);
 }
 
-/** POST /api/charges/contacts-vault { action: "vault" | "recipient" | "delete-legacy", ... }. */
+/**
+ * "Delete all contacts": an owner-signed tombstone replaces the stored vault (at the stored seq + 1,
+ * never at a lower epoch), then every enrollment (`DEL niara-wallet:contacts-recipients:<wallet>`)
+ * and any plaintext record (`DEL niara-wallet:contacts:<wallet>`) are deleted. What stays is the
+ * tombstone: wallet, version, epoch, time, nonce and the signature, no ciphertext and no key.
+ */
+export async function deleteAll(deps: Deps, body: Record<string, unknown>): Promise<ApiResult> {
+  const wallet = parseKey(body.wallet, "wallet");
+  const t = asCharge(() => parseTombstone(body.tombstone));
+  if (t.wallet !== wallet.toBase58()) throw new ChargeError("the deletion names another wallet");
+  const prevSeq = checkSeq(t.seq, body.prevSeq);
+  const at = signedAt(deps, t.at);
+  const message = deleteAllMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, seq: t.seq, epoch: t.epoch, at, nonce: t.nonce });
+  if (t.message !== toBase64Url(message)) throw new ChargeError("the deletion does not match what was signed");
+  const { proof } = await ownerProof(deps, wallet, message, { proof: t.proof, nonce: t.nonce }, at);
+  const result = await putVaultIf(wallet.toBase58(), prevSeq, JSON.stringify(t), seqOf, (raw) => {
+    if (raw && t.epoch < head(raw).epoch) throw new ChargeError("epoch: the deletion names an older data key than the stored one");
+  });
+  if (result === "busy") return fail(409, "busy", "Another write is in progress; try again");
+  if (result === "conflict") return fail(409, "conflict", "The contacts changed on another device; try again");
+  await deleteAllRecipients(wallet.toBase58());
+  const legacy = await deleteLegacyHash(wallet.toBase58());
+  return ok({ seq: t.seq, legacy }, proof.kind === "passkey" ? wallet.toBase58() : undefined);
+}
+
+/** POST /api/charges/contacts-vault { action: "vault" | "recipient" | "delete-legacy" | "delete-all", ... }. */
 export function vaultAction(deps: Deps, body: Record<string, unknown>): Promise<ApiResult> {
   if (body.action === "vault") return writeVault(deps, body);
   if (body.action === "recipient") return writeRecipient(deps, body);
   if (body.action === "delete-legacy") return deleteLegacy(deps, body);
-  return Promise.resolve(fail(400, "bad-request", "action must be vault, recipient or delete-legacy"));
+  if (body.action === "delete-all") return deleteAll(deps, body);
+  return Promise.resolve(fail(400, "bad-request", "action must be vault, recipient, delete-legacy or delete-all"));
 }

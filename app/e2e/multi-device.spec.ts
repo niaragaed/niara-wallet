@@ -42,7 +42,7 @@ async function contactsKeyKind(p: Page): Promise<string[]> {
         const req = indexedDB.open("niara-wallet-contacts");
         req.onsuccess = () => {
           const get = req.result.transaction("device").objectStore("device").getAll();
-          get.onsuccess = () => resolve(get.result.map((r: { kind: string; privateKey: CryptoKey }) => `${r.kind}:${r.privateKey.extractable}`));
+          get.onsuccess = () => resolve(get.result.map((r: { v?: number; kind: string; secret?: { kind: string; key?: CryptoKey }; privateKey?: CryptoKey }) => (r.v === 3 ? `${r.kind}:${r.secret!.kind}:${r.secret!.kind === "native" ? r.secret!.key!.extractable : "sealed"}` : `w7:${r.kind}:${r.privateKey?.extractable}`)));
         };
       }),
   );
@@ -198,6 +198,12 @@ test("1 device by default; 2 devices chosen at creation; daily single-device all
 test("removing a device keeps the open charges it created payable, ends its charges session and re-keys the contacts", async ({ browser }) => {
   const ctxA = await browser.newContext();
   const ctxB = await browser.newContext();
+  // W7c: B plays a browser without native MLKEM768-X25519 (no SubtleCrypto.supports), so it runs
+  // every X-Wing operation in JS, while A encapsulates natively (Chromium 159; its own key is kept
+  // JS-side because Chromium cannot store a native ML-KEM key): the two must share the contacts.
+  await ctxB.addInitScript(() => {
+    Object.defineProperty(SubtleCrypto, "supports", { value: undefined, configurable: true });
+  });
   const a = await ctxA.newPage();
   const b = await ctxB.newPage();
   await withAuthenticator(ctxA, a, { prf: true });
@@ -232,7 +238,7 @@ test("removing a device keeps the open charges it created payable, ends its char
   await a.goto("/pay?tab=contacts");
   await a.getByTestId("contacts-unlock").click();
   await expect(a.getByTestId("contacts-status")).toHaveAttribute("data-status", "ready", { timeout: 60_000 });
-  expect(await contactsKeyKind(a)).toEqual(["prf:false"]);
+  expect(await contactsKeyKind(a)).toEqual([expect.stringMatching(/^prf:(native:false|js:sealed)$/)]);
   // W7b: two devices, and A's key comes from its passkey (PRF): no single-device notice.
   await expect(a.getByTestId("contacts-single-device")).toHaveCount(0);
   await a.getByTestId("contact-add-open").click();
@@ -243,7 +249,7 @@ test("removing a device keeps the open charges it created payable, ends its char
   await b.goto("/pay?tab=contacts");
   await b.getByTestId("contacts-unlock").click();
   await expect(b.getByTestId("contacts-pending")).toBeVisible({ timeout: 60_000 });
-  expect(await contactsKeyKind(b)).toEqual(["local:false"]);
+  expect(await contactsKeyKind(b)).toEqual(["local:js:sealed"]); // W7c: B plays a browser without native ML-KEM
   await a.reload();
   await expect(a.getByTestId("contacts-note-granted")).toBeVisible({ timeout: 60_000 });
   await b.reload();

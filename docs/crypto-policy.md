@@ -45,19 +45,21 @@ those dates for confidentiality, because harvested data does not expire.
 
 | Item | Algorithm | Key lives | Protects | Retention | Class | Status |
 |---|---|---|---|---|---|---|
-| Contact list box | AES-256-GCM under a random 256-bit data key, padded to 1 KiB | data key only on the owner's devices | names, addresses, payment keys, favourites | until replaced or deleted | C-long | OK |
-| Device wraps of the data key | W7: ephemeral ECDH P-256 + HKDF-SHA-256 + AES-256-GCM | device key: IndexedDB (non-extractable) or derived from the passkey's PRF output | the data key | as long as the vault | **C-long** | **Harvest-now risk in W7** (classical ECDH): replaced by X-Wing in W7c task B |
-| Device-key binding | WebAuthn ES256 assertion over the device's public key(s) | the passkey | which keys may receive the data key | as long as the enrollment | S | OK (forgery risk only) |
+| Contact list box | AES-256-GCM (`A256GCM`) under a random 256-bit data key, padded to 1 KiB | data key only on the owner's devices | names, addresses, payment keys, favourites | until replaced or deleted | C-long | OK |
+| Device wraps of the data key | **X-Wing** (ML-KEM-768 + X25519, `XWING768-HKDF256-A256GCM`): encapsulation + HKDF-SHA-256 (salt: SHA-256 of ciphertext and public key; info: algorithm, chain, wallet, epoch, recipient) + AES-256-GCM. Native WebCrypto `MLKEM768-X25519` when `SubtleCrypto.supports()` says so and a known-answer check passes, else `@noble/post-quantum` (§6). | device key: a non-extractable `CryptoKey` in IndexedDB (native, only where the engine can store one: Chromium 159 cannot, `docs/compatibility.md`), or the 32-byte X-Wing seed sealed with AES-256-GCM under a non-extractable key (JS); PRF devices re-derive it from the passkey | the data key | as long as the vault | C-long | **OK since W7c task B.** The W7 P-256 wraps are upgraded at the next unlock and the data key rotated in the same write (`docs/contacts-e2e-design.md` §9) |
+| Device-key binding (v3) | WebAuthn ES256 assertion over the device's **whole** X-Wing public key (ML-KEM-768 half and X25519 half) and its algorithm id | the passkey | which keys may receive the data key | as long as the enrollment | S | OK (forgery risk only) |
 | Vault signature | owner WriteProof: WebAuthn ES256, or the session key (ECDSA P-256) with its delegation | passkey / IndexedDB | integrity of the ciphertext | as long as the vault | S | OK |
 | Local cache | AES-256-GCM under a non-extractable key (IndexedDB) | this browser | the list, the data key | until replaced | C-long, on the device | OK |
+| "Delete all contacts" tombstone | owner WriteProof (ES256 or session key) over version, epoch, time, nonce | — | that the owner deleted the list (no rollback, no restore over it) | until the next vault | S | OK: holds no ciphertext and no key |
+| "Export contacts" file | none: decrypted JSON, made on the device and saved by the browser | — | the list, in the user's hands | the user decides | user-held | by design (user autonomy); the app says anyone with the file can read it |
 | Legacy plaintext contacts (`niara-wallet:contacts:<wallet>`) | none (owner-signed JSON) | — | names, targets | **no TTL**, deleted after migration | C-long | **Plaintext** until each owner opens contacts once |
 
 ### 3.2 Server data at rest (Upstash; in memory only in development and the e2e tests)
 
 | Key | Value | Encrypted? | Retention | Class |
 |---|---|---|---|---|
-| `niara-wallet:contacts-vault:<wallet>` | the vault (ciphertext, wraps, signature) | yes (§3.1) | until replaced or deleted | C-long |
-| `niara-wallet:contacts-recipients:<wallet>` | device public keys, credential id hashes, kinds, enrollment times, signatures | public keys; no secrets | until the device is removed | Public (metadata: how many devices, when) |
+| `niara-wallet:contacts-vault:<wallet>` | the vault v2 (ciphertext, X-Wing wraps, algorithm ids, signature); a W7 vault v1 until its owner unlocks once; after "Delete all contacts", the signed tombstone | yes (§3.1) | until replaced or deleted | C-long |
+| `niara-wallet:contacts-recipients:<wallet>` | v3 enrollments: X-Wing public keys, credential id hashes, kinds, enrollment times, signatures (W7b P-256 records are pruned on the next write) | public keys; no secrets | until the device is removed or all contacts are deleted | Public (metadata: how many devices, when) |
 | `niara-wallet:contacts:<wallet>` | legacy plaintext contacts | **no** | no TTL; deleted after migration | C-long |
 | `niara-wallet:charges:<wallet>` | each charge's reference, wallet, **label and message**, listing time | **no** | **no TTL** | C-long. The label and message are shown to the payer on `/c/<reference>`, so they are semi-public by purpose; the server still keeps them in plaintext indefinitely |
 | `niara-wallet:charge:<reference>` | the wallet that owns the charge | no | no TTL | Public-ish (also derivable from the chain) |
@@ -113,7 +115,7 @@ integrity rests on ES256 and Ed25519 signatures (class S).
 
 | Area | Today | Plan | Trigger |
 |---|---|---|---|
-| Contacts device wraps | ECDH P-256 (W7) | **X-Wing (ML-KEM-768 + X25519), W7c task B**, then rotate the data key | done in W7c |
+| Contacts device wraps | X-Wing since W7c task B (W7 vaults upgraded at the next unlock, data key rotated) | delete the read-only v1 code once no v1 vault remains in the store | when a store scan finds no `"v":1` vault |
 | Charge labels and messages | plaintext in the store, unsalted hash on-chain | encrypt to a key carried in the link's fragment (never sent to the server) so payers can still read them; salt the on-chain commitment | next charges iteration |
 | Agent names | plaintext, owner-signed | move into an encrypted owner vault (same construction as contacts) | next agents iteration |
 | Legacy contacts | plaintext until each owner opens contacts | migration on open (W7); a server-side cutoff date after which the remaining hashes are deleted | founder decision |
@@ -145,7 +147,9 @@ Why 0.7.1 rather than the self-audited 0.6.1: 0.7.1 pins its noble dependencies 
 uses `~2.2.0` ranges), and the reproducibility study covers 0.7.0. Neither has an independent
 audit. Using the browser's native ML-KEM where available (WICG "Modern Algorithms in the Web
 Cryptography API", a Community Group draft of 23 October 2026, not a W3C standard) reduces reliance
-on the JS code. **Commissioning an independent audit, or switching to an audited implementation,
+on the JS code. Today that reduction is small: Chromium 159 has native `MLKEM768-X25519` but cannot store
+its keys in IndexedDB, so it runs only encapsulation natively and keeps device keys on the JS path;
+Firefox 159 and WebKit have no native ML-KEM. **Commissioning an independent audit, or switching to an audited implementation,
 is an open item before mainnet.**
 
 ## 7. Sources

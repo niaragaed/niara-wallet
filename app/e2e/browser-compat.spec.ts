@@ -7,7 +7,11 @@
 // key and the cache key this way), BigInt with DataView 64-bit, and Intl.Collator ignoring accents
 // and case (sortContacts). Recorded only (the app has a fallback): WebAuthn, PRF as the browser
 // reports it, and Web Share with files.
+import { readFileSync } from "node:fs";
+import { dirname, join, normalize } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test, expect } from "@playwright/test";
+import { ml_kem768_x25519 as xwing } from "../node_modules/@noble/post-quantum/hybrid.js";
 
 test("the browser has what contacts need, and the app renders", async ({ page, browserName }, testInfo) => {
   await page.goto("/");
@@ -111,4 +115,142 @@ test("the browser has what contacts need, and the app renders", async ({ page, b
   expect(r.idbLkUsable).toBe(true);
   expect(r.bigint).toBe(true);
   expect(r.collator).toBe(true);
+});
+
+// W7c: the contacts device keys are X-Wing (MLKEM768-X25519, src/lib/contacts-kem.ts). Required in
+// every engine: the app's pure-JS X-Wing (the exact pinned @noble/post-quantum the app ships, loaded
+// here through an import map) gives the known answers Node computes. Where the browser says it has
+// native MLKEM768-X25519 (SubtleCrypto.supports, the WICG Modern Algorithms draft), the native key
+// must give the same answers and be non-extractable. Whether it survives IndexedDB is recorded
+// (nativeIdbPersist), not required: Chromium 159 gives it back as null, and then contacts-local.ts
+// (nativeKemKeysPersist) keeps device keys on the JS path, sealed under a non-extractable AES key.
+// Native support itself is recorded, not required: without it the app uses the JS path.
+
+const NM = join(dirname(fileURLToPath(import.meta.url)), "..", "node_modules", "@noble");
+const PQ_ROOTS: Record<string, string> = {
+  pq: join(NM, "post-quantum"),
+  hashes: join(NM, "post-quantum", "node_modules", "@noble", "hashes"),
+  curves: join(NM, "post-quantum", "node_modules", "@noble", "curves"),
+  ciphers: join(NM, "post-quantum", "node_modules", "@noble", "ciphers"),
+};
+
+test("X-Wing: the JS path gives the known answers in this engine; native MLKEM768-X25519 matches it where offered", async ({ page, browserName }, testInfo) => {
+  const seed = Uint8Array.from({ length: 32 }, (_, i) => (i * 29 + 1) & 0xff);
+  const rand = Uint8Array.from({ length: 64 }, (_, i) => (i * 17 + 9) & 0xff);
+  const kp = xwing.keygen(seed);
+  const e = xwing.encapsulate(kp.publicKey, rand);
+  const kat = { seed: [...seed], rand: [...rand], pk: [...kp.publicKey], ct: [...e.cipherText], ss: [...e.sharedSecret] };
+
+  await page.route("**/__pq/**", async (route) => {
+    const path = new URL(route.request().url()).pathname.slice("/__pq/".length);
+    const [pkg, ...rest] = path.split("/");
+    const root = PQ_ROOTS[pkg!];
+    const file = root ? normalize(join(root, ...rest)) : "";
+    if (!root || !file.startsWith(root) || !file.endsWith(".js")) return route.fulfill({ status: 404, body: "" });
+    await route.fulfill({ status: 200, contentType: "text/javascript", body: readFileSync(file) });
+  });
+  await page.route("**/__xwing.html", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "text/html",
+      body: `<!doctype html><script type="importmap">${JSON.stringify({ imports: { "@noble/post-quantum/": "/__pq/pq/", "@noble/hashes/": "/__pq/hashes/", "@noble/curves/": "/__pq/curves/", "@noble/ciphers/": "/__pq/ciphers/" } })}</script>
+<script type="module">import { ml_kem768_x25519 } from "@noble/post-quantum/hybrid.js"; window.__xwing = ml_kem768_x25519; document.title = "ready";</script>`,
+    }),
+  );
+  await page.goto("/__xwing.html");
+  await expect(page).toHaveTitle("ready");
+
+  const r = await page.evaluate(async (k) => {
+    const X = (window as unknown as { __xwing: { keygen(s: Uint8Array): { publicKey: Uint8Array }; encapsulate(p: Uint8Array, m?: Uint8Array): { cipherText: Uint8Array; sharedSecret: Uint8Array }; decapsulate(c: Uint8Array, s: Uint8Array): Uint8Array } }).__xwing;
+    const eq = (a: ArrayLike<number>, b: ArrayLike<number>) => a.length === b.length && Array.from(a).every((x, i) => x === b[i]);
+    const seed = new Uint8Array(k.seed);
+    const out: Record<string, unknown> = {};
+    // JS path (required).
+    const t0 = performance.now();
+    out.jsPk = eq(X.keygen(seed).publicKey, k.pk);
+    out.jsEncap = eq(X.encapsulate(new Uint8Array(k.pk), new Uint8Array(k.rand)).cipherText, k.ct);
+    out.jsDecap = eq(X.decapsulate(new Uint8Array(k.ct), seed), k.ss);
+    const fresh = X.encapsulate(new Uint8Array(k.pk));
+    out.jsRoundTrip = eq(X.decapsulate(fresh.cipherText, seed), fresh.sharedSecret);
+    out.jsMs = Math.round(performance.now() - t0);
+
+    // Native path (recorded; checked when offered).
+    const alg = { name: "MLKEM768-X25519" };
+    const S = (globalThis as unknown as { SubtleCrypto?: { supports?: (op: string, a: unknown) => boolean } }).SubtleCrypto;
+    out.supportsFn = typeof S?.supports === "function";
+    out.native = !!S?.supports && ["generateKey", "importKey", "encapsulateBits", "decapsulateBits"].every((op) => S.supports!(op, alg));
+    if (out.native) {
+      const s = crypto.subtle as unknown as {
+        importKey(f: string, d: unknown, a: unknown, e: boolean, u: string[]): Promise<CryptoKey>;
+        getPublicKey(k: CryptoKey, u: string[]): Promise<CryptoKey>;
+        exportKey(f: string, k: CryptoKey): Promise<{ pub?: string }>;
+        decapsulateBits(a: unknown, k: CryptoKey, c: Uint8Array): Promise<ArrayBuffer>;
+        generateKey(a: unknown, e: boolean, u: string[]): Promise<CryptoKeyPair>;
+      };
+      const unb64 = (t: string) => Uint8Array.from(atob(t.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+      try {
+        const priv = await s.importKey("raw-seed", seed, alg, false, ["decapsulateBits"]);
+        out.nativeExtractable = priv.extractable;
+        out.nativePk = eq(unb64((await s.exportKey("jwk", await s.getPublicKey(priv, ["encapsulateBits"]))).pub!), k.pk);
+        out.nativeDecap = eq(new Uint8Array(await s.decapsulateBits(alg, priv, new Uint8Array(k.ct))), k.ss);
+        const gen = await s.generateKey(alg, false, ["encapsulateBits", "decapsulateBits"]);
+        out.nativeGenExtractable = gen.privateKey.extractable;
+        // IndexedDB: the native private key stored, read back after reopening (recorded).
+        const name = `niara-pq-${Math.random().toString(36).slice(2)}`;
+        const open = () => new Promise<IDBDatabase>((res, rej) => {
+          const q = indexedDB.open(name, 1);
+          q.onupgradeneeded = () => q.result.createObjectStore("device");
+          q.onsuccess = () => res(q.result);
+          q.onerror = () => rej(q.error);
+        });
+        const tx = (db: IDBDatabase, mode: IDBTransactionMode, fn: (st: IDBObjectStore) => IDBRequest) => new Promise<unknown>((res, rej) => {
+          const t = db.transaction("device", mode);
+          const q = fn(t.objectStore("device"));
+          t.oncomplete = () => res(q.result);
+          t.onerror = () => rej(t.error);
+          t.onabort = () => rej(t.error);
+        });
+        try {
+          const db1 = await open();
+          await tx(db1, "readwrite", (st) => st.put({ v: 3, secret: { kind: "native", key: priv } }, "w"));
+          db1.close();
+          const db2 = await open();
+          const back = (await tx(db2, "readonly", (st) => st.get("w"))) as { secret?: { key?: unknown } } | null | undefined;
+          db2.close();
+          const key = back?.secret?.key;
+          out.nativeIdbPersist = key instanceof CryptoKey;
+          if (key instanceof CryptoKey) {
+            out.nativeIdbExtractable = key.extractable;
+            out.nativeIdbDecap = eq(new Uint8Array(await s.decapsulateBits(alg, key, new Uint8Array(k.ct))), k.ss);
+          } else {
+            out.nativeIdbReadBack = back === null ? "null" : back === undefined ? "undefined" : `secret.key=${String(key)}`;
+          }
+        } finally {
+          indexedDB.deleteDatabase(name);
+        }
+      } catch (err) {
+        out.nativeError = `${(err as Error)?.name}: ${(err as Error)?.message}`;
+      }
+    }
+    return out;
+  }, kat);
+
+  testInfo.annotations.push({ type: `xwing:${browserName}`, description: JSON.stringify(r) });
+  console.log(`xwing ${browserName}: ${JSON.stringify(r)}`);
+  expect(r.jsPk).toBe(true);
+  expect(r.jsEncap).toBe(true);
+  expect(r.jsDecap).toBe(true);
+  expect(r.jsRoundTrip).toBe(true);
+  if (r.native) {
+    expect(r.nativeError).toBeUndefined();
+    expect(r.nativeExtractable).toBe(false);
+    expect(r.nativeGenExtractable).toBe(false);
+    expect(r.nativePk).toBe(true);
+    expect(r.nativeDecap).toBe(true);
+    // When the engine keeps the key, it must stay non-extractable and usable.
+    if (r.nativeIdbPersist) {
+      expect(r.nativeIdbExtractable).toBe(false);
+      expect(r.nativeIdbDecap).toBe(true);
+    }
+  }
 });

@@ -18,7 +18,7 @@ import { ContactsPendingError, type ContactsState } from "./use-contacts";
 
 /** A contacts error as text for the owner (never the list itself). */
 export function contactsErrorText(e: unknown, t: ReturnType<typeof useI18n>["t"]): string {
-  if (e instanceof ContactsCryptoError && (e.code === "bad-signature" || e.code === "bad-tag" || e.code === "rollback" || e.code === "malformed")) return t.contacts.checkFailed;
+  if (e instanceof ContactsCryptoError && (e.code === "bad-signature" || e.code === "bad-tag" || e.code === "rollback" || e.code === "malformed" || e.code === "unknown-alg")) return t.contacts.checkFailed;
   if (e instanceof ContactsPendingError) return t.contacts.pending;
   if (e instanceof ChargesApiError && e.status === 401) return t.contacts.openHint;
   return errorText(e, t);
@@ -40,9 +40,27 @@ export function ContactsStatus({ state, compact = false }: { state: ContactsStat
       setBusy(false);
     }
   };
+  const noteText = (n: ContactsState["notes"][number]): string => {
+    switch (n.kind) {
+      case "rotated":
+        return t.contacts.rotated;
+      case "granted":
+        return t.contacts.granted(n.count);
+      case "migrated":
+        return t.contacts.migrated;
+      case "legacy-kept":
+        return t.contacts.legacyKept;
+      case "upgraded":
+        return t.contacts.upgraded;
+      case "cleared":
+        return t.contacts.cleared;
+      case "restored":
+        return t.contacts.restored(n.count);
+    }
+  };
   const notes = state.notes.map((n, i) => (
     <Notice key={i} kind={n.kind === "legacy-kept" ? "warning" : "info"}>
-      <span data-testid={`contacts-note-${n.kind}`}>{n.kind === "rotated" ? t.contacts.rotated : n.kind === "granted" ? t.contacts.granted(n.count) : n.kind === "migrated" ? t.contacts.migrated : t.contacts.legacyKept}</span>
+      <span data-testid={`contacts-note-${n.kind}`}>{noteText(n)}</span>
     </Notice>
   ));
   const errorBox = error ?? (state.status === "error" ? contactsErrorText(state.error, t) : null);

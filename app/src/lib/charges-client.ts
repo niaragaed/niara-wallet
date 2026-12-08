@@ -320,6 +320,14 @@ export function contactsApi(session: Session): ContactsApi {
     async deleteLegacy(p) {
       await post({ action: "delete-legacy", ...p });
     },
+    async deleteAll(tombstone, prevSeq) {
+      try {
+        await post({ action: "delete-all", tombstone, prevSeq });
+      } catch (e) {
+        if (e instanceof ChargesApiError && e.status === 409 && (e.code === "conflict" || e.code === "busy")) throw new VaultConflict();
+        throw e;
+      }
+    },
     async nonce() {
       return (await freshNonce(session)).nonce;
     },

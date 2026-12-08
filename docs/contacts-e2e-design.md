@@ -1,6 +1,7 @@
 # Contacts, end-to-end encrypted (W7)
 
-Status: design for W7, testnet only. Replaces the plaintext store `niara-wallet:contacts:<wallet>`
+Status: W7, with the device-key binding of W7b and the post-quantum wraps, export and delete-all of
+W7c (§9, §10; `docs/crypto-policy.md`). Testnet only. Replaces the plaintext store `niara-wallet:contacts:<wallet>`
 (an Upstash hash of signed but readable contact records, `app/src/lib/contacts.ts`).
 
 Founder decision: Niara must not be able to read a wallet's contacts.
@@ -14,7 +15,8 @@ Founder decision: Niara must not be able to read a wallet's contacts.
 | **Database tampering** (edit, swap, replay) | Detected per record (owner signature). | Detected: the whole vault is signed by an owner device over its ciphertext (§3.4), and AES-GCM authenticates every box and wrap. A rollback to an older vault that is still validly signed is refused when this browser already saw a newer one (§3.5). |
 | **Removed device** (lost or sold phone, removed through the D3 flow) | Could read the store while its old session lasted. | Keeps whatever it decrypted before removal (unavoidable), but the removal rotates the data key (§4), so it cannot read anything written afterwards. |
 | **XSS / malicious code from the origin** | Full access. | **Not protected.** The page decrypts in JavaScript; script running in the origin (an XSS bug, or a compromised Niara server serving modified code) can read the data key while the page is open. Mitigations: CSP (`app/src/lib/security/csp.ts`), non-extractable keys at rest, and no plaintext at rest. End-to-end encryption in a web app protects data **at rest on the server**, not against the server's own code. |
-| **Key substitution by the server** (it lists its own ECDH key as one of your devices' keys, to be granted DK) | — | Refused (W7b, §3.5): a key counts only with a WebAuthn assertion of that device's own passkey over the key and its credential id hash, verified by the granting device against the device's **active** on-chain key and credential. Nothing is wrapped for a key that fails. The server can still hide a device's record, which delays its grant (denial of service, not disclosure). |
+| **Harvest now, decrypt later** (the store's ciphertext recorded today, attacked with a future quantum computer) | — | Since W7c the data key is wrapped with **X-Wing** (ML-KEM-768 + X25519): recovering it needs breaking both ML-KEM and X25519. The W7 P-256 wraps are replaced at the next unlock under a **new** data key (§9). AES-256 keeps 128-bit strength against Grover. |
+| **Key substitution by the server** (it lists its own device key as one of your devices' keys, to be granted DK) | — | Refused (W7b, §3.5): a key counts only with a WebAuthn assertion of that device's own passkey over the key and its credential id hash, verified by the granting device against the device's **active** on-chain key and credential. Nothing is wrapped for a key that fails. The server can still hide a device's record, which delays its grant (denial of service, not disclosure). |
 | **Other sites** | — | Same-origin policy: IndexedDB and WebAuthn credentials are bound to the origin. |
 
 Out of scope: a malicious authenticator, a compromised OS or browser, traffic analysis beyond §7.
@@ -24,17 +26,19 @@ Out of scope: a malicious authenticator, a compromised OS or browser, traffic an
 ```
 DK   data key, 256 random bits, one per wallet per epoch (AES-256-GCM)
  ├── box:   AES-GCM(DK) of the whole contact list (favourites included)
- └── wraps: one per recipient device key, ECDH-ES + HKDF + AES-GCM(DK)
+ └── wraps: one per recipient device key, X-Wing encapsulation + HKDF + AES-GCM(DK)   (W7c)
 
-Device key (one per enrolled browser / passkey): a P-256 ECDH key pair
- ├── "prf":   private key derived from the passkey's WebAuthn PRF output (reproducible on any
- │            authenticator that holds the same, synced passkey)
- └── "local": random, generated non-extractable by WebCrypto, kept in this browser's IndexedDB
+Device key (one per enrolled browser / passkey): an X-Wing (MLKEM768-X25519) key pair   (W7c;
+W7 used P-256 ECDH, §9)
+ ├── "prf":   the 32-byte X-Wing seed derived from the passkey's WebAuthn PRF output (reproducible
+ │            on any authenticator that holds the same, synced passkey)
+ └── "local": random; native WebCrypto: generated non-extractable; JS: a random seed kept sealed
+              under LK, in this browser's IndexedDB
 
 LK   local key, AES-256-GCM, generated non-extractable, IndexedDB: encrypts this browser's cache
 ```
 
-**Why device keys are ECDH key pairs, not symmetric keys.** The brief names "a key derived (HKDF)
+**Why device keys are key pairs (ECDH in W7, a KEM since W7c), not symmetric keys.** The brief names "a key derived (HKDF)
 from the PRF output" and "a non-extractable AES-GCM key in IndexedDB" as the device wraps, and also
 asks that removing a device re-wraps the data key "for the remaining devices only". With symmetric
 device keys, only the device itself can produce its wrap (its PRF output exists only on its own
@@ -54,12 +58,16 @@ non-extractable key in IndexedDB) and lets **any** device holding DK wrap it for
   ([W3C WebAuthn L3, PRF extension](https://www.w3.org/TR/webauthn-3/#prf-extension)).
 - The PRF output depends only on the credential and the salt, so a synced passkey (the same
   credential on a new phone) gives the same device key (same spec section).
-- `d = mapHashToField(HKDF-SHA256(ikm = prf, salt = wallet, info = "niara-wallet:contacts-device-ecdh:v1", 48 bytes), n)`;
-  the public point is computed with `@noble/curves`; the private key is imported as a
-  **non-extractable** ECDH `CryptoKey` from JWK
-  ([MDN SubtleCrypto.importKey](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/importKey),
-  [MDN HKDF params](https://developer.mozilla.org/en-US/docs/Web/API/HkdfParams)) and kept in IndexedDB
-  so later visits need no prompt. The PRF bytes and `d` are dropped after import and never logged.
+- W7c: `seed = HKDF-SHA256(ikm = prf, salt = wallet, info = "niara-wallet:contacts-device-xwing:v3", 32 bytes)`,
+  the X-Wing seed. With native WebCrypto whose keys this browser can store (§3.7) it is imported
+  with `importKey("raw-seed", seed, "MLKEM768-X25519", false, ["decapsulateBits"])`
+  (**non-extractable**) and wiped; otherwise the JS X-Wing derives the key pair from it and the
+  seed is kept sealed under LK (§3.7). Kept in
+  IndexedDB so later visits need no prompt. The PRF bytes are never logged
+  ([MDN HKDF params](https://developer.mozilla.org/en-US/docs/Web/API/HkdfParams)).
+- W7 (read only, for the upgrade): `d = mapHashToField(HKDF-SHA256(prf, salt = wallet, info =
+  "niara-wallet:contacts-device-ecdh:v1", 48 bytes), n)`, a P-256 key. An unlock with PRF derives
+  it too, in memory only, so a new browser on a PRF passkey can upgrade a W7 vault (§9).
 - New passkeys are created with `extensions: { prf: {} }`, which security keys need to enable PRF
   at creation (same spec section). Passkeys created before W7 are asked at assertion time; if the
   authenticator returns no PRF result, the device falls back to a local key.
@@ -73,8 +81,11 @@ non-extractable key in IndexedDB) and lets **any** device holding DK wrap it for
 
 ### 2.2 Local device key
 
-`crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"])`: the
-private key cannot be exported, not even by the app
+W7c: with native WebCrypto whose keys this browser can store (§3.7),
+`crypto.subtle.generateKey("MLKEM768-X25519", false, ["encapsulateBits", "decapsulateBits"])`; the
+private key cannot be exported, not even by the app. Otherwise (the JS path), a random 32-byte seed sealed with AES-256-GCM under LK; the seed is in
+memory while the page uses it (W7 used `generateKey({ name: "ECDH", namedCurve: "P-256" }, false,
+["deriveBits"])`)
 ([MDN generateKey](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/generateKey),
 [MDN CryptoKey.extractable](https://developer.mozilla.org/en-US/docs/Web/API/CryptoKey/extractable)).
 `CryptoKey` objects are serializable and are stored in IndexedDB as opaque handles
@@ -98,13 +109,33 @@ padded with spaces to a multiple of 1 KiB before encryption (§7).
 
 ### 3.2 Box
 
-`{ v: 1, iv, ct }`: AES-256-GCM
+W7c: `{ alg: "A256GCM", iv, ct }`, with `AAD = "niara-wallet:contacts-box:v2" || str("A256GCM") ||
+str(chainTag) || wallet || u32 epoch || u32 seq`. W7 (v1): `{ iv, ct }`, AAD below. AES-256-GCM
 ([MDN AesGcmParams](https://developer.mozilla.org/en-US/docs/Web/API/AesGcmParams)), a fresh
 random 96-bit `iv` on **every** write, 128-bit tag,
 `AAD = "niara-wallet:contacts-box:v1" || str(chainTag) || wallet || u32 epoch || u32 seq`.
 Binding `seq` stops the server from pairing an old box with a new header.
 
 ### 3.3 Wrap (one per recipient)
+
+W7c (`alg: "XWING768-HKDF256-A256GCM"`):
+
+```
+to             = SHA-256(recipient X-Wing public key, 1216 B)                     (32 B, hex)
+(ss, kem)      = X-Wing.Encaps(recipient.pub)            ss 32 B, kem 1120 B (ML-KEM 1088 || X25519 32)
+info           = "niara-wallet:contacts-wrap:v3" || str(alg) || str(chainTag) || wallet || u32 epoch || to
+KEK            = HKDF-SHA256(ikm = ss, salt = SHA-256(kem || recipient.pub), info) → AES-256-GCM
+wrap           = { alg, to, kem, iv, ct = AES-GCM(KEK, iv, DK, AAD = info) }
+```
+X-Wing is draft-connolly-cfrg-xwing-kem-10 (an Internet-Draft); the WICG "Modern Algorithms in the
+Web Cryptography API" draft names it `MLKEM768-X25519` (`encapsulateBits` / `decapsulateBits`).
+`app/src/lib/contacts-kem.ts` uses the browser's own implementation when
+`SubtleCrypto.supports()` reports every operation **and** a known-answer check against the JS
+implementation passes; otherwise `@noble/post-quantum` 0.7.1 (not independently audited:
+`docs/crypto-policy.md` §6). Both give the same bytes. A wrong ciphertext does not throw (ML-KEM's
+implicit rejection): the GCM tag fails instead.
+
+W7 (v1, read only):
 
 ```
 eph            fresh ephemeral ECDH P-256 key pair per wrap
@@ -117,6 +148,11 @@ wrap           = { to: recipient.pub (65 B), eph: eph.pub (65 B), iv, ct = AES-G
 [MDN deriveKey / HKDF](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/deriveKey))
 
 ### 3.4 Vault (the only server record of the list)
+
+W7c: `{ v: 2, … }` with `message = "niara-wallet:contacts-vault:v2" || … || SHA-256(u32 n || each
+wrap sorted by to: str(alg) || to || str(kem) || iv || str(ct) || str(box.alg) || box.iv ||
+str(box.ct)) || …`: the algorithm ids are signed with the ciphertext. Readers (and the server)
+refuse an id they do not know (`unknown-alg`), including a missing one. W7 (v1):
 
 ```
 { v: 1, wallet, epoch, seq, wraps: Wrap[], box: Box, at, nonce, message, proof }
@@ -132,6 +168,13 @@ on-chain device keys, and stores the vault only if `seq` is exactly the stored `
 **the ciphertext is signed** and a bad signature or a bad GCM tag is refused.
 
 ### 3.5 Recipient (a device key's enrollment)
+
+W7c (binding v3): `{ alg: "MLKEM768-X25519", device, cred, pub: X-Wing public key (1216 B,
+base64url), kind, at, nonce, message, proof }` with `message = "niara-wallet:contacts-recipient:v3"
+|| str(chainTag) || wallet || device || cred || str(alg) || str(pub) || u8 kind || i64 at || nonce`.
+The passkey signs the **whole** X-Wing public key, so both its ML-KEM-768 half and its X25519 half,
+and the algorithm id. v2 records (P-256 keys) are refused by readers and pruned by the server.
+W7b (v2), for reference:
 
 ```
 { device: passkey (33 B, compressed), cred: SHA-256(credential id) (32 B), pub: 65 B, kind: "prf"|"local", at, nonce, message, proof }
@@ -157,17 +200,31 @@ automatically afterwards.
 ### 3.6 Server keys
 
 ```
-niara-wallet:contacts-vault:<wallet>        string: Vault JSON (no TTL)
-niara-wallet:contacts-recipients:<wallet>   hash: pub hex → Recipient JSON (no TTL)
+niara-wallet:contacts-vault:<wallet>        string: Vault JSON (v2; a W7 v1 until upgraded), or the
+                                            "Delete all contacts" tombstone (no TTL)
+niara-wallet:contacts-recipients:<wallet>   hash: recipient id (SHA-256 of the X-Wing key, hex) → Recipient JSON (no TTL)
 niara-wallet:contacts:<wallet>              the old plaintext hash: read only for migration, then DEL
 ```
 
 ### 3.7 This browser (IndexedDB database `niara-wallet-contacts`)
 
 ```
-device[wallet] = { device, kind, pub, privateKey: CryptoKey (ECDH, non-extractable), lk: CryptoKey (AES-GCM, non-extractable) }
+device[wallet] = { v: 3, kind, alg, pub (X-Wing),
+                   secret: { kind: "native", key: CryptoKey (MLKEM768-X25519, non-extractable) }
+                         | { kind: "js", iv, ct = AES-GCM(lk, seed, AAD = "niara-wallet:contacts-device-seed:v3|" + wallet) },
+                   lk: CryptoKey (AES-GCM, non-extractable),
+                   legacy?: { kind, pub, privateKey (W7 ECDH, non-extractable) }   until the upgrade (§9) }
+(W7 records were { kind, pub, privateKey, lk }: read as the legacy key only.)
 cache[wallet]  = { iv, ct = AES-GCM(lk, { epoch, seq, dk, contacts }) }
 ```
+A native key is stored only where the engine keeps it: once per page the app writes a throwaway
+native MLKEM768-X25519 key to this database and reads it back (`nativeKemKeysPersist`,
+`contacts-local.ts`). **Chromium 159 fails that check** (measured, `docs/compatibility.md` §3): it
+implements the algorithm, but IndexedDB and `structuredClone` give an ML-KEM `CryptoKey` back as
+`null` (private, public and even extractable keys; ECDH and AES keys come back fine). There new
+device keys take the JS path (the seed sealed under LK) and only encapsulation, which needs no
+stored key, runs natively. Without that check a native key would vanish at every reload.
+
 Activity names and receipts read the cache, so names show without the charges session and
 without the network. Nothing in localStorage; no plaintext at rest anywhere. The highest `seq`
 seen is kept inside the cache: a vault with a lower `seq` is refused (rollback).
@@ -236,3 +293,51 @@ localStorage keep the one-time, explicit sync, now into the vault.
 - **Automatic grant: decided, yes (W7b)**, only for devices active on-chain whose key binding
   verifies (§3.5). Adding a device already needs the wallet's approval policy.
 - The QR transfer of §5.
+- W7c: the JS X-Wing (`@noble/post-quantum` 0.7.1) has **no independent audit** and does not claim
+  constant-time execution; on the JS path the X-Wing seed is in page memory while contacts are open
+  (it is sealed at rest). An audit, or native ML-KEM in every engine, is open before mainnet.
+  Chromium 159 has native ML-KEM but cannot store its keys (§3.7), so today every engine keeps the
+  device key on the JS path; the native key is picked up automatically once an engine stores it.
+- W7c: the bindings and the vault signature stay WebAuthn ES256 / P-256 (forgeable only once a
+  quantum computer exists, not a harvest-now risk); see `docs/crypto-policy.md` §4.
+- W7c: delete the read-only v1 code once no v1 vault is left in the store.
+
+## 9. Post-quantum upgrade (W7c)
+
+A W7 vault (v1, P-256 wraps) is upgraded by the first device that **unlocks** (a user action: it
+signs its v3 binding) while holding its W7 key: the key kept in IndexedDB, or, with PRF, derived
+again from this unlock's PRF output (in memory only). In **one** write it opens the v1 vault, and
+writes v2 with a **new random data key** at `epoch + 1`, wrapped with X-Wing only for the keys whose
+v3 binding verifies; then it forgets the W7 key. Re-wrapping the old data key first and rotating
+after would leave a moment with the old key under new wraps: doing both in one write never does.
+
+- The server refuses a v2 vault that replaces a v1 vault (or a deletion) **without** a higher epoch,
+  and prunes every W7b (P-256) enrollment on the next write.
+- Afterwards nothing in the store opens with a v1 wrap: the v1 vault was overwritten, and its data
+  key (all a v1 wrap could ever yield) does not open the v2 box. Copies of the old ciphertext in
+  provider backups are outside this design (`docs/crypto-policy.md` §4).
+- A device without its W7 key waits (`pending`) until a device that has one upgrades the vault;
+  then it is granted automatically like any new device (§5).
+- Measured in `app/test/contacts-pq.test.ts` ("upgrade: …"), what the server holds:
+  - before: `{ v: 1, epoch: 2, seq: 5, wraps: 2 × { P-256 to (65 B), eph (65 B) }, box without alg }`
+    and 2 W7b enrollments (P-256 public keys);
+  - after: `{ v: 2, epoch: 3, seq: 6, wraps: [{ alg: "XWING768-HKDF256-A256GCM", to: 32-byte id,
+    kem: 1120 B }], box: { alg: "A256GCM" } }` and 1 v3 enrollment (`MLKEM768-X25519`, 1216-byte key).
+
+## 10. Export, delete all, restore (W7c)
+
+- **Export contacts / Exportar contatos**: the list this device holds, as JSON
+  (`app/src/lib/contacts-export.ts`: name, kind, payment key or address, favourite, last change,
+  wallet, network, time), built in the page and saved through a download. Nothing goes to the
+  network; the screen says that anyone with the file can read it.
+- **Delete all contacts / Apagar todos os contatos** (after a confirmation): the owner signs
+  `"niara-wallet:contacts-delete-all:v1" || str(chainTag) || wallet || u32 seq || u32 epoch || i64 at
+  || nonce` (passkey or charges session key). The server stores that **tombstone** in the vault's
+  place at `seq + 1` (compare-and-set, never a lower epoch) and deletes every enrollment and any
+  plaintext record. The tombstone holds no ciphertext and no key. Every device verifies it and
+  clears its cached copy, even in a background sync. The next vault uses a new data key at a higher
+  epoch; a replayed older vault is refused as a rollback.
+- **Restore**: when the server returns no vault and no tombstone but this browser has a cached
+  list, the device writes that list back under a new data key, after the version it last saw,
+  instead of an empty vault (W7 would have overwritten the list with an empty one). The server
+  accepts a first write at any `seq ≥ 1` when nothing is stored.
