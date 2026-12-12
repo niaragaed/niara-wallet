@@ -117,6 +117,7 @@ export const en = {
     checkFailed: "The contact list from the server failed its check (signature or encryption) and was not shown. Nothing was changed.",
     pending: "Contacts are not available on this device yet.",
     upgraded: "Your contacts now use post-quantum encryption, under a new key.",
+    rekeyed: "This device has a new contacts key, part of which can never leave this browser, and your contacts were re-encrypted under a new key.",
     cleared: "Your contacts were deleted on another of your devices, so the copy on this device was removed too.",
     restored: (n: number) => `Niara's server had lost your contacts; the ${n} ${n === 1 ? "contact" : "contacts"} kept on this device ${n === 1 ? "was" : "were"} saved again.`,
     exportButton: "Export contacts",

@@ -54,6 +54,8 @@ export function ContactsStatus({ state, compact = false }: { state: ContactsStat
         return t.contacts.legacyKept;
       case "upgraded":
         return t.contacts.upgraded;
+      case "rekeyed":
+        return t.contacts.rekeyed;
       case "cleared":
         return t.contacts.cleared;
       case "restored":

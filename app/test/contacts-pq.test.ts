@@ -14,7 +14,11 @@ import {
   BOX_ALG,
   ContactsCryptoError,
   KEM_ALG,
+  LOCAL_KEM_ALG,
+  LOCAL_WRAP_ALG,
   WRAP_ALG,
+  recipientKeyOf,
+  wrapFor,
   deviceKeyFromPrf,
   encodeList,
   legacyDeviceKeyFromPrf,
@@ -58,17 +62,18 @@ test("JS path: X-Wing device keys (1216-byte public key: ML-KEM-768 then X25519)
   assert.equal(await kemBackend(), "js", "Node 22 has no native MLKEM768-X25519");
   const wallet = Keypair.generate().publicKey;
   const local = await newLocalDeviceKey();
-  assert.equal(local.alg, KEM_ALG);
+  assert.equal(local.alg, LOCAL_KEM_ALG, "W7d: a local key is X-Wing + P-256");
   assert.equal(local.secret.kind, "js");
   assert.equal(local.pub.length, KEM_PUB_BYTES);
+  assert.equal(local.ec?.key.extractable, false);
   const phone = await deviceKeyFromPrf(prfBytes(3), wallet);
   const laptop = await deviceKeyFromPrf(prfBytes(3), wallet);
   assert.deepEqual(phone.pub, laptop.pub);
   const dk = newDataKey();
   const ctx = { chainTag: DEVNET_CHAIN_TAG, wallet, epoch: 1 };
   for (const k of [local, phone]) {
-    const w = await wrapKey(dk, k.pub, ctx);
-    assert.equal(w.alg, WRAP_ALG);
+    const w = await wrapFor(dk, recipientKeyOf(k), ctx);
+    assert.equal(w.alg, k === local ? LOCAL_WRAP_ALG : WRAP_ALG);
     assert.equal(fromBase64Url(w.kem).length, 1120);
     assert.equal(w.to, await rid(k));
     assert.deepEqual(await unwrapKey([w], k === phone ? laptop : k, ctx), dk);
@@ -144,7 +149,8 @@ test("the engine runs end to end on the native path (first device, a change, a s
     assert.deepEqual((await sync(engine(w, a, la))).notes, [{ kind: "granted", count: 1 }]);
     const rb = await sync(engine(w, b, lb));
     assert.deepEqual(rb.status === "ready" && rb.contacts.map((c) => c.name), ["Nativo"]);
-    assert.ok((await stored(w)).wraps.every((x) => x.alg === WRAP_ALG));
+    // a is local (X-Wing + P-256, W7d), b is a PRF device (X-Wing only).
+    assert.deepEqual((await stored(w)).wraps.map((x) => x.alg).sort(), [LOCAL_WRAP_ALG, WRAP_ALG].sort());
   } finally {
     shim.uninstall();
   }
@@ -167,7 +173,7 @@ test("a store that cannot keep native keys (Chromium 159) gets JS device keys, P
     assert.deepEqual((await sync(engine(w, a, la))).notes, [{ kind: "granted", count: 1 }]);
     const rb = await sync(engine(w, b, lb));
     assert.deepEqual(rb.status === "ready" && rb.contacts.map((c) => c.name), ["Semente"]);
-    assert.ok((await stored(w)).wraps.every((x) => x.alg === WRAP_ALG));
+    assert.deepEqual((await stored(w)).wraps.map((x) => x.alg).sort(), [LOCAL_WRAP_ALG, WRAP_ALG].sort(), "X-Wing for both; the local device's wrap also needs its P-256 key");
     assert.ok((shim.calls.encapsulateBits ?? 0) >= 1, "encapsulation (no stored key) still runs natively");
   } finally {
     shim.uninstall();
@@ -176,8 +182,9 @@ test("a store that cannot keep native keys (Chromium 159) gets JS device keys, P
 
 test("tamper: each component of a wrap (the ML-KEM ciphertext, the X25519 ciphertext, IV, AES-GCM ciphertext, recipient, algorithm id, epoch, wallet) is refused", async () => {
   const wallet = Keypair.generate().publicKey;
-  const mine = await newLocalDeviceKey();
-  const other = await newLocalDeviceKey();
+  // X-Wing-only wraps are PRF devices' (W7d); the local wrap's components: contacts-w7d.test.ts.
+  const mine = await deviceKeyFromPrf(prfBytes(41), wallet);
+  const other = await deviceKeyFromPrf(prfBytes(42), wallet);
   const dk = newDataKey();
   const ctx = { chainTag: DEVNET_CHAIN_TAG, wallet, epoch: 7 };
   const w = await wrapKey(dk, mine.pub, ctx);
@@ -342,11 +349,12 @@ test("upgrade: a W7 vault is opened once by a device holding its W7 key, written
   assert.equal(v2.v, 2);
   assert.equal(v2.epoch, v1.epoch + 1, "rotated: a new data key");
   assert.equal(v2.seq, v1.seq + 1);
-  assert.ok(v2.wraps.every((x) => x.alg === WRAP_ALG && fromBase64Url(x.kem).length === 1120));
+  // A unlocked without PRF: a local device (W7d), wrapped for with X-Wing + its P-256 key.
+  assert.ok(v2.wraps.every((x) => x.alg === LOCAL_WRAP_ALG && fromBase64Url(x.kem).length === 1120));
   assert.equal(v2.box.alg, BOX_ALG);
   assert.deepEqual(v2.wraps.map((x) => x.to), [await rid(la.key!)], "only keys with a valid v3 binding are wrapped for (B has not upgraded yet)");
-  assert.doesNotMatch(JSON.stringify(v2), /"eph"/, "no P-256 wrap remains");
-  assert.deepEqual(after.recipients.map((x) => x.alg), [KEM_ALG], "the W7b P-256 enrollments were pruned");
+  assert.ok(v2.wraps.every((x) => x.to.length === 64), "no W7 wrap (addressed to a P-256 key) remains");
+  assert.deepEqual(after.recipients.map((x) => x.alg), [LOCAL_KEM_ALG], "the W7b P-256 enrollments were pruned");
   // The v1 data key (all a v1 wrap could ever yield) opens nothing written from here on.
   await assert.rejects(() => openBox(oldDk, v2.box, { chainTag: DEVNET_CHAIN_TAG, wallet: w.wallet, epoch: v2.epoch, seq: v2.seq }), code("bad-tag"));
   assert.notDeepEqual(la.cached!.dk, oldDk);

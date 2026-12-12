@@ -12,7 +12,7 @@ import { parseDelegation } from "../../src/lib/charge-verify.ts";
 import { generateSessionKey, signWithSessionKey } from "../../src/lib/charge-session-key.ts";
 import { DEVNET_CHAIN_TAG, PROGRAM_ID, base64url, deviceHistoryPda } from "../../src/lib/niara.ts";
 import { newContactId, type Contact } from "../../src/lib/contacts.ts";
-import { KEM_ALG, recipientId, recipientMessage, type ContactEntry, type DeviceKey, type LegacyDeviceKey, type Recipient, type Vault } from "../../src/lib/contacts-crypto.ts";
+import { KEM_ALG, LOCAL_KEM_ALG, recipientId, recipientKeyId, recipientMessage, type ContactEntry, type DeviceAlg, type DeviceKey, type LegacyDeviceKey, type Recipient, type Vault } from "../../src/lib/contacts-crypto.ts";
 import { VaultConflict, type CachedState, type ContactsApi, type EngineDeps, type LocalStore } from "../../src/lib/contacts-engine.ts";
 import { resetKemBackend } from "../../src/lib/contacts-kem.ts";
 import { guard, nonceFor, contactsFor, type ApiResult } from "../../src/lib/server/charges-api.ts";
@@ -106,20 +106,28 @@ export class World {
   }
 }
 
-export type MemLocal = LocalStore & { cached: CachedState | null; key: DeviceKey | null; legacy: LegacyDeviceKey | null };
+export type MemLocal = LocalStore & { cached: CachedState | null; key: DeviceKey | null; legacy: LegacyDeviceKey | null; previous: DeviceKey | null };
 
-/** The browser store in memory (like contacts-local.ts: saving the X-Wing key keeps the W7 key and the cache). */
+/** The browser store in memory (like contacts-local.ts: saving the device key keeps the W7 key, the cache and, at a rekey, the replaced key). */
 export function memLocal(): MemLocal {
   const s = {
     key: null as DeviceKey | null,
     legacy: null as LegacyDeviceKey | null,
+    previous: null as DeviceKey | null,
     cached: null as CachedState | null,
     async device() {
       return s.key;
     },
-    async saveDevice(k: DeviceKey) {
+    async saveDevice(k: DeviceKey, opts: { previous?: DeviceKey } = {}) {
       s.key = k;
+      if (opts.previous) s.previous = opts.previous;
       return true;
+    },
+    async previousDevice() {
+      return s.previous;
+    },
+    async dropPrevious() {
+      s.previous = null;
     },
     async legacyDevice() {
       return s.legacy;
@@ -170,8 +178,8 @@ export const entry = (name: string, over: Partial<ContactEntry> = {}): ContactEn
 };
 export const prfBytes = (seed: number) => new Uint8Array(32).fill(seed);
 
-/** The recipient id (wrap.to) of a device key. */
-export const rid = (k: DeviceKey | Uint8Array) => recipientId(k instanceof Uint8Array ? k : k.pub);
+/** The recipient id (wrap.to) of a device key (a bare Uint8Array: an X-Wing-only key). */
+export const rid = (k: DeviceKey | Uint8Array) => (k instanceof Uint8Array ? recipientId(k) : recipientKeyId(k));
 
 /** The vault as stored on the server now. */
 export const stored = async (w: World) => JSON.parse((await getVaultRaw(w.wallet.toBase58()))!) as Vault;
@@ -188,9 +196,23 @@ export function lyingServer(w: World, edit: (recipients: Recipient[]) => Recipie
   };
 }
 
-/** A v3 device enrollment of `pub` signed by `signer`'s passkey, naming `device` and `cred` (both may be lies). */
-export async function enrollment(w: World, signer: Device, pub: Uint8Array, over: { device?: string; cred?: string; kind?: "prf" | "local" } = {}): Promise<Recipient> {
-  const base = { alg: KEM_ALG as typeof KEM_ALG, device: over.device ?? signer.hex, cred: over.cred ?? hex(signer.cred), pub: toBase64Url(pub), kind: over.kind ?? ("local" as const), at: w.clock, nonce: (await nonceFor({ wallet: w.wallet.toBase58() })).body.nonce as string };
+/**
+ * A v3 device enrollment signed by `signer`'s passkey, naming `device` and `cred` (both may be
+ * lies). `key`: a device key (its algorithm, kind and, for a local key, its P-256 key), or a bare
+ * X-Wing public key (a PRF device's).
+ */
+export async function enrollment(w: World, signer: Device, key: DeviceKey | Uint8Array, over: { device?: string; cred?: string; kind?: "prf" | "local" } = {}): Promise<Recipient> {
+  const k: { alg: DeviceAlg; kind: "prf" | "local"; pub: Uint8Array; ec?: Uint8Array } = key instanceof Uint8Array ? { alg: KEM_ALG, kind: "prf", pub: key, ec: undefined } : { alg: key.alg, kind: key.kind, pub: key.pub, ec: key.alg === LOCAL_KEM_ALG ? key.ec?.pub : undefined };
+  const base = {
+    alg: k.alg,
+    device: over.device ?? signer.hex,
+    cred: over.cred ?? hex(signer.cred),
+    pub: toBase64Url(k.pub),
+    ...(k.ec ? { ec: toBase64Url(k.ec) } : {}),
+    kind: over.kind ?? k.kind,
+    at: w.clock,
+    nonce: (await nonceFor({ wallet: w.wallet.toBase58() })).body.nonce as string,
+  };
   const message = recipientMessage({ chainTag: DEVNET_CHAIN_TAG, wallet: w.wallet, ...base });
   return { ...base, message: toBase64Url(message), proof: await passkeyProof(signer, message) };
 }
@@ -275,3 +297,4 @@ export function installNativeKem(): { uninstall: () => void; calls: Record<strin
     },
   };
 }
+

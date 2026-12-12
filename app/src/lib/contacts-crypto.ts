@@ -2,17 +2,22 @@
 // plus the hybrid KEM of contacts-kem.ts (browser and Node), no storage and no network here.
 //
 //   DK      256-bit data key per wallet and epoch; encrypts the whole list (the "box", A256GCM).
-//   device  an X-Wing key pair per enrolled device (ML-KEM-768 + X25519, contacts-kem.ts): from the
-//           passkey's WebAuthn PRF output (HKDF to the 32-byte X-Wing seed), or random and kept in
-//           IndexedDB (native non-extractable, or the seed sealed under a non-extractable key).
-//   wrap    DK encrypted to one device's public key: X-Wing encapsulation + HKDF-SHA-256 +
-//           AES-256-GCM (XWING768-HKDF256-A256GCM). Harvested ciphertext stays closed to an
-//           attacker who later breaks X25519 (ML-KEM) or ML-KEM (X25519): both must fall.
+//   device  "prf": an X-Wing key pair (ML-KEM-768 + X25519, contacts-kem.ts) from the passkey's
+//           WebAuthn PRF output (HKDF to the 32-byte X-Wing seed). "local" (no PRF, W7d): a random
+//           X-Wing key pair AND a P-256 ECDH key pair whose private key is a non-extractable
+//           CryptoKey, both kept in IndexedDB (the X-Wing key native non-extractable, or its seed
+//           sealed under a non-extractable key).
+//   wrap    DK encrypted to one device's public key(s). prf: X-Wing encapsulation + HKDF-SHA-256 +
+//           AES-256-GCM (XWING768-HKDF256-A256GCM). local: X-Wing AND an ephemeral-static ECDH
+//           P-256 exchange with the device's non-extractable key, HKDF-SHA-256 over both shared
+//           secrets (XWING768+ECDHP256-HKDF256-A256GCM), so a copied X-Wing seed alone opens nothing
+//           (W7d). Harvested ciphertext stays closed to an attacker who later breaks X25519 (ML-KEM)
+//           or ML-KEM (X25519): both must fall.
 //   vault   { epoch, seq, wraps, box } v2: the only server record, signed by an owner device over
 //           the ciphertext and the algorithm ids (the existing WriteProof: a passkey, or the
 //           charges session key).
-//   binding a device's public key (v3: the whole X-Wing key, so the ML-KEM AND the X25519 halves)
-//           is enrolled with a WebAuthn assertion of that device's own passkey (never a session
+//   binding a device's public key (v3: the whole X-Wing key, so the ML-KEM AND the X25519 halves,
+//           and for a local device also its P-256 ECDH key) is enrolled with a WebAuthn assertion of that device's own passkey (never a session
 //           key) over RECIPIENT_DOMAIN | chain | wallet | device key | credential id hash | alg |
 //           public key | kind | time | nonce. A reader wraps DK only for keys whose assertion
 //           verifies against a device ACTIVE on-chain with that same credential id hash
@@ -40,6 +45,8 @@ export { KEM_ALG } from "./contacts-kem.ts";
 export const VAULT_DOMAIN = "niara-wallet:contacts-vault:v2";
 export const BOX_DOMAIN = "niara-wallet:contacts-box:v2";
 export const WRAP_DOMAIN = "niara-wallet:contacts-wrap:v3";
+/** The wraps of local (non-PRF) devices: X-Wing + ECDH P-256 (W7d). */
+export const LOCAL_WRAP_DOMAIN = "niara-wallet:contacts-wrap-local:v1";
 // v3 (W7c): the X-Wing public key and its algorithm id; v2 (P-256) and v1 records are refused.
 export const RECIPIENT_DOMAIN = "niara-wallet:contacts-recipient:v3";
 export const LEGACY_DELETE_DOMAIN = "niara-wallet:contacts-legacy-delete:v1";
@@ -51,6 +58,12 @@ export const DEVICE_SEED_INFO = "niara-wallet:contacts-device-xwing:v3";
 /** Algorithm ids (docs/crypto-policy.md §5). */
 export const BOX_ALG = "A256GCM";
 export const WRAP_ALG = "XWING768-HKDF256-A256GCM";
+/** The wrap of a local device (W7d): X-Wing and ephemeral-static ECDH P-256, HKDF-SHA-256 over both secrets, AES-256-GCM. */
+export const LOCAL_WRAP_ALG = "XWING768+ECDHP256-HKDF256-A256GCM";
+/** The device-key algorithm of a local device (W7d): an X-Wing key and a P-256 ECDH key, both required. */
+export const LOCAL_KEM_ALG = "MLKEM768-X25519+ECDH-P256";
+/** Uncompressed P-256 public key bytes. */
+export const EC_PUB_BYTES = 65;
 
 /** Plaintext is padded to a multiple of this many bytes: the server learns the size only in these steps. */
 export const PAD_BYTES = 1024;
@@ -72,7 +85,8 @@ export interface Box {
   ct: string;
 }
 
-export interface Wrap {
+/** A PRF device's wrap: X-Wing only. */
+export interface XWingWrap {
   alg: typeof WRAP_ALG;
   /** The recipient: SHA-256 of its X-Wing public key, hex (recipientId). */
   to: string;
@@ -81,6 +95,21 @@ export interface Wrap {
   iv: string;
   ct: string;
 }
+
+/** A local device's wrap (W7d): X-Wing and ECDH P-256. */
+export interface LocalWrap {
+  alg: typeof LOCAL_WRAP_ALG;
+  /** The recipient: SHA-256 of its X-Wing public key || its P-256 public key, hex (recipientKeyId). */
+  to: string;
+  /** The X-Wing ciphertext (1120 bytes), base64url. */
+  kem: string;
+  /** The ephemeral P-256 public key, uncompressed (65 bytes), base64url. */
+  eph: string;
+  iv: string;
+  ct: string;
+}
+
+export type Wrap = XWingWrap | LocalWrap;
 
 export interface Vault {
   v: 2;
@@ -116,14 +145,20 @@ export interface Tombstone {
 
 export type DeviceKind = "prf" | "local";
 
+/** The device-key algorithm: X-Wing alone (PRF devices), or X-Wing and P-256 (local devices, W7d). */
+export type DeviceAlg = typeof KEM_ALG | typeof LOCAL_KEM_ALG;
+
 export interface Recipient {
-  alg: typeof KEM_ALG;
+  /** KEM_ALG for a "prf" device, LOCAL_KEM_ALG for a "local" one (W7d; a local X-Wing-only record is refused). */
+  alg: DeviceAlg;
   /** The passkey (on-chain device key) that enrolled this device key: compressed P-256, hex. */
   device: string;
   /** SHA-256 of that passkey's credential id (hex), as stored on-chain for the device. */
   cred: string;
   /** The device's X-Wing public key (ML-KEM-768 1184 bytes || X25519 32 bytes), base64url. */
   pub: string;
+  /** LOCAL_KEM_ALG only: the device's P-256 ECDH public key, uncompressed (65 bytes), base64url. */
+  ec?: string;
   kind: DeviceKind;
   at: number;
   nonce: string;
@@ -131,12 +166,31 @@ export interface Recipient {
   proof: WriteProof;
 }
 
-/** This device's key: the public key is shared; the secret is a non-extractable CryptoKey or the JS seed (contacts-kem.ts). */
+/** A local device's P-256 ECDH key (W7d): the private key is a non-extractable CryptoKey (deriveBits). */
+export interface EcPart {
+  pub: Uint8Array;
+  key: CryptoKey;
+}
+
+/**
+ * This device's key: the public key is shared; the X-Wing secret is a non-extractable CryptoKey or
+ * the JS seed (contacts-kem.ts). A local device (LOCAL_KEM_ALG) also has `ec`. A local key with
+ * KEM_ALG and no `ec` is the W7c form, replaced at the next unlock (contacts-engine.ts).
+ */
 export interface DeviceKey {
   kind: DeviceKind;
-  alg: typeof KEM_ALG;
+  alg: DeviceAlg;
   pub: Uint8Array;
   secret: KemSecret;
+  ec?: EcPart;
+}
+
+/** What a wrap is made for: a recipient's public key(s). */
+export interface RecipientKey {
+  alg: DeviceAlg;
+  pub: Uint8Array;
+  /** LOCAL_KEM_ALG: the P-256 public key, uncompressed. */
+  ec?: Uint8Array;
 }
 
 export class ContactsCryptoError extends Error {
@@ -189,6 +243,16 @@ const algId = <T extends string>(v: unknown, want: T, what: string): T => {
   return want;
 };
 const kemPub = (v: unknown, what: string) => b64(v, what, KEM_PUB_BYTES);
+const ecPoint = (v: unknown, what: string) => {
+  const out = b64(v, what, EC_PUB_BYTES);
+  if (out[0] !== 4) throw new ContactsCryptoError("malformed", `${what}: an uncompressed P-256 key`);
+  return out;
+};
+/** A device-key algorithm id: X-Wing alone or X-Wing + P-256, else "unknown-alg". */
+const deviceAlg = (v: unknown, what: string): DeviceAlg => {
+  if (v === KEM_ALG || v === LOCAL_KEM_ALG) return v;
+  throw new ContactsCryptoError("unknown-alg", `${what}: unknown algorithm ${typeof v === "string" ? JSON.stringify(v.slice(0, 40)) : "(none)"}`);
+};
 
 // ------------------------------------------------------------------ the list
 
@@ -277,14 +341,41 @@ export interface WrapContext {
   epoch: number;
 }
 
-/** The recipient id of an X-Wing public key: SHA-256, hex. */
+/** The recipient id of an X-Wing public key: SHA-256, hex (a PRF device's id, and W7c's). */
 export async function recipientId(pub: Uint8Array): Promise<string> {
   return hex(await sha256(pub));
+}
+
+/** The recipient id of a device key: SHA-256 of the X-Wing key, followed by the P-256 key for a local device. */
+export async function recipientKeyId(k: { alg: DeviceAlg; pub: Uint8Array; ec?: Uint8Array | EcPart }): Promise<string> {
+  return hex(await recipientIdBytes(k));
+}
+
+async function recipientIdBytes(k: { alg: DeviceAlg; pub: Uint8Array; ec?: Uint8Array | EcPart }): Promise<Uint8Array> {
+  if (k.alg === KEM_ALG) return sha256(k.pub);
+  const ec = k.ec instanceof Uint8Array ? k.ec : k.ec?.pub;
+  if (!ec || ec.length !== EC_PUB_BYTES) throw new ContactsCryptoError("malformed", "a local device key has a P-256 public key");
+  return sha256(concat(k.pub, ec));
+}
+
+/** The public part of a device key (what others wrap for). */
+export function recipientKeyOf(k: DeviceKey): RecipientKey {
+  return k.alg === LOCAL_KEM_ALG ? { alg: k.alg, pub: k.pub, ec: k.ec?.pub } : { alg: k.alg, pub: k.pub };
 }
 
 /** HKDF info and AES-GCM AAD of a wrap: binds the algorithm, the wallet, the epoch and the recipient. */
 export function wrapInfo(c: WrapContext, to: Uint8Array): Uint8Array {
   return concat(enc.encode(WRAP_DOMAIN), str(WRAP_ALG), str(c.chainTag), c.wallet.toBytes(), u32(c.epoch), to);
+}
+
+/**
+ * HKDF info and AES-GCM AAD of a local wrap (W7d): the algorithm id, the chain, the wallet, the
+ * epoch, the recipient (device id), the X-Wing ciphertext (by its SHA-256: HKDF implementations
+ * cap `info` at 1024 bytes, Node's and OpenSSL's among them, and the ciphertext alone is 1120) and
+ * the ephemeral P-256 public key (65 bytes, as is).
+ */
+export async function localWrapInfo(c: WrapContext, to: Uint8Array, kemCt: Uint8Array, eph: Uint8Array): Promise<Uint8Array> {
+  return concat(enc.encode(LOCAL_WRAP_DOMAIN), str(LOCAL_WRAP_ALG), str(c.chainTag), c.wallet.toBytes(), u32(c.epoch), to, await sha256(kemCt), bytes(eph));
 }
 
 /** The key-encryption key: HKDF-SHA-256 over the X-Wing shared secret, salted with the ciphertext and the public key. */
@@ -294,8 +385,23 @@ async function wrapKek(ss: Uint8Array, kemCt: Uint8Array, pub: Uint8Array, info:
   return subtle().deriveKey({ name: "HKDF", hash: "SHA-256", salt: buf(await sha256(concat(kemCt, pub))), info: buf(info) }, ikm, { name: "AES-GCM", length: 256 }, false, usage);
 }
 
+/**
+ * The local key-encryption key (W7d): HKDF-SHA-256 over BOTH shared secrets (X-Wing || ECDH P-256),
+ * salted with the recipient's two public keys, `info` = localWrapInfo. Both secrets are wiped.
+ */
+async function localWrapKek(ssKem: Uint8Array, ssEc: Uint8Array, pub: Uint8Array, ec: Uint8Array, info: Uint8Array, usage: KeyUsage[]): Promise<CryptoKey> {
+  const both = concat(ssKem, ssEc);
+  ssKem.fill(0);
+  ssEc.fill(0);
+  const ikm = await subtle().importKey("raw", buf(both), "HKDF", false, ["deriveKey"]);
+  both.fill(0);
+  return subtle().deriveKey({ name: "HKDF", hash: "SHA-256", salt: buf(await sha256(concat(pub, ec))), info: buf(info) }, ikm, { name: "AES-GCM", length: 256 }, false, usage);
+}
+
+const importEcPub = (raw: Uint8Array) => subtle().importKey("raw", buf(raw), { name: "ECDH", namedCurve: "P-256" }, true, []);
+
 /** DK encrypted to one device's X-Wing public key, with a fresh encapsulation. */
-export async function wrapKey(dk: Uint8Array, toPub: Uint8Array, c: WrapContext): Promise<Wrap> {
+export async function wrapKey(dk: Uint8Array, toPub: Uint8Array, c: WrapContext): Promise<XWingWrap> {
   if (toPub.length !== KEM_PUB_BYTES) throw new ContactsCryptoError("malformed", "an X-Wing public key is 1216 bytes");
   const to = await sha256(toPub);
   const { ss, ct: kemCt } = await kemEncapsulate(toPub);
@@ -305,12 +411,40 @@ export async function wrapKey(dk: Uint8Array, toPub: Uint8Array, c: WrapContext)
   return { alg: WRAP_ALG, to: hex(to), kem: toBase64Url(kemCt), iv: toBase64Url(iv), ct: toBase64Url(new Uint8Array(ct)) };
 }
 
-/** DK from the wrap addressed to `device`. Throws "no-wrap", "unknown-alg" or "bad-tag". */
+/** DK encrypted to a local device (W7d): a fresh X-Wing encapsulation AND a fresh ephemeral P-256 key against the device's P-256 key. */
+export async function wrapKeyLocal(dk: Uint8Array, to: { pub: Uint8Array; ec: Uint8Array }, c: WrapContext): Promise<LocalWrap> {
+  if (to.pub.length !== KEM_PUB_BYTES) throw new ContactsCryptoError("malformed", "an X-Wing public key is 1216 bytes");
+  if (to.ec.length !== EC_PUB_BYTES || to.ec[0] !== 4) throw new ContactsCryptoError("malformed", "a P-256 public key is 65 bytes, uncompressed");
+  const id = await recipientIdBytes({ alg: LOCAL_KEM_ALG, pub: to.pub, ec: to.ec });
+  const recipientEc = await importEcPub(to.ec);
+  const { ss, ct: kemCt } = await kemEncapsulate(to.pub);
+  const eph = await subtle().generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
+  const ephPub = new Uint8Array(await subtle().exportKey("raw", eph.publicKey));
+  const ssEc = new Uint8Array(await subtle().deriveBits({ name: "ECDH", public: recipientEc }, eph.privateKey, 256));
+  const info = await localWrapInfo(c, id, kemCt, ephPub);
+  const iv = random(12);
+  const kek = await localWrapKek(ss, ssEc, to.pub, to.ec, info, ["encrypt"]);
+  const ct = await subtle().encrypt({ name: "AES-GCM", iv: buf(iv), additionalData: buf(info) }, kek, buf(dk));
+  return { alg: LOCAL_WRAP_ALG, to: hex(id), kem: toBase64Url(kemCt), eph: toBase64Url(ephPub), iv: toBase64Url(iv), ct: toBase64Url(new Uint8Array(ct)) };
+}
+
+/** DK wrapped for a recipient key, in the construction its algorithm id names. */
+export async function wrapFor(dk: Uint8Array, k: RecipientKey, c: WrapContext): Promise<Wrap> {
+  if (k.alg === KEM_ALG) return wrapKey(dk, k.pub, c);
+  if (k.alg === LOCAL_KEM_ALG && k.ec) return wrapKeyLocal(dk, { pub: k.pub, ec: k.ec }, c);
+  throw new ContactsCryptoError("unknown-alg", "no wrap construction for this device key");
+}
+
+/**
+ * DK from the wrap addressed to `device`. Throws "no-wrap", "unknown-alg" or "bad-tag". A local
+ * device opens only a local wrap and needs BOTH its X-Wing secret and its P-256 private key.
+ */
 export async function unwrapKey(wraps: readonly Wrap[], device: DeviceKey, c: WrapContext): Promise<Uint8Array> {
-  const to = await sha256(device.pub);
+  const to = await recipientIdBytes(device);
   const w = wraps.find((x) => x.to === hex(to));
   if (!w) throw new ContactsCryptoError("no-wrap", "no data key is wrapped for this device yet");
-  algId(w.alg, WRAP_ALG, "wrap.alg");
+  const want = device.alg === LOCAL_KEM_ALG ? LOCAL_WRAP_ALG : WRAP_ALG;
+  algId(w.alg, want, "wrap.alg");
   const kemCt = b64(w.kem, "wrap.kem", KEM_CT_BYTES);
   const iv = b64(w.iv, "wrap.iv", 12);
   const ct = b64(w.ct, "wrap.ct", 48);
@@ -318,8 +452,18 @@ export async function unwrapKey(wraps: readonly Wrap[], device: DeviceKey, c: Wr
   try {
     // X-Wing never fails on a wrong ciphertext (implicit rejection): the GCM tag below does.
     const ss = await kemDecapsulate(device.secret, kemCt);
-    const info = wrapInfo(c, to);
-    const kek = await wrapKek(ss, kemCt, device.pub, info, ["decrypt"]);
+    let kek: CryptoKey;
+    let info: Uint8Array;
+    if (w.alg === LOCAL_WRAP_ALG) {
+      if (!device.ec) throw new ContactsCryptoError("malformed", "this device has no P-256 key");
+      const eph = ecPoint(w.eph, "wrap.eph");
+      const ssEc = new Uint8Array(await subtle().deriveBits({ name: "ECDH", public: await importEcPub(eph) }, device.ec.key, 256));
+      info = await localWrapInfo(c, to, kemCt, eph);
+      kek = await localWrapKek(ss, ssEc, device.pub, device.ec.pub, info, ["decrypt"]);
+    } else {
+      info = wrapInfo(c, to);
+      kek = await wrapKek(ss, kemCt, device.pub, info, ["decrypt"]);
+    }
     dk = new Uint8Array(await subtle().decrypt({ name: "AES-GCM", iv: buf(iv), additionalData: buf(info) }, kek, buf(ct)));
   } catch {
     throw new ContactsCryptoError("bad-tag", "the wrapped data key does not decrypt (altered, or another device key)");
@@ -328,13 +472,16 @@ export async function unwrapKey(wraps: readonly Wrap[], device: DeviceKey, c: Wr
   return dk;
 }
 
-/** The box and one wrap per recipient public key (deduplicated, sorted by recipient id). */
-export async function sealVaultBody(dk: Uint8Array, list: readonly ContactEntry[], recipients: readonly Uint8Array[], c: BoxContext): Promise<{ wraps: Wrap[]; box: Box }> {
-  const seen = new Map<string, Uint8Array>();
-  for (const r of recipients) seen.set(await recipientId(r), r);
+/** The box and one wrap per recipient key (deduplicated, sorted by recipient id). A bare Uint8Array is an X-Wing (PRF) key. */
+export async function sealVaultBody(dk: Uint8Array, list: readonly ContactEntry[], recipients: readonly (Uint8Array | RecipientKey)[], c: BoxContext): Promise<{ wraps: Wrap[]; box: Box }> {
+  const seen = new Map<string, RecipientKey>();
+  for (const r of recipients) {
+    const k: RecipientKey = r instanceof Uint8Array ? { alg: KEM_ALG, pub: r } : r;
+    seen.set(await recipientKeyId(k), k);
+  }
   if (seen.size === 0) throw new ContactsCryptoError("malformed", "a vault needs at least one recipient");
   if (seen.size > MAX_RECIPIENTS) throw new ChargeError(`At most ${MAX_RECIPIENTS} device keys`);
-  const wraps = await Promise.all([...seen.values()].map((pub) => wrapKey(dk, pub, c)));
+  const wraps = await Promise.all([...seen.values()].map((k) => wrapFor(dk, k, c)));
   wraps.sort((a, b) => (a.to < b.to ? -1 : a.to > b.to ? 1 : 0));
   return { wraps, box: await sealBox(dk, list, c) };
 }
@@ -361,19 +508,42 @@ export async function deviceKeyFromPrf(prf: Uint8Array, wallet: PublicKey, opts:
   return { kind: "prf", alg: KEM_ALG, pub: pair.pub, secret: pair.secret };
 }
 
-/** A random device key for a browser without PRF (native: generated non-extractable, it never leaves WebCrypto). */
+/**
+ * A random device key for a browser without PRF (W7d): an X-Wing key pair (native: generated
+ * non-extractable; JS: a seed the caller keeps sealed) AND a P-256 ECDH key pair whose private key
+ * is generated non-extractable, so it can only be used by this page while it is open.
+ */
 export async function newLocalDeviceKey(opts: KemKeyOptions = {}): Promise<DeviceKey> {
   const pair = await kemGenerate(opts);
-  return { kind: "local", alg: KEM_ALG, pub: pair.pub, secret: pair.secret };
+  const ec = await subtle().generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
+  const ecPub = new Uint8Array(await subtle().exportKey("raw", ec.publicKey));
+  return { kind: "local", alg: LOCAL_KEM_ALG, pub: pair.pub, secret: pair.secret, ec: { pub: ecPub, key: ec.privateKey } };
+}
+
+/** A local device key in the W7c form (X-Wing only, no P-256 key): replaced at the next unlock (W7d). */
+export function outdatedDeviceKey(k: DeviceKey): boolean {
+  return k.kind === "local" && (k.alg !== LOCAL_KEM_ALG || !k.ec);
 }
 
 // ------------------------------------------------------------------ signed messages
+
+/** A wrap algorithm id this version knows, else "unknown-alg". */
+const wrapAlg = (v: unknown): typeof WRAP_ALG | typeof LOCAL_WRAP_ALG => {
+  if (v === WRAP_ALG || v === LOCAL_WRAP_ALG) return v;
+  return algId(v, WRAP_ALG, "wrap.alg");
+};
 
 /** SHA-256 over the algorithm ids, the wraps (sorted by recipient) and the box: what the owner's signature covers. */
 export async function vaultBodyHash(wraps: readonly Wrap[], box: Box): Promise<Uint8Array> {
   const sorted = [...wraps].sort((a, b) => (a.to < b.to ? -1 : a.to > b.to ? 1 : 0));
   const parts: Uint8Array[] = [u32(sorted.length)];
-  for (const w of sorted) parts.push(str(algId(w.alg, WRAP_ALG, "wrap.alg")), sha256Hex(w.to, "wrap.to"), bytes(b64(w.kem, "wrap.kem")), b64(w.iv, "wrap.iv", 12), bytes(b64(w.ct, "wrap.ct")));
+  for (const w of sorted) {
+    // An X-Wing wrap hashes exactly as in W7c (its signatures still verify); a local wrap adds its ephemeral P-256 key.
+    const alg = wrapAlg(w.alg);
+    parts.push(str(alg), sha256Hex(w.to, "wrap.to"), bytes(b64(w.kem, "wrap.kem")));
+    if (alg === LOCAL_WRAP_ALG) parts.push(bytes(ecPoint((w as LocalWrap).eph, "wrap.eph")));
+    parts.push(b64(w.iv, "wrap.iv", 12), bytes(b64(w.ct, "wrap.ct")));
+  }
   parts.push(str(algId(box.alg, BOX_ALG, "box.alg")), b64(box.iv, "box.iv", 12), bytes(b64(box.ct, "box.ct")));
   return sha256(concat(...parts));
 }
@@ -383,19 +553,32 @@ export async function vaultMessage(p: { chainTag: string; wallet: PublicKey; epo
   return concat(enc.encode(VAULT_DOMAIN), str(p.chainTag), p.wallet.toBytes(), u32(uint(p.epoch, "epoch")), u32(uint(p.seq, "seq")), await vaultBodyHash(p.wraps, p.box), i64(p.at), parseNonce(p.nonce));
 }
 
-/** The binding (v3): signs the whole X-Wing public key, i.e. both its ML-KEM-768 and its X25519 half, and the algorithm id. */
-export function recipientMessage(p: { chainTag: string; wallet: PublicKey; device: string; cred: string; alg: string; pub: string; kind: DeviceKind; at: number; nonce: string }): Uint8Array {
+/** Which device-key algorithm each kind uses (W7d): prf X-Wing alone, local X-Wing + P-256. */
+function checkKindAlg(kind: DeviceKind, alg: DeviceAlg, ec: unknown): void {
+  if (kind === "prf" && (alg !== KEM_ALG || ec !== undefined)) throw new ContactsCryptoError("malformed", "a PRF device key is X-Wing only");
+  if (kind === "local" && alg !== LOCAL_KEM_ALG) throw new ContactsCryptoError("unknown-alg", `a local device key is ${LOCAL_KEM_ALG} (the W7c X-Wing-only form is enrolled again at the next unlock)`);
+  if (kind === "local" && ec === undefined) throw new ContactsCryptoError("malformed", "a local device key has a P-256 public key");
+}
+
+/**
+ * The binding (v3): signs the algorithm id and the whole X-Wing public key (its ML-KEM-768 and its
+ * X25519 half); for a local device (LOCAL_KEM_ALG, W7d) also its P-256 public key.
+ */
+export function recipientMessage(p: { chainTag: string; wallet: PublicKey; device: string; cred: string; alg: string; pub: string; ec?: string; kind: DeviceKind; at: number; nonce: string }): Uint8Array {
   if (!/^0[23][0-9a-f]{64}$/.test(p.device)) throw new ChargeError("device: a compressed P-256 key (hex)");
   if (p.kind !== "prf" && p.kind !== "local") throw new ChargeError("kind: prf or local");
   if (!Number.isSafeInteger(p.at) || p.at < 0) throw new ChargeError("at: unix seconds");
+  const alg = deviceAlg(p.alg, "alg");
+  checkKindAlg(p.kind, alg, p.ec);
   return concat(
     enc.encode(RECIPIENT_DOMAIN),
     str(p.chainTag),
     p.wallet.toBytes(),
     fromHex(p.device),
     sha256Hex(p.cred, "cred"),
-    str(algId(p.alg, KEM_ALG, "alg")),
+    str(alg),
     bytes(kemPub(p.pub, "pub")),
+    ...(alg === LOCAL_KEM_ALG ? [bytes(ecPoint(p.ec, "ec"))] : []),
     new Uint8Array([p.kind === "prf" ? 1 : 0]),
     i64(p.at),
     parseNonce(p.nonce),
@@ -430,11 +613,15 @@ export function parseVault(raw: unknown): Vault {
   if (epoch < 1 || seq < 1) throw new ContactsCryptoError("malformed", "vault: epoch and seq start at 1");
   if (!Array.isArray(o.wraps) || o.wraps.length < 1 || o.wraps.length > MAX_RECIPIENTS) throw new ContactsCryptoError("malformed", `vault: 1 to ${MAX_RECIPIENTS} wraps`);
   const wraps = o.wraps.map((w: Record<string, unknown>): Wrap => {
-    const alg = algId(w?.alg, WRAP_ALG, "wrap.alg");
+    const alg = wrapAlg(w?.alg);
     sha256Hex(w.to, "wrap.to");
     b64(w.kem, "wrap.kem", KEM_CT_BYTES);
     b64(w.iv, "wrap.iv", 12);
     b64(w.ct, "wrap.ct", 48);
+    if (alg === LOCAL_WRAP_ALG) {
+      ecPoint(w.eph, "wrap.eph");
+      return { alg, to: w.to as string, kem: w.kem as string, eph: w.eph as string, iv: w.iv as string, ct: w.ct as string };
+    }
     return { alg, to: w.to as string, kem: w.kem as string, iv: w.iv as string, ct: w.ct as string };
   });
   if (new Set(wraps.map((w) => w.to)).size !== wraps.length) throw new ContactsCryptoError("malformed", "vault: two wraps for one device");
@@ -460,17 +647,28 @@ export function parseTombstone(raw: unknown): Tombstone {
   return { v: "deleted", wallet, seq, epoch, at, nonce: o.nonce, message: o.message, proof: parseProof(o.proof) };
 }
 
-/** Checks a v3 enrollment's shape and algorithm id. v2 (P-256) records are refused ("unknown-alg" or "malformed"). */
+/**
+ * Checks a v3 enrollment's shape and algorithm id: a "prf" device with KEM_ALG, a "local" device
+ * with LOCAL_KEM_ALG and its P-256 key (W7d). v2 (P-256) records and W7c local X-Wing-only records
+ * are refused ("unknown-alg" or "malformed").
+ */
 export function parseRecipient(raw: unknown): Recipient {
   const o = (raw ?? {}) as Record<string, unknown>;
-  const alg = algId(o.alg, KEM_ALG, "recipient.alg");
+  const alg = deviceAlg(o.alg, "recipient.alg");
   if (typeof o.device !== "string" || !/^0[23][0-9a-f]{64}$/.test(o.device)) throw new ContactsCryptoError("malformed", "device: a compressed P-256 key (hex)");
   sha256Hex(o.cred, "cred");
   kemPub(o.pub, "pub");
   if (o.kind !== "prf" && o.kind !== "local") throw new ContactsCryptoError("malformed", "kind: prf or local");
+  checkKindAlg(o.kind, alg, o.ec);
+  if (alg === LOCAL_KEM_ALG) ecPoint(o.ec, "ec");
   const at = unixAt(o.at);
   if (typeof o.nonce !== "string" || typeof o.message !== "string") throw new ContactsCryptoError("malformed", "recipient: nonce and message");
-  return { alg, device: o.device, cred: o.cred as string, pub: o.pub as string, kind: o.kind, at, nonce: o.nonce, message: o.message, proof: parseProof(o.proof) };
+  return { alg, device: o.device, cred: o.cred as string, pub: o.pub as string, ...(alg === LOCAL_KEM_ALG ? { ec: o.ec as string } : {}), kind: o.kind, at, nonce: o.nonce, message: o.message, proof: parseProof(o.proof) };
+}
+
+/** The key(s) an enrollment names, for wrapping. */
+export function recipientKeyFrom(r: Recipient): RecipientKey {
+  return r.alg === LOCAL_KEM_ALG ? { alg: r.alg, pub: fromBase64Url(r.pub), ec: fromBase64Url(r.ec ?? "") } : { alg: r.alg, pub: fromBase64Url(r.pub) };
 }
 
 /** An owner signature (passkey or charges session key) of the wallet at `at`; "bad-signature" otherwise. */
@@ -503,19 +701,19 @@ export async function verifyTombstone(chain: AccountReader, t: Tombstone, chainT
 /**
  * The device-key binding (W7b, v3 in W7c): true only when the recipient's X-Wing key was enrolled
  * with a WebAuthn assertion of the passkey it names (a session key is not enough), over the whole
- * public key (ML-KEM and X25519 halves) and its algorithm id, and that passkey is ACTIVE on the
+ * public key (ML-KEM and X25519 halves), a local device's P-256 key too (W7d), and the algorithm id, and that passkey is ACTIVE on the
  * wallet now (`active`: the on-chain devices) with the same credential id hash. Nothing is ever
  * wrapped for a key this refuses (contacts-engine.ts). A bad signature is false; an RPC failure is
  * rethrown.
  */
 export async function recipientValid(chain: AccountReader, wallet: PublicKey, r: Recipient, active: readonly ActiveDevice[], chainTag: string = DEVNET_CHAIN_TAG): Promise<boolean> {
-  if (r.alg !== KEM_ALG) return false;
+  if (r.alg !== KEM_ALG && r.alg !== LOCAL_KEM_ALG) return false;
   const device = active.find((k) => hex(k.pubkey) === r.device);
   if (!device || hex(device.credentialIdHash) !== r.cred) return false;
   if (r.proof.kind !== "passkey") return false;
   let expected: Uint8Array;
   try {
-    expected = recipientMessage({ chainTag, wallet, device: r.device, cred: r.cred, alg: r.alg, pub: r.pub, kind: r.kind, at: r.at, nonce: r.nonce });
+    expected = recipientMessage({ chainTag, wallet, device: r.device, cred: r.cred, alg: r.alg, pub: r.pub, ec: r.ec, kind: r.kind, at: r.at, nonce: r.nonce });
   } catch {
     return false;
   }

@@ -1,7 +1,8 @@
 # Contacts, end-to-end encrypted (W7)
 
-Status: W7, with the device-key binding of W7b and the post-quantum wraps, export and delete-all of
-W7c (§9, §10; `docs/crypto-policy.md`). Testnet only. Replaces the plaintext store `niara-wallet:contacts:<wallet>`
+Status: W7, with the device-key binding of W7b, the post-quantum wraps, export and delete-all of
+W7c (§9, §10), and the W7d review fixes (§11: local devices wrapped with X-Wing + a non-extractable
+P-256 key; delete-all needs the passkey; `docs/crypto-policy.md`). Testnet only. Replaces the plaintext store `niara-wallet:contacts:<wallet>`
 (an Upstash hash of signed but readable contact records, `app/src/lib/contacts.ts`).
 
 Founder decision: Niara must not be able to read a wallet's contacts.
@@ -14,7 +15,7 @@ Founder decision: Niara must not be able to read a wallet's contacts.
 | **Database leak** (a dump of the store) | Same as above, published. | Same as the operator. |
 | **Database tampering** (edit, swap, replay) | Detected per record (owner signature). | Detected: the whole vault is signed by an owner device over its ciphertext (§3.4), and AES-GCM authenticates every box and wrap. A rollback to an older vault that is still validly signed is refused when this browser already saw a newer one (§3.5). |
 | **Removed device** (lost or sold phone, removed through the D3 flow) | Could read the store while its old session lasted. | Keeps whatever it decrypted before removal (unavoidable), but the removal rotates the data key (§4), so it cannot read anything written afterwards. |
-| **XSS / malicious code from the origin** | Full access. | **Not protected.** The page decrypts in JavaScript; script running in the origin (an XSS bug, or a compromised Niara server serving modified code) can read the data key while the page is open. Mitigations: CSP (`app/src/lib/security/csp.ts`), non-extractable keys at rest, and no plaintext at rest. End-to-end encryption in a web app protects data **at rest on the server**, not against the server's own code. |
+| **XSS / malicious code from the origin** | Full access. | **Not protected while it runs.** The page decrypts in JavaScript; script running in the origin (an XSS bug, or a compromised Niara server serving modified code) can read the data key and the list while the page is open. What it can take **away** is limited (W7d, §11): on a local (non-PRF) device the wrap also needs a P-256 private key that is a non-extractable `CryptoKey`, so the X-Wing seed it may copy opens no later wrap offline. Mitigations: CSP (`app/src/lib/security/csp.ts`), non-extractable keys at rest, no plaintext at rest, delete-all only with the passkey. End-to-end encryption in a web app protects data **at rest on the server**, not against the server's own code. |
 | **Harvest now, decrypt later** (the store's ciphertext recorded today, attacked with a future quantum computer) | — | Since W7c the data key is wrapped with **X-Wing** (ML-KEM-768 + X25519): recovering it needs breaking both ML-KEM and X25519. The W7 P-256 wraps are replaced at the next unlock under a **new** data key (§9). AES-256 keeps 128-bit strength against Grover. |
 | **Key substitution by the server** (it lists its own device key as one of your devices' keys, to be granted DK) | — | Refused (W7b, §3.5): a key counts only with a WebAuthn assertion of that device's own passkey over the key and its credential id hash, verified by the granting device against the device's **active** on-chain key and credential. Nothing is wrapped for a key that fails. The server can still hide a device's record, which delays its grant (denial of service, not disclosure). |
 | **Other sites** | — | Same-origin policy: IndexedDB and WebAuthn credentials are bound to the origin. |
@@ -33,7 +34,8 @@ W7 used P-256 ECDH, §9)
  ├── "prf":   the 32-byte X-Wing seed derived from the passkey's WebAuthn PRF output (reproducible
  │            on any authenticator that holds the same, synced passkey)
  └── "local": random; native WebCrypto: generated non-extractable; JS: a random seed kept sealed
-              under LK, in this browser's IndexedDB
+              under LK, in this browser's IndexedDB; W7d: PLUS a P-256 ECDH key pair, private key
+              generated non-extractable (MLKEM768-X25519+ECDH-P256). Its wrap needs both (§3.3)
 
 LK   local key, AES-256-GCM, generated non-extractable, IndexedDB: encrypts this browser's cache
 ```
@@ -94,6 +96,15 @@ memory while the page uses it (W7 used `generateKey({ name: "ECDH", namedCurve: 
 Some engines have refused to store non-extractable keys in the past; if the `put` fails, that
 browser is treated as having no device storage (§6).
 
+W7d: a local device key is **two** key pairs, algorithm id `MLKEM768-X25519+ECDH-P256`: the X-Wing
+pair above, and `generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"])`, whose
+private key is **non-extractable** in every engine (ECDH P-256 `CryptoKey`s are stored and read
+back from IndexedDB by Chromium, Firefox and WebKit: `docs/compatibility.md`). The data key is
+wrapped for such a device with both (§3.3), so the X-Wing seed that the JS path decrypts into page
+memory is not enough to open anything. PRF devices keep X-Wing only: their key is re-derived from
+the passkey and is the same on every browser of a synced passkey, which a per-browser P-256 key
+would break.
+
 ## 3. Formats
 
 All integers little-endian; `str(s) = u32 len || utf8`; base64url without padding on the wire.
@@ -135,6 +146,27 @@ implementation passes; otherwise `@noble/post-quantum` 0.7.1 (not independently 
 `docs/crypto-policy.md` §6). Both give the same bytes. A wrong ciphertext does not throw (ML-KEM's
 implicit rejection): the GCM tag fails instead.
 
+W7d, local devices (`alg: "XWING768+ECDHP256-HKDF256-A256GCM"`):
+
+```
+to             = SHA-256(recipient X-Wing public key 1216 B || recipient P-256 public key 65 B)   (32 B, hex)
+(ss1, kem)     = X-Wing.Encaps(recipient.pub)                       ss1 32 B, kem 1120 B
+eph            = a fresh ephemeral ECDH P-256 key pair per wrap      eph.pub 65 B (uncompressed)
+ss2            = ECDH(eph.private, recipient.ec)                     (deriveBits, 256 bits)
+info           = "niara-wallet:contacts-wrap-local:v1" || str(alg) || str(chainTag) || wallet || u32 epoch
+                 || to || SHA-256(kem) || str(eph.pub)
+KEK            = HKDF-SHA256(ikm = ss1 || ss2, salt = SHA-256(recipient.pub || recipient.ec), info) → AES-256-GCM
+wrap           = { alg, to, kem, eph, iv, ct = AES-GCM(KEK, iv, DK, AAD = info) }
+```
+The algorithm id, the wallet, the epoch, the device id (`to`), the X-Wing ciphertext and the
+ephemeral P-256 key are all bound in `info` (and so in the AAD). The X-Wing ciphertext enters by
+its SHA-256: HKDF implementations cap `info` at 1024 bytes (Node's and OpenSSL's among them) and
+the ciphertext alone is 1120. Opening needs **both** shared secrets: the X-Wing secret (the seed or
+the native key) and the device's P-256 private key, a non-extractable `CryptoKey` used through
+`deriveBits`. Whoever lacks either gets a key that fails the GCM tag. Against a quantum attacker
+who later breaks P-256, the wrap is still X-Wing; against an attacker who copied the X-Wing seed,
+it is still ECDH with a key that never left the browser.
+
 W7 (v1, read only):
 
 ```
@@ -150,8 +182,9 @@ wrap           = { to: recipient.pub (65 B), eph: eph.pub (65 B), iv, ct = AES-G
 ### 3.4 Vault (the only server record of the list)
 
 W7c: `{ v: 2, … }` with `message = "niara-wallet:contacts-vault:v2" || … || SHA-256(u32 n || each
-wrap sorted by to: str(alg) || to || str(kem) || iv || str(ct) || str(box.alg) || box.iv ||
-str(box.ct)) || …`: the algorithm ids are signed with the ciphertext. Readers (and the server)
+wrap sorted by to: str(alg) || to || str(kem) || [str(eph), local wraps only, W7d] || iv || str(ct)
+|| str(box.alg) || box.iv || str(box.ct)) || …`: the algorithm ids are signed with the ciphertext
+(an X-Wing wrap hashes exactly as in W7c, so W7c signatures still verify). Readers (and the server)
 refuse an id they do not know (`unknown-alg`), including a missing one. W7 (v1):
 
 ```
@@ -174,6 +207,11 @@ base64url), kind, at, nonce, message, proof }` with `message = "niara-wallet:con
 || str(chainTag) || wallet || device || cred || str(alg) || str(pub) || u8 kind || i64 at || nonce`.
 The passkey signs the **whole** X-Wing public key, so both its ML-KEM-768 half and its X25519 half,
 and the algorithm id. v2 records (P-256 keys) are refused by readers and pruned by the server.
+W7d, local devices: `{ alg: "MLKEM768-X25519+ECDH-P256", …, pub, ec: P-256 public key (65 B,
+uncompressed, base64url), kind: "local", … }`, the same domain (v3) with `str(ec)` signed right
+after `str(pub)`: the passkey signs **both** public keys. Readers and the server require
+`kind: "prf"` with `MLKEM768-X25519` and `kind: "local"` with `MLKEM768-X25519+ECDH-P256`; any
+other id, and a local record in the W7c X-Wing-only form, is refused (`unknown-alg`) and pruned.
 W7b (v2), for reference:
 
 ```
@@ -202,7 +240,7 @@ automatically afterwards.
 ```
 niara-wallet:contacts-vault:<wallet>        string: Vault JSON (v2; a W7 v1 until upgraded), or the
                                             "Delete all contacts" tombstone (no TTL)
-niara-wallet:contacts-recipients:<wallet>   hash: recipient id (SHA-256 of the X-Wing key, hex) → Recipient JSON (no TTL)
+niara-wallet:contacts-recipients:<wallet>   hash: recipient id (SHA-256 of the X-Wing key, followed by the P-256 key for a local device, hex) → Recipient JSON (no TTL)
 niara-wallet:contacts:<wallet>              the old plaintext hash: read only for migration, then DEL
 ```
 
@@ -212,8 +250,11 @@ niara-wallet:contacts:<wallet>              the old plaintext hash: read only fo
 device[wallet] = { v: 3, kind, alg, pub (X-Wing),
                    secret: { kind: "native", key: CryptoKey (MLKEM768-X25519, non-extractable) }
                          | { kind: "js", iv, ct = AES-GCM(lk, seed, AAD = "niara-wallet:contacts-device-seed:v3|" + wallet) },
+                   ec?: { pub, key: CryptoKey (ECDH P-256, non-extractable) }   local devices (W7d)
                    lk: CryptoKey (AES-GCM, non-extractable),
-                   legacy?: { kind, pub, privateKey (W7 ECDH, non-extractable) }   until the upgrade (§9) }
+                   legacy?: { kind, pub, privateKey (W7 ECDH, non-extractable) }   until the upgrade (§9)
+                   previous?: { kind, alg, pub, secret }   the W7c key replaced at a rekey (§11), until
+                                                          the vault no longer names it }
 (W7 records were { kind, pub, privateKey, lk }: read as the legacy key only.)
 cache[wallet]  = { iv, ct = AES-GCM(lk, { epoch, seq, dk, contacts }) }
 ```
@@ -295,7 +336,8 @@ localStorage keep the one-time, explicit sync, now into the vault.
 - The QR transfer of §5.
 - W7c: the JS X-Wing (`@noble/post-quantum` 0.7.1) has **no independent audit** and does not claim
   constant-time execution; on the JS path the X-Wing seed is in page memory while contacts are open
-  (it is sealed at rest). An audit, or native ML-KEM in every engine, is open before mainnet.
+  (it is sealed at rest). W7d: on local devices that seed alone opens nothing (§11); on PRF devices
+  it is re-derivable from the passkey anyway, which is the PRF design. An audit, or native ML-KEM in every engine, is open before mainnet.
   Chromium 159 has native ML-KEM but cannot store its keys (§3.7), so today every engine keeps the
   device key on the JS path; the native key is picked up automatically once an engine stores it.
 - W7c: the bindings and the vault signature stay WebAuthn ES256 / P-256 (forgeable only once a
@@ -353,3 +395,50 @@ after would leave a moment with the old key under new wraps: doing both in one w
   list, the device writes that list back under a new data key, after the version it last saw,
   instead of an empty vault (W7 would have overwritten the list with an empty one). The server
   accepts a first write at any `seq ≥ 1` when nothing is stored.
+
+## 11. W7d: what a script can take away from a local device
+
+The external review of W7c found that a local (non-PRF) device kept its X-Wing seed sealed under a
+non-extractable AES key and decrypted it into JavaScript memory on every unlock: an XSS could copy
+the seed and, with the vault ciphertext (the server serves it to any holder of the charges cookie,
+and a copy can be kept), open **every later wrap for that device offline**, until the device was
+removed. In W7b the device key was a non-extractable P-256 `CryptoKey`: usable only by the page
+while it was open.
+
+**The fix.** A local device key is now X-Wing **and** a non-extractable P-256 ECDH key, enrolled
+together (binding v3 signs both public keys) and wrapped for with both (§3.3, id
+`XWING768+ECDHP256-HKDF256-A256GCM`). PRF devices keep the X-Wing-only wrap (§2.2).
+
+| What an XSS on a local device can do | W7c | W7d |
+|---|---|---|
+| Read the list and the current data key while it runs | yes | yes (unchanged: the page decrypts in JS) |
+| Copy the X-Wing seed (JS path; every engine today, `docs/compatibility.md`) | yes | yes, but alone it opens nothing |
+| Copy the P-256 private key | — (none) | **no**: non-extractable `CryptoKey`; `exportKey` and `structuredClone` out of the origin are refused |
+| Open wraps written **after** it stopped running (new epochs, grants, rotations), offline | **yes**, with the seed, until the device is removed | **no**: each wrap needs an ECDH with the device's P-256 key, which only this browser's page can compute |
+| Keep reading the box written under the data key it saw | until the next rotation | until the next rotation (unchanged) |
+| Delete every contact with the session key it may take from IndexedDB | yes (W7c accepted the session key) | **no**: delete-all needs a passkey assertion (§10) |
+
+Residual: an attacker who copied the seed **and** later breaks P-256 with a quantum computer could
+open that device's wraps; post-quantum strength against a seed thief would need a non-extractable
+ML-KEM key, which the app uses automatically wherever the engine can store one (none today:
+Chromium 159 cannot, Firefox and WebKit have no native ML-KEM). Where it can, both halves are
+non-extractable.
+
+**Moving W7c local devices: a rekey with a data-key rotation.** At its next **unlock** (a user
+action: the binding needs a passkey prompt; a background sync answers "locked" and writes nothing),
+a local device still holding a W7c key generates a **new** X-Wing key pair and a P-256 key pair,
+saves them (the old key kept as `previous`), enrolls them, opens the vault once more with the old
+key and writes it under a **new data key at epoch + 1**, wrapped for the valid keys only, in one
+write. Then it forgets the old key. Other devices refuse W7c local enrollments from W7d on, so the
+next device that syncs rotates such a device out; when that device rekeys it is pending until a
+device holding the key grants it (automatic, §5).
+
+Why a rotation, and why a new X-Wing key too: the threat being closed is a seed (and the data key it
+opens) that a script may already have copied. Re-wrapping the **same** data key for the new key
+would leave every later box readable with the old data key, so the old seed would still open the
+list until some unrelated rotation; and keeping the **same** X-Wing key under the new hybrid wrap
+would leave a copied seed one P-256 break away from every new wrap. Rotating in the same write that
+replaces the wrap (as the W7c upgrade did, §9) means nothing on the server opens with the old key
+from then on. If the write fails, the new key is already saved and the old one is still kept, so
+the next unlock finishes the move (unit-tested).
+

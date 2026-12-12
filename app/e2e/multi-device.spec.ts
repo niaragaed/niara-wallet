@@ -42,7 +42,7 @@ async function contactsKeyKind(p: Page): Promise<string[]> {
         const req = indexedDB.open("niara-wallet-contacts");
         req.onsuccess = () => {
           const get = req.result.transaction("device").objectStore("device").getAll();
-          get.onsuccess = () => resolve(get.result.map((r: { v?: number; kind: string; secret?: { kind: string; key?: CryptoKey }; privateKey?: CryptoKey }) => (r.v === 3 ? `${r.kind}:${r.secret!.kind}:${r.secret!.kind === "native" ? r.secret!.key!.extractable : "sealed"}` : `w7:${r.kind}:${r.privateKey?.extractable}`)));
+          get.onsuccess = () => resolve(get.result.map((r: { v?: number; kind: string; secret?: { kind: string; key?: CryptoKey }; ec?: { key: CryptoKey }; privateKey?: CryptoKey }) => (r.v === 3 ? `${r.kind}:${r.secret!.kind}:${r.secret!.kind === "native" ? r.secret!.key!.extractable : "sealed"}${r.ec ? `:ec:${r.ec.key.extractable}` : ""}` : `w7:${r.kind}:${r.privateKey?.extractable}`)));
         };
       }),
   );
@@ -249,7 +249,7 @@ test("removing a device keeps the open charges it created payable, ends its char
   await b.goto("/pay?tab=contacts");
   await b.getByTestId("contacts-unlock").click();
   await expect(b.getByTestId("contacts-pending")).toBeVisible({ timeout: 60_000 });
-  expect(await contactsKeyKind(b)).toEqual(["local:js:sealed"]); // W7c: B plays a browser without native ML-KEM
+  expect(await contactsKeyKind(b)).toEqual(["local:js:sealed:ec:false"]); // W7c: B plays a browser without native ML-KEM
   await a.reload();
   await expect(a.getByTestId("contacts-note-granted")).toBeVisible({ timeout: 60_000 });
   await b.reload();

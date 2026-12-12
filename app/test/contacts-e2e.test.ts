@@ -20,7 +20,9 @@ import {
   sealBox,
   unwrapKey,
   vaultMessage,
+  wrapFor,
   wrapKey,
+  recipientKeyOf,
   type Recipient,
   type Vault,
 } from "../src/lib/contacts-crypto.ts";
@@ -102,7 +104,8 @@ test("wrap/unwrap with a local (IndexedDB) device key; another device, a tampere
   assert.equal(mine.kind, "local");
   const dk = newDataKey();
   const ctx = { chainTag: DEVNET_CHAIN_TAG, wallet, epoch: 4 };
-  const w = await wrapKey(dk, mine.pub, ctx);
+  // W7d: a local device is wrapped for with X-Wing AND its P-256 key.
+  const w = await wrapFor(dk, recipientKeyOf(mine), ctx);
   assert.deepEqual(await unwrapKey([w], mine, ctx), dk);
   await assert.rejects(() => unwrapKey([w], other, ctx), (e: unknown) => e instanceof ContactsCryptoError && e.code === "no-wrap");
   const otherId = await rid(other);

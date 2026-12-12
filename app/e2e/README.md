@@ -96,6 +96,9 @@ checks the vault is v2 with X-Wing wraps and v3 enrollments, then exports the co
 downloaded JSON holds the names and no request carries them) and deletes them all (the confirmation,
 the server left with a tombstone and no enrollment, the list empty and locked after a reload; W7d:
 the confirmation names the passkey and the tombstone is signed by it, not by the session key).
+W7d: a local (non-PRF) key record also holds a P-256 ECDH key whose private key is
+non-extractable (`local:js:sealed:ec:false`), and the vault and enrollment carry
+`XWING768+ECDHP256-HKDF256-A256GCM` / `MLKEM768-X25519+ECDH-P256`.
 `multi-device.spec.ts` starts device B without `SubtleCrypto.supports` so its key takes the JS path
 while A encapsulates natively: they share the contacts, and the rotation covers both. `browser-compat.spec.ts`
 loads the app's pinned `@noble/post-quantum` in the page, checks the official X-Wing vectors of

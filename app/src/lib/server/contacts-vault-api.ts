@@ -4,11 +4,13 @@
 // signature against the wallet's on-chain device keys, as for any other owner record.
 //
 // W7c: only vault v2 (X-Wing wraps, algorithm ids) and v3 enrollments (X-Wing public keys) are
-// accepted. A stored W7 vault (v1) is still served so a device can upgrade it, and the vault that
+// accepted. W7d: a local (non-PRF) device enrolls X-Wing + P-256 (MLKEM768-X25519+ECDH-P256) and is
+// wrapped for with XWING768+ECDHP256-HKDF256-A256GCM; a W7c local X-Wing-only enrollment is refused
+// and pruned like the W7 ones. A stored W7 vault (v1) is still served so a device can upgrade it, and the vault that
 // replaces it must move to a higher epoch (a new data key). W7 enrollments (P-256) are pruned.
 import "server-only";
 import { PublicKey } from "@solana/web3.js";
-import { fromBase64Url, toBase64Url } from "../bytes.ts";
+import { toBase64Url } from "../bytes.ts";
 import { ChargeError, CHARGE_CLOCK_SKEW_SEC, parseKey } from "../charges.ts";
 import { activeDevices, parseProof, verifyWriteProof } from "../charge-verify.ts";
 import { hex } from "../bytes.ts";
@@ -22,7 +24,8 @@ import {
   parseRecipient,
   parseTombstone,
   parseVault,
-  recipientId,
+  recipientKeyFrom,
+  recipientKeyId,
   recipientMessage,
   vaultMessage,
   type LegacyVault,
@@ -126,7 +129,7 @@ async function ownerProof(deps: Deps, wallet: PublicKey, message: Uint8Array, bo
 async function pruneRecipients(deps: Deps, wallet: PublicKey): Promise<void> {
   const active = new Set((await activeDevices(deps.connection, wallet)).map((k) => hex(k.pubkey)));
   const { keep, drop } = await currentRecipients(wallet.toBase58());
-  const gone = await Promise.all(keep.filter((r) => !active.has(r.device)).map((r) => recipientId(fromBase64Url(r.pub))));
+  const gone = await Promise.all(keep.filter((r) => !active.has(r.device)).map((r) => recipientKeyId(recipientKeyFrom(r))));
   await deleteRecipients(wallet.toBase58(), [...drop, ...gone]);
 }
 
@@ -168,7 +171,7 @@ export async function writeRecipient(deps: Deps, body: Record<string, unknown>):
   const wallet = parseKey(body.wallet, "wallet");
   const r = asCharge(() => parseRecipient(body.recipient));
   const at = signedAt(deps, r.at);
-  const message = asCharge(() => recipientMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, device: r.device, cred: r.cred, alg: r.alg, pub: r.pub, kind: r.kind, at, nonce: r.nonce }));
+  const message = asCharge(() => recipientMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, device: r.device, cred: r.cred, alg: r.alg, pub: r.pub, ec: r.ec, kind: r.kind, at, nonce: r.nonce }));
   if (r.message !== toBase64Url(message)) throw new ChargeError("the enrollment does not match what was signed");
   const { proof, signer } = await ownerProof(deps, wallet, message, { proof: r.proof, nonce: r.nonce }, at, "a device key is enrolled with that device's passkey only");
   if (signer.kind !== "owner" || signer.passkey !== r.device) throw new ChargeError("a device enrolls only its own key");
@@ -176,7 +179,7 @@ export async function writeRecipient(deps: Deps, body: Record<string, unknown>):
   if (!device) throw new ChargeError("this device is not on the wallet");
   if (hex(device.credentialIdHash) !== r.cred) throw new ChargeError("the credential does not match this device's passkey on-chain");
   await pruneRecipients(deps, wallet);
-  const id = await recipientId(fromBase64Url(r.pub));
+  const id = await recipientKeyId(recipientKeyFrom(r));
   if (!(await saveRecipient(wallet.toBase58(), id, JSON.stringify(r), MAX_RECIPIENTS))) return fail(409, "too-many", `At most ${MAX_RECIPIENTS} device keys`);
   return ok({ recipient: id }, proof.kind === "passkey" ? wallet.toBase58() : undefined);
 }

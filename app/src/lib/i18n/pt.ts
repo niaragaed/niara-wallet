@@ -118,6 +118,7 @@ export const pt: Dictionary = {
     checkFailed: "A lista de contatos vinda do servidor não passou na verificação (assinatura ou criptografia) e não foi mostrada. Nada foi alterado.",
     pending: "Os contatos ainda não estão disponíveis neste aparelho.",
     upgraded: "Seus contatos agora usam criptografia pós-quântica, com uma chave nova.",
+    rekeyed: "Este aparelho tem uma nova chave de contatos, com uma parte que nunca sai deste navegador, e seus contatos foram criptografados de novo com uma chave nova.",
     cleared: "Seus contatos foram apagados em outro aparelho seu, então a cópia deste aparelho também foi removida.",
     restored: (n: number) => `O servidor da Niara tinha perdido seus contatos; ${n === 1 ? "o contato guardado" : `os ${n} contatos guardados`} neste aparelho ${n === 1 ? "foi salvo" : "foram salvos"} de novo.`,
     exportButton: "Exportar contatos",

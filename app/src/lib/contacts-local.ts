@@ -1,11 +1,16 @@
 // This browser's part of the encrypted contacts (docs/contacts-e2e-design.md §3.7), in IndexedDB
 // (database "niara-wallet-contacts", apart from charge-session-key.ts's "niara-wallet" so neither
 // ever needs the other's schema upgrade):
-//   device[wallet] = { v: 3, kind, alg, pub (X-Wing, 1216 bytes), secret, lk, legacy? }
+//   device[wallet] = { v: 3, kind, alg, pub (X-Wing, 1216 bytes), secret, ec?, lk, legacy?, previous? }
 //       secret  native: the MLKEM768-X25519 private CryptoKey (non-extractable);
 //               js: the 32-byte X-Wing seed, AES-GCM-sealed under lk (never stored in the clear)
+//       ec      local (non-PRF) devices, W7d: the P-256 ECDH key pair, private key non-extractable.
+//               A local wrap needs it AND the X-Wing secret: the seed, which the JS path decrypts
+//               into page memory, opens nothing without it.
 //       lk      AES-GCM 256, non-extractable: seals the seed and the cache
 //       legacy  the W7 P-256 ECDH key (non-extractable), kept only until the v1 vault is upgraded
+//       previous  the W7c X-Wing-only key replaced at a rekey (W7d), kept until the vault is
+//               rewritten without it
 //   cache[wallet]  = { iv, ct }: AES-GCM under lk of { epoch, seq, dk, contacts }
 // A W7 record ({ kind, pub, privateKey, lk }, no `v`) is read as a legacy key only; saving the v3
 // key keeps it (and its lk, so the cache stays readable) until dropLegacy.
@@ -17,7 +22,7 @@
 // keys come back fine), so there the seed is kept JS-side, sealed under lk.
 import { fromBase64Url, toBase64Url } from "./bytes.ts";
 import { kemBackend, kemGenerate } from "./contacts-kem.ts";
-import { KEM_ALG, validateEntries, type DeviceKey, type DeviceKind, type LegacyDeviceKey } from "./contacts-crypto.ts";
+import { KEM_ALG, LOCAL_KEM_ALG, validateEntries, type DeviceAlg, type DeviceKey, type DeviceKind, type LegacyDeviceKey } from "./contacts-crypto.ts";
 import type { CachedState, LocalStore } from "./contacts-engine.ts";
 
 const DB = "niara-wallet-contacts";
@@ -31,14 +36,22 @@ interface LegacyPart {
   privateKey: CryptoKey;
 }
 
-interface DeviceRecord {
-  v: 3;
+type SealedSecret = { kind: "native"; key: CryptoKey } | { kind: "js"; iv: Uint8Array; ct: Uint8Array };
+
+/** One stored device key: the X-Wing part (sealed when JS) and, for local devices, the P-256 part. */
+interface KeyPart {
   kind: DeviceKind;
-  alg: typeof KEM_ALG;
+  alg: DeviceAlg;
   pub: Uint8Array;
-  secret: { kind: "native"; key: CryptoKey } | { kind: "js"; iv: Uint8Array; ct: Uint8Array };
+  secret: SealedSecret;
+  ec?: { pub: Uint8Array; key: CryptoKey };
+}
+
+interface DeviceRecord extends KeyPart {
+  v: 3;
   lk: CryptoKey;
   legacy?: LegacyPart;
+  previous?: KeyPart;
 }
 
 /** The W7 record. */
@@ -103,14 +116,19 @@ export async function indexedDbUsable(): Promise<boolean> {
 const isKey = (k: unknown): k is CryptoKey => typeof CryptoKey !== "undefined" && k instanceof CryptoKey;
 const isV3 = (r: Stored): r is DeviceRecord => (r as DeviceRecord).v === 3;
 
+function validPart(o: Partial<KeyPart> | undefined): boolean {
+  if (!o || !(o.pub instanceof Uint8Array)) return false;
+  const s = o.secret;
+  const secretOk = s?.kind === "native" ? isKey(s.key) : s?.kind === "js" && s.iv instanceof Uint8Array && s.ct instanceof Uint8Array;
+  if (!secretOk) return false;
+  if (o.alg === LOCAL_KEM_ALG) return o.ec?.pub instanceof Uint8Array && isKey(o.ec.key);
+  return o.alg === KEM_ALG && o.ec === undefined;
+}
+
 function valid(r: unknown): r is Stored {
   const o = r as Partial<DeviceRecord & W7Record> | undefined;
   if (!o || !isKey(o.lk) || !(o.pub instanceof Uint8Array)) return false;
-  if (o.v === 3) {
-    const s = o.secret as DeviceRecord["secret"] | undefined;
-    if (o.alg !== KEM_ALG) return false;
-    return s?.kind === "native" ? isKey(s.key) : s?.kind === "js" && s.iv instanceof Uint8Array && s.ct instanceof Uint8Array;
-  }
+  if (o.v === 3) return validPart(o) && (o.previous === undefined || validPart(o.previous));
   return isKey(o.privateKey);
 }
 
@@ -142,6 +160,30 @@ export function nativeKemKeysPersist(): Promise<boolean> {
   return nativeProbe;
 }
 
+/** The stored form of a device key: the X-Wing seed sealed under lk (JS) or the CryptoKey (native); the P-256 CryptoKey as is. */
+async function sealPart(k: DeviceKey, lk: CryptoKey, wallet: string): Promise<KeyPart> {
+  let secret: SealedSecret;
+  if (k.secret.kind === "native") {
+    secret = { kind: "native", key: k.secret.key };
+  } else {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: bs(iv), additionalData: bs(seedAad(wallet)) }, lk, bs(k.secret.seed)));
+    secret = { kind: "js", iv, ct };
+  }
+  return { kind: k.kind, alg: k.alg, pub: k.pub, secret, ...(k.alg === LOCAL_KEM_ALG && k.ec ? { ec: { pub: k.ec.pub, key: k.ec.key } } : {}) };
+}
+
+async function openPart(p: KeyPart, lk: CryptoKey, wallet: string): Promise<DeviceKey | null> {
+  const ec = p.alg === LOCAL_KEM_ALG && p.ec ? { ec: { pub: p.ec.pub, key: p.ec.key } } : {};
+  if (p.secret.kind === "native") return { kind: p.kind, alg: p.alg, pub: p.pub, secret: { kind: "native", key: p.secret.key }, ...ec };
+  try {
+    const seed = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: bs(p.secret.iv), additionalData: bs(seedAad(wallet)) }, lk, bs(p.secret.ct)));
+    return { kind: p.kind, alg: p.alg, pub: p.pub, secret: { kind: "js", seed }, ...ec };
+  } catch {
+    return null;
+  }
+}
+
 /** The browser store of one wallet's contacts, for the engine. */
 export function browserLocalStore(wallet: string): LocalStore & { forget(): Promise<void> } {
   async function record(): Promise<Stored | null> {
@@ -167,37 +209,34 @@ export function browserLocalStore(wallet: string): LocalStore & { forget(): Prom
       if (known) return known;
       const r = await record();
       if (!r || !isV3(r)) return null;
-      let key: DeviceKey;
-      if (r.secret.kind === "native") {
-        key = { kind: r.kind, alg: KEM_ALG, pub: r.pub, secret: { kind: "native", key: r.secret.key } };
-      } else {
-        try {
-          const seed = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: bs(r.secret.iv), additionalData: bs(seedAad(wallet)) }, r.lk, bs(r.secret.ct)));
-          key = { kind: r.kind, alg: KEM_ALG, pub: r.pub, secret: { kind: "js", seed } };
-        } catch {
-          return null;
-        }
-      }
-      memKey.set(wallet, key);
+      const key = await openPart(r, r.lk, wallet);
+      if (key) memKey.set(wallet, key);
       return key;
     },
-    async saveDevice(k) {
+    async saveDevice(k, opts = {}) {
       const prev = await record();
       // Reuse the local key when there is one (the cache it sealed stays readable), else a new one.
       const lk = prev?.lk ?? (await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]));
       const legacy: LegacyPart | undefined = prev ? (isV3(prev) ? prev.legacy : { kind: prev.kind, pub: prev.pub, privateKey: prev.privateKey }) : undefined;
-      let secret: DeviceRecord["secret"];
-      if (k.secret.kind === "native") {
-        secret = { kind: "native", key: k.secret.key };
-      } else {
-        const iv = crypto.getRandomValues(new Uint8Array(12));
-        const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: bs(iv), additionalData: bs(seedAad(wallet)) }, lk, bs(k.secret.seed)));
-        secret = { kind: "js", iv, ct };
-      }
-      const r: DeviceRecord = { v: 3, kind: k.kind, alg: KEM_ALG, pub: k.pub, secret, lk, ...(legacy ? { legacy } : {}) };
+      const previous = opts.previous ? await sealPart(opts.previous, lk, wallet) : undefined;
+      const r: DeviceRecord = { v: 3, ...(await sealPart(k, lk, wallet)), lk, ...(legacy ? { legacy } : {}), ...(previous ? { previous } : {}) };
       const done = await write(r);
       memKey.set(wallet, k);
       return done;
+    },
+    async previousDevice() {
+      const r = await record();
+      if (!r || !isV3(r) || !r.previous) return null;
+      return openPart(r.previous, r.lk, wallet);
+    },
+    async dropPrevious() {
+      const r = await record();
+      if (!r || !isV3(r) || !r.previous) return;
+      const key = memKey.get(wallet);
+      const rest: DeviceRecord = { ...r };
+      delete rest.previous;
+      await write(rest);
+      if (key) memKey.set(wallet, key);
     },
     async legacyDevice(): Promise<LegacyDeviceKey | null> {
       const r = await record();

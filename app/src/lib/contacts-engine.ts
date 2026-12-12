@@ -14,6 +14,13 @@
 //            the devices whose v3 binding verifies, in a single write. The W7 key is then forgotten
 //            locally. Nothing on the server stays decryptable from a v1 wrap, and the v1 data key
 //            opens nothing written after it.
+//   rekey    (W7d) a local (non-PRF) device still holding its W7c X-Wing-only key gets, at its next
+//            unlock, a NEW key pair: X-Wing and a non-extractable P-256 ECDH key, enrolled with one
+//            passkey assertion. It opens the vault once more with the old key (kept as `previous`
+//            until then) and writes it under a NEW data key at epoch + 1 wrapped for the valid
+//            keys: the old key, and the data key it could open, open nothing written after. Other
+//            devices refuse W7c local enrollments, so they rotate such a device out until it rekeys
+//            and is granted again.
 //   unlock   give this browser a device key (from the passkey's PRF output, else a random one),
 //            enroll it (one passkey assertion), then sync.
 //   mutate   apply one change to the list and write it (retried on a concurrent write).
@@ -22,13 +29,13 @@
 //            drops every device enrollment and any plaintext record. Other devices verify the
 //            tombstone and clear their cached copy.
 import type { PublicKey } from "@solana/web3.js";
-import { fromBase64Url, toBase64Url } from "./bytes.ts";
+import { toBase64Url } from "./bytes.ts";
 import type { WriteProof } from "./charges.ts";
 import { activeDevices, type AccountReader, type ActiveDevice } from "./charge-verify.ts";
 import { MAX_CONTACTS, verifiedContacts, type Contact } from "./contacts.ts";
 import {
   ContactsCryptoError,
-  KEM_ALG,
+  LOCAL_KEM_ALG,
   deleteAllMessage,
   deviceKeyFromPrf,
   legacyDeleteMessage,
@@ -37,11 +44,14 @@ import {
   newLocalDeviceKey,
   openBox,
   openLegacyVault,
+  outdatedDeviceKey,
   parseLegacyVault,
   parseRecipient,
   parseTombstone,
   parseVault,
-  recipientId,
+  recipientKeyFrom,
+  recipientKeyId,
+  recipientKeyOf,
   recipientMessage,
   recipientValid,
   sealVaultBody,
@@ -55,6 +65,7 @@ import {
   type LegacyDeviceKey,
   type LegacyVault,
   type Recipient,
+  type RecipientKey,
   type Tombstone,
   type Vault,
 } from "./contacts-crypto.ts";
@@ -111,8 +122,14 @@ export interface CachedState {
 export interface LocalStore {
   /** This browser's X-Wing device key (null: none yet, even if a W7 key is still kept). */
   device(): Promise<DeviceKey | null>;
-  /** false when the key could not be persisted (kept for this page only). Keeps a W7 key already stored. */
-  saveDevice(k: DeviceKey): Promise<boolean>;
+  /**
+   * false when the key could not be persisted (kept for this page only). Keeps a W7 key already
+   * stored. `previous`: the key being replaced (W7d rekey), kept until dropPrevious.
+   */
+  saveDevice(k: DeviceKey, opts?: { previous?: DeviceKey }): Promise<boolean>;
+  /** The key this browser had before a rekey (W7d), until the vault was rewritten without it. */
+  previousDevice(): Promise<DeviceKey | null>;
+  dropPrevious(): Promise<void>;
   /** The W7 P-256 key this browser kept, until the v1 vault is upgraded. */
   legacyDevice(): Promise<LegacyDeviceKey | null>;
   dropLegacy(): Promise<void>;
@@ -167,6 +184,8 @@ export type SyncNote =
   | { kind: "legacy-kept"; error: string }
   /** The W7 vault was written again with X-Wing wraps under a new data key (W7c). */
   | { kind: "upgraded" }
+  /** This local device replaced its X-Wing-only key with X-Wing + a non-extractable P-256 key, and the list was re-keyed (W7d). */
+  | { kind: "rekeyed" }
   /** The owner deleted all contacts (here or on another device): this browser's copy was cleared. */
   | { kind: "cleared" }
   /** The server had no vault and no deletion marker: this browser's last list was written back. */
@@ -199,14 +218,15 @@ interface Open {
   wrapped: string[];
 }
 
-/** Recipient id -> X-Wing public key, of the keys allowed to hold the data key. */
-type Keys = Map<string, Uint8Array>;
+/** Recipient id -> public key(s), of the keys allowed to hold the data key. */
+type Keys = Map<string, RecipientKey>;
 
 /** Enrolls this device's public key: the binding, a WebAuthn assertion of this device's passkey. */
 async function enroll(d: EngineDeps, key: DeviceKey): Promise<Recipient> {
   const nonce = await d.api.nonce();
   const at = d.now();
-  const base = { alg: KEM_ALG as typeof KEM_ALG, device: d.signer.device, cred: d.signer.cred, pub: toBase64Url(key.pub), kind: key.kind, at, nonce };
+  const local = key.alg === LOCAL_KEM_ALG && key.ec;
+  const base = { alg: key.alg, device: d.signer.device, cred: d.signer.cred, pub: toBase64Url(key.pub), ...(local ? { ec: toBase64Url(key.ec!.pub) } : {}), kind: key.kind, at, nonce };
   const message = recipientMessage({ chainTag: d.chainTag, wallet: d.wallet, ...base });
   const r: Recipient = { ...base, message: toBase64Url(message), proof: await d.signer.assert(message) };
   await d.api.writeRecipient(r);
@@ -267,13 +287,13 @@ async function stored(d: EngineDeps, snap: VaultSnapshot, cached: CachedState | 
 }
 
 /** The enrollments the server listed, parsed (a junk or older-format record is skipped) with their ids. */
-async function parsedRecipients(raws: readonly unknown[]): Promise<{ r: Recipient; id: string; pub: Uint8Array }[]> {
-  const out: { r: Recipient; id: string; pub: Uint8Array }[] = [];
+async function parsedRecipients(raws: readonly unknown[]): Promise<{ r: Recipient; id: string; key: RecipientKey }[]> {
+  const out: { r: Recipient; id: string; key: RecipientKey }[] = [];
   for (const raw of raws) {
     try {
       const r = parseRecipient(raw);
-      const pub = fromBase64Url(r.pub);
-      out.push({ r, id: await recipientId(pub), pub });
+      const key = recipientKeyFrom(r);
+      out.push({ r, id: await recipientKeyId(key), key });
     } catch {
       // refused: an unknown algorithm or a malformed record never receives the key
     }
@@ -282,9 +302,9 @@ async function parsedRecipients(raws: readonly unknown[]): Promise<{ r: Recipien
 }
 
 /** The recipients that may hold the key: bound by their own passkey, a device on the wallet now. */
-async function validRecipients(d: EngineDeps, recipients: readonly { r: Recipient; id: string; pub: Uint8Array }[], active: readonly ActiveDevice[]): Promise<Keys> {
+async function validRecipients(d: EngineDeps, recipients: readonly { r: Recipient; id: string; key: RecipientKey }[], active: readonly ActiveDevice[]): Promise<Keys> {
   const out: Keys = new Map();
-  for (const x of recipients) if (await recipientValid(d.chain, d.wallet, x.r, active, d.chainTag)) out.set(x.id, x.pub);
+  for (const x of recipients) if (await recipientValid(d.chain, d.wallet, x.r, active, d.chainTag)) out.set(x.id, x.key);
   return out;
 }
 
@@ -335,8 +355,19 @@ export async function sync(d: EngineDeps, opts: SyncOptions = {}): Promise<SyncR
 
 async function syncOpen(d: EngineDeps, opts: SyncOptions = {}): Promise<{ result: SyncResult; st?: Open; keys?: Keys }> {
   const notes: SyncNote[] = [];
-  const key = await d.local.device();
+  let key = await d.local.device();
   if (!key) return { result: { status: "locked", notes } };
+  let rekeyed = false;
+  if (outdatedDeviceKey(key)) {
+    // W7c local key (an X-Wing seed a script could copy): replaced on the next user action. Others no
+    // longer wrap for it, so without a prompt this device is locked until the user unlocks.
+    if (!opts.interactive) return { result: { status: "locked", notes } };
+    const native = d.local.nativeKeysPersist ? await d.local.nativeKeysPersist() : true;
+    const next = await newLocalDeviceKey({ native });
+    if (!(await d.local.saveDevice(next, { previous: key }))) throw new ContactsUnavailable("storage", "This browser cannot keep the contacts key (private window or blocked storage)");
+    key = next;
+    rekeyed = true;
+  }
   const snap = await d.api.read();
   const active = await activeDevices(d.chain, d.wallet);
   let cached = await d.local.cache();
@@ -350,27 +381,37 @@ async function syncOpen(d: EngineDeps, opts: SyncOptions = {}): Promise<{ result
   }
 
   // This device's enrollment must be on the server and valid (re-enrolled if it was dropped).
-  const mine = await recipientId(key.pub);
+  const mine = await recipientKeyId(key);
   let recipients = await parsedRecipients(snap.recipients ?? []);
   const own = recipients.find((x) => x.id === mine);
   if (!own || !(await recipientValid(d.chain, d.wallet, own.r, active, d.chainTag))) {
     // Signing the binding needs a passkey prompt: only when the user asked (the unlock button, a change).
     if (!opts.interactive) return { result: { status: "locked", notes } };
     const r = await enroll(d, key);
-    recipients = [...recipients.filter((x) => x.id !== mine), { r, id: mine, pub: key.pub }];
+    recipients = [...recipients.filter((x) => x.id !== mine), { r, id: mine, key: recipientKeyOf(key) }];
   }
   // Every key wrapped for below passed recipientValid (this device's own key included: it was
   // just checked or enrolled), so a key the server substituted or a removed device never gets DK.
   const keys = await validRecipients(d, recipients, active);
-  keys.set(mine, key.pub);
+  keys.set(mine, recipientKeyOf(key));
 
   let st: Open;
   if (now.kind === "vault") {
     try {
       st = await openVault(d, now.vault, key);
     } catch (e) {
-      if (e instanceof ContactsCryptoError && e.code === "no-wrap") return { result: { status: "pending", notes } };
-      throw e;
+      if (!(e instanceof ContactsCryptoError && e.code === "no-wrap")) throw e;
+      // After a rekey (W7d) the vault is still wrapped for the key being replaced: open it with that
+      // one. Its id is not among `keys` (W7c local enrollments are refused), so the rotation below
+      // always follows: a new data key the old key never held.
+      const previous = await d.local.previousDevice();
+      if (!previous) return { result: { status: "pending", notes } };
+      try {
+        st = await openVault(d, now.vault, previous);
+      } catch (e2) {
+        if (e2 instanceof ContactsCryptoError && e2.code === "no-wrap") return { result: { status: "pending", notes } };
+        throw e2;
+      }
     }
     const stale = st.wrapped.filter((id) => !keys.has(id));
     const missing = [...keys.keys()].filter((id) => !st.wrapped.includes(id));
@@ -378,7 +419,7 @@ async function syncOpen(d: EngineDeps, opts: SyncOptions = {}): Promise<{ result
       // A wrap is addressed to a device no longer on the wallet (or never validly enrolled): new
       // data key, new epoch, wrapped for the valid devices only.
       st = await commit(d, newDataKey(), st.epoch + 1, st.seq, st.contacts, keys);
-      notes.push({ kind: "rotated" });
+      notes.push({ kind: rekeyed || (await d.local.previousDevice()) ? "rekeyed" : "rotated" });
     } else if (missing.length > 0) {
       st = await commit(d, st.dk, st.epoch, st.seq, st.contacts, keys);
       notes.push({ kind: "granted", count: missing.length });
@@ -417,6 +458,8 @@ async function syncOpen(d: EngineDeps, opts: SyncOptions = {}): Promise<{ result
     if (m.note) notes.push(m.note);
   }
   await d.local.saveCache({ epoch: st.epoch, seq: st.seq, dk: st.dk, contacts: st.contacts });
+  // The vault on the server is wrapped only for `keys` now: the replaced key opens nothing current.
+  await d.local.dropPrevious();
   return { result: { status: "ready", contacts: st.contacts, notes, soleLocalDevice: active.length === 1 && key.kind === "local" }, st, keys };
 }
 
@@ -481,6 +524,7 @@ export async function deleteAll(d: EngineDeps, attempts = 3): Promise<void> {
     }
     await d.local.saveCache({ epoch, seq, dk: new Uint8Array(0), contacts: [] });
     await d.local.dropLegacy();
+    await d.local.dropPrevious();
     return;
   }
 }

@@ -278,18 +278,19 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   // a key kept in IndexedDB), and the server holds ciphertext only. W7c: the key is X-Wing. Where the
   // engine can store a native MLKEM768-X25519 key it is a non-extractable CryptoKey; Chromium 159 has
   // the algorithm but cannot store its keys (IndexedDB returns null), so there the seed is kept
-  // sealed under a non-extractable AES key ("js:sealed").
+  // sealed under a non-extractable AES key ("js:sealed"). W7d: a local device also holds a P-256 ECDH
+  // key whose private key is non-extractable ("ec:false"), and is wrapped for with both.
   expect(await a.evaluate(() => new Promise((resolve) => {
     const req = indexedDB.open("niara-wallet-contacts");
     req.onsuccess = () => {
       const get = req.result.transaction("device").objectStore("device").getAll();
-      get.onsuccess = () => resolve(get.result.map((r: { v?: number; kind: string; secret?: { kind: string; key?: CryptoKey }; privateKey?: CryptoKey }) => (r.v === 3 ? `${r.kind}:${r.secret!.kind}:${r.secret!.kind === "native" ? r.secret!.key!.extractable : "sealed"}` : `w7:${r.kind}:${r.privateKey?.extractable}`)));
+      get.onsuccess = () => resolve(get.result.map((r: { v?: number; kind: string; secret?: { kind: string; key?: CryptoKey }; ec?: { key: CryptoKey }; privateKey?: CryptoKey }) => (r.v === 3 ? `${r.kind}:${r.secret!.kind}:${r.secret!.kind === "native" ? r.secret!.key!.extractable : "sealed"}${r.ec ? `:ec:${r.ec.key.extractable}` : ""}` : `w7:${r.kind}:${r.privateKey?.extractable}`)));
     };
-  }))).toEqual([expect.stringMatching(/^local:(native:false|js:sealed)$/)]);
+  }))).toEqual([expect.stringMatching(/^local:(native:false|js:sealed):ec:false$/)]);
   const stored = await a.evaluate(() => fetch("/api/charges/contacts-vault").then((r) => r.text()));
   expect(stored).toContain('"vault":{"v":2');
-  expect(stored).toContain('"alg":"XWING768-HKDF256-A256GCM"');
-  expect(stored).toContain('"alg":"MLKEM768-X25519"');
+  expect(stored).toContain('"alg":"XWING768+ECDHP256-HKDF256-A256GCM"');
+  expect(stored).toContain('"alg":"MLKEM768-X25519+ECDH-P256"');
   expect(stored).not.toContain(aliasB);
   expect(await a.evaluate(() => fetch("/api/charges/contacts").then((r) => r.json()))).toMatchObject({ contacts: [] });
   // W6b: the contact is a signed, synced contact: the search reads it once the charges session is open.
