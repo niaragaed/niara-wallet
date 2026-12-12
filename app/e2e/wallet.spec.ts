@@ -539,10 +539,13 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await a.getByTestId("contacts-delete-all").click();
   await expect(a.getByTestId("contacts-notice")).toHaveText("All your contacts were deleted from Niara's server and from this device.");
   expect(confirmText).toContain("Delete all 2 contacts?");
+  expect(confirmText).toContain("You will confirm with your passkey.");
   await expect(a.getByTestId("contacts-empty")).toBeVisible();
   const afterDelete = (await a.evaluate(() => fetch("/api/charges/contacts-vault").then((r) => r.json()))) as { vault: unknown; v1: unknown; deleted: { v: string; proof: { kind: string } } | null; recipients: unknown[] };
   expect(afterDelete.vault).toBeNull();
   expect(afterDelete.deleted?.v).toBe("deleted");
+  // W7d: signed by the device's passkey (the server refuses the charges session key for this).
+  expect(afterDelete.deleted?.proof.kind).toBe("passkey");
   expect(afterDelete.recipients).toEqual([]);
   expect(JSON.stringify(afterDelete)).not.toContain('"wraps"');
   // After a reload: an empty list, and contacts must be unlocked again to be used (the bindings went too).

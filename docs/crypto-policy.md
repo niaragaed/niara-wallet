@@ -50,7 +50,7 @@ those dates for confidentiality, because harvested data does not expire.
 | Device-key binding (v3) | WebAuthn ES256 assertion over the device's **whole** X-Wing public key (ML-KEM-768 half and X25519 half) and its algorithm id | the passkey | which keys may receive the data key | as long as the enrollment | S | OK (forgery risk only) |
 | Vault signature | owner WriteProof: WebAuthn ES256, or the session key (ECDSA P-256) with its delegation | passkey / IndexedDB | integrity of the ciphertext | as long as the vault | S | OK |
 | Local cache | AES-256-GCM under a non-extractable key (IndexedDB) | this browser | the list, the data key | until replaced | C-long, on the device | OK |
-| "Delete all contacts" tombstone | owner WriteProof (ES256 or session key) over version, epoch, time, nonce | — | that the owner deleted the list (no rollback, no restore over it) | until the next vault | S | OK: holds no ciphertext and no key |
+| "Delete all contacts" tombstone | WebAuthn ES256 assertion of a device's passkey over version, epoch, time, nonce (W7d: the server refuses the charges session key; tombstones from W7c may carry one) | — | that the owner deleted the list (no rollback, no restore over it) | until the next vault | S | OK: holds no ciphertext and no key |
 | "Export contacts" file | none: decrypted JSON, made on the device and saved by the browser | — | the list, in the user's hands | the user decides | user-held | by design (user autonomy); the app says anyone with the file can read it |
 | Legacy plaintext contacts (`niara-wallet:contacts:<wallet>`) | none (owner-signed JSON) | — | names, targets | **no TTL**, deleted after migration | C-long | **Plaintext** until each owner opens contacts once |
 

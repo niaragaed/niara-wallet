@@ -123,7 +123,7 @@ export const en = {
     exportHint: "Saves your contacts to a file, decrypted on this device; nothing is sent to Niara. Anyone who has the file can read it.",
     exported: "Your contacts were saved to a file on this device.",
     deleteAll: "Delete all contacts",
-    deleteAllConfirm: (n: number) => `Delete all ${n} ${n === 1 ? "contact" : "contacts"}? They are deleted from Niara's server and from every device of this wallet, and this cannot be undone. Export them first if you want a copy.`,
+    deleteAllConfirm: (n: number) => `Delete all ${n} ${n === 1 ? "contact" : "contacts"}? They are deleted from Niara's server and from every device of this wallet, and this cannot be undone. Export them first if you want a copy. You will confirm with your passkey.`,
     deletedAll: "All your contacts were deleted from Niara's server and from this device.",
   },
   cards: {

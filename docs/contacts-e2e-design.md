@@ -301,6 +301,9 @@ localStorage keep the one-time, explicit sync, now into the vault.
 - W7c: the bindings and the vault signature stay WebAuthn ES256 / P-256 (forgeable only once a
   quantum computer exists, not a harvest-now risk); see `docs/crypto-policy.md` §4.
 - W7c: delete the read-only v1 code once no v1 vault is left in the store.
+- W7d: devices still accept a "Delete all" tombstone signed by the charges session key on read
+  (W7c wrote such tombstones; the server refuses new ones). Require a passkey on read once a store
+  scan finds no session-signed tombstone (`"v":"deleted"` with `proof.kind` `session`).
 
 ## 9. Post-quantum upgrade (W7c)
 
@@ -332,11 +335,20 @@ after would leave a moment with the old key under new wraps: doing both in one w
   network; the screen says that anyone with the file can read it.
 - **Delete all contacts / Apagar todos os contatos** (after a confirmation): the owner signs
   `"niara-wallet:contacts-delete-all:v1" || str(chainTag) || wallet || u32 seq || u32 epoch || i64 at
-  || nonce` (passkey or charges session key). The server stores that **tombstone** in the vault's
-  place at `seq + 1` (compare-and-set, never a lower epoch) and deletes every enrollment and any
-  plaintext record. The tombstone holds no ciphertext and no key. Every device verifies it and
-  clears its cached copy, even in a background sync. The next vault uses a new data key at a higher
-  epoch; a replayed older vault is refused as a rollback.
+  || nonce` with a WebAuthn assertion of **this device's passkey** (W7d: one prompt, the
+  confirmation says so). The server refuses a tombstone signed by the 12-hour charges session key
+  (`allowSession = false`, as for enrollments): that key sits in IndexedDB and signs without a
+  prompt, so a script that took it (an XSS) could otherwise wipe every contact. W7c accepted the
+  session key here. The server stores that **tombstone** in the vault's place at `seq + 1`
+  (compare-and-set, never a lower epoch) and deletes every enrollment and any plaintext record. The
+  tombstone holds no ciphertext and no key. Every device verifies it and clears its cached copy,
+  even in a background sync. The next vault uses a new data key at a higher epoch; a replayed older
+  vault is refused as a rollback.
+  Devices still accept a session-signed tombstone when they read one: the server stopped storing
+  them in W7d, but tombstones written during W7c are signed that way, and refusing them on read
+  would leave those wallets unable to sync or delete again. Requiring a passkey on read too (against
+  a server that colludes with a stolen session key) waits for a store scan that finds no
+  session-signed tombstone left (open item, §8).
 - **Restore**: when the server returns no vault and no tombstone but this browser has a cached
   list, the device writes that list back under a new data key, after the version it last saw,
   instead of an empty vault (W7 would have overwritten the list with an empty one). The server

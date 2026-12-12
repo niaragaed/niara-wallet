@@ -17,7 +17,8 @@
 //   unlock   give this browser a device key (from the passkey's PRF output, else a random one),
 //            enroll it (one passkey assertion), then sync.
 //   mutate   apply one change to the list and write it (retried on a concurrent write).
-//   delete   "Delete all contacts": an owner-signed tombstone replaces the vault, and the server
+//   delete   "Delete all contacts": a tombstone signed by this device's passkey (never the session
+//            key, W7d) replaces the vault, and the server
 //            drops every device enrollment and any plaintext record. Other devices verify the
 //            tombstone and clear their cached copy.
 import type { PublicKey } from "@solana/web3.js";
@@ -94,7 +95,7 @@ export interface Signer {
   /** SHA-256 of this device's passkey credential id, hex (as on-chain). */
   cred: string;
   prove(message: Uint8Array): Promise<WriteProof>;
-  /** Always a WebAuthn assertion of this device's passkey (one prompt): the device-key binding. */
+  /** Always a WebAuthn assertion of this device's passkey (one prompt): the device-key binding and "Delete all contacts". */
   assert(message: Uint8Array): Promise<WriteProof>;
 }
 
@@ -470,7 +471,8 @@ export async function deleteAll(d: EngineDeps, attempts = 3): Promise<void> {
     const nonce = await d.api.nonce();
     const at = d.now();
     const message = deleteAllMessage({ chainTag: d.chainTag, wallet: d.wallet, seq, epoch, at, nonce });
-    const t: Tombstone = { v: "deleted", wallet: d.wallet.toBase58(), seq, epoch, at, nonce, message: toBase64Url(message), proof: await d.signer.prove(message) };
+    // Always a passkey assertion (one prompt): the server refuses the charges session key here (W7d).
+    const t: Tombstone = { v: "deleted", wallet: d.wallet.toBase58(), seq, epoch, at, nonce, message: toBase64Url(message), proof: await d.signer.assert(message) };
     try {
       await d.api.deleteAll(t, prevSeq);
     } catch (e) {

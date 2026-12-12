@@ -107,9 +107,14 @@ export async function vaultFor(wallet: string): Promise<ApiResult> {
   return ok({ vault, v1, deleted, recipients: (await currentRecipients(wallet)).keep, legacy: await legacyCount(wallet) });
 }
 
-async function ownerProof(deps: Deps, wallet: PublicKey, message: Uint8Array, body: Record<string, unknown>, at: number, allowSession = true) {
+/**
+ * The owner's proof over `message`. `passkeyOnly`: the reason a WebAuthn assertion of a device's
+ * passkey is required (the charges session key is refused), for enrollments and "Delete all".
+ */
+async function ownerProof(deps: Deps, wallet: PublicKey, message: Uint8Array, body: Record<string, unknown>, at: number, passkeyOnly?: string) {
+  const allowSession = passkeyOnly === undefined;
   const proof = parseProof(body.proof);
-  if (!allowSession && proof.kind !== "passkey") throw new ChargeError("a device key is enrolled with that device's passkey only");
+  if (!allowSession && proof.kind !== "passkey") throw new ChargeError(passkeyOnly);
   if (typeof body.nonce !== "string") throw new ChargeError("nonce: missing");
   if (!(await consumeNonce(body.nonce, wallet.toBase58()))) throw new ChargeError("this approval was already used or has expired; try again");
   if (proof.kind === "session" && deps.nowSec > proof.delegation.expiresAt) throw new ChargeError("the 12-hour charges session has ended; approve with your passkey again");
@@ -165,7 +170,7 @@ export async function writeRecipient(deps: Deps, body: Record<string, unknown>):
   const at = signedAt(deps, r.at);
   const message = asCharge(() => recipientMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, device: r.device, cred: r.cred, alg: r.alg, pub: r.pub, kind: r.kind, at, nonce: r.nonce }));
   if (r.message !== toBase64Url(message)) throw new ChargeError("the enrollment does not match what was signed");
-  const { proof, signer } = await ownerProof(deps, wallet, message, { proof: r.proof, nonce: r.nonce }, at, false);
+  const { proof, signer } = await ownerProof(deps, wallet, message, { proof: r.proof, nonce: r.nonce }, at, "a device key is enrolled with that device's passkey only");
   if (signer.kind !== "owner" || signer.passkey !== r.device) throw new ChargeError("a device enrolls only its own key");
   const device = (await activeDevices(deps.connection, wallet)).find((k) => hex(k.pubkey) === r.device);
   if (!device) throw new ChargeError("this device is not on the wallet");
@@ -200,6 +205,8 @@ export async function deleteLegacy(deps: Deps, body: Record<string, unknown>): P
  * never at a lower epoch), then every enrollment (`DEL niara-wallet:contacts-recipients:<wallet>`)
  * and any plaintext record (`DEL niara-wallet:contacts:<wallet>`) are deleted. What stays is the
  * tombstone: wallet, version, epoch, time, nonce and the signature, no ciphertext and no key.
+ * W7d: signed by a device's passkey only. The 12-hour charges session key (a key in IndexedDB that
+ * signs without a prompt) is refused, so whoever holds it cannot wipe every contact.
  */
 export async function deleteAll(deps: Deps, body: Record<string, unknown>): Promise<ApiResult> {
   const wallet = parseKey(body.wallet, "wallet");
@@ -209,7 +216,8 @@ export async function deleteAll(deps: Deps, body: Record<string, unknown>): Prom
   const at = signedAt(deps, t.at);
   const message = deleteAllMessage({ chainTag: DEVNET_CHAIN_TAG, wallet, seq: t.seq, epoch: t.epoch, at, nonce: t.nonce });
   if (t.message !== toBase64Url(message)) throw new ChargeError("the deletion does not match what was signed");
-  const { proof } = await ownerProof(deps, wallet, message, { proof: t.proof, nonce: t.nonce }, at);
+  const { proof, signer } = await ownerProof(deps, wallet, message, { proof: t.proof, nonce: t.nonce }, at, "deleting all contacts needs this device's passkey");
+  if (signer.kind !== "owner") throw new ChargeError("only the wallet's owner can delete the contacts");
   const result = await putVaultIf(wallet.toBase58(), prevSeq, JSON.stringify(t), seqOf, (raw) => {
     if (raw && t.epoch < head(raw).epoch) throw new ChargeError("epoch: the deletion names an older data key than the stored one");
   });

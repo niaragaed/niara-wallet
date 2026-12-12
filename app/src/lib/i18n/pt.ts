@@ -124,7 +124,7 @@ export const pt: Dictionary = {
     exportHint: "Salva seus contatos em um arquivo, descriptografados neste aparelho; nada é enviado à Niara. Quem tiver o arquivo consegue lê-lo.",
     exported: "Seus contatos foram salvos em um arquivo neste aparelho.",
     deleteAll: "Apagar todos os contatos",
-    deleteAllConfirm: (n: number) => `Apagar ${n === 1 ? "o contato" : `todos os ${n} contatos`}? Eles são apagados do servidor da Niara e de todos os aparelhos desta carteira, e não dá para desfazer. Exporte antes se quiser uma cópia.`,
+    deleteAllConfirm: (n: number) => `Apagar ${n === 1 ? "o contato" : `todos os ${n} contatos`}? Eles são apagados do servidor da Niara e de todos os aparelhos desta carteira, e não dá para desfazer. Exporte antes se quiser uma cópia. Você vai confirmar com a sua passkey.`,
     deletedAll: "Todos os seus contatos foram apagados do servidor da Niara e deste aparelho.",
   },
   cards: {

@@ -7,7 +7,9 @@ import { Keypair, type Connection, type PublicKey } from "@solana/web3.js";
 import { ml_kem768_x25519 as xwing } from "@noble/post-quantum/hybrid.js";
 import { DISC } from "../../src/lib/accounts.ts";
 import { concat, fromBase64Url, hex, toBase64Url } from "../../src/lib/bytes.ts";
-import { chargeChallenge } from "../../src/lib/charges.ts";
+import { chargeChallenge, delegationMessage, type WriteProof } from "../../src/lib/charges.ts";
+import { parseDelegation } from "../../src/lib/charge-verify.ts";
+import { generateSessionKey, signWithSessionKey } from "../../src/lib/charge-session-key.ts";
 import { DEVNET_CHAIN_TAG, PROGRAM_ID, base64url, deviceHistoryPda } from "../../src/lib/niara.ts";
 import { newContactId, type Contact } from "../../src/lib/contacts.ts";
 import { KEM_ALG, recipientId, recipientMessage, type ContactEntry, type DeviceKey, type LegacyDeviceKey, type Recipient, type Vault } from "../../src/lib/contacts-crypto.ts";
@@ -50,6 +52,19 @@ export async function passkeyProof(d: Device, message: Uint8Array) {
   const authenticatorData = Buffer.concat([createHash("sha256").update("localhost").digest(), Buffer.from([0x05]), Buffer.alloc(4)]);
   const sig = sign("sha256", Buffer.concat([authenticatorData, createHash("sha256").update(clientDataJSON).digest()]), { key: d.key, dsaEncoding: "der" });
   return { kind: "passkey" as const, passkey: d.hex, authenticatorData: toBase64Url(authenticatorData), clientDataJSON: toBase64Url(clientDataJSON), signature: toBase64Url(sig) };
+}
+
+/**
+ * A charges session key of device `d` (a v1 delegation its passkey signed, valid for 12 hours from
+ * the world's clock): returns a signer of WriteProofs of kind "session", as the browser makes them.
+ */
+export async function sessionProver(w: World, d: Device): Promise<(message: Uint8Array) => Promise<WriteProof>> {
+  const k = await generateSessionKey();
+  const expiresAt = w.clock + 12 * 3600 - 60;
+  const nonce = (await nonceFor({ wallet: w.wallet.toBase58() })).body.nonce as string;
+  const m = delegationMessage({ chainTag: DEVNET_CHAIN_TAG, wallet: w.wallet, sessionKey: k.publicKey, expiresAt, nonce });
+  const delegation = parseDelegation({ sessionKey: hex(k.publicKey), expiresAt, nonce, message: toBase64Url(m), proof: await passkeyProof(d, m) });
+  return async (message) => ({ kind: "session", delegation, signature: toBase64Url(await signWithSessionKey(k.privateKey, message)) });
 }
 
 /** A wallet on a fake chain: current devices, and the on-chain device history (spec §7) once a device was removed. */

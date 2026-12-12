@@ -107,7 +107,9 @@ export async function readyContacts(session: Session): Promise<SyncResult> {
 /**
  * "Delete all contacts" (after the user confirmed): an owner-signed deletion replaces the vault and
  * the server drops every device enrollment and plaintext record; this browser's copy is cleared.
- * Signed with the charges session key (opened first if needed: one passkey prompt).
+ * Signed by this device's passkey (one prompt; the server refuses the charges session key for it).
+ * Reading the vault needs the charges session cookie: without one, the session is opened first
+ * (one more prompt, or none when this device's session key can resume it).
  */
 export async function deleteAllContacts(session: Session): Promise<void> {
   try {
