@@ -18,6 +18,8 @@ export async function simulateAndSend(
   payer: Keypair,
   instructions: TransactionInstruction[],
   maxSpendLamports: number,
+  /** Runs once the simulation passed, before the send (the per-wallet limit, counted on requests the program accepted); may throw. */
+  beforeSend?: () => Promise<void>,
 ): Promise<{ signature: string; blockhash: string; lastValidBlockHeight: number }> {
   const connection = serverConnection();
   // The balance and the simulation read "processed", the newest state the node has: an owner action
@@ -60,6 +62,7 @@ export async function simulateAndSend(
     throw new RelayRejected("too-expensive", "this transaction would cost the payer more than allowed", 422);
   }
 
+  await beforeSend?.();
   const signature = await connection.sendRawTransaction(tx.serialize(), { skipPreflight: true, maxRetries: 5 });
   return { signature, blockhash, lastValidBlockHeight };
 }

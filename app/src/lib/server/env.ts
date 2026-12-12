@@ -80,7 +80,15 @@ export async function isNiaraWallet(key: PublicKey): Promise<boolean> {
   );
 }
 
-/** Client IP as seen by Vercel (first x-forwarded-for hop). */
-export function clientIp(headers: Headers): string {
-  return headers.get("x-real-ip") ?? headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown";
+/**
+ * The client's address, as far as this deployment can trust it. On Vercel (VERCEL=1, set at build and
+ * runtime): x-forwarded-for only, which Vercel overwrites with the address it saw and does not take
+ * from outside, "to prevent IP spoofing" (https://vercel.com/docs/headers/request-headers). A client's
+ * own x-real-ip is never read there. Off Vercel (next dev, the local-validator e2e, not public):
+ * x-real-ip, then x-forwarded-for, so an e2e can give each simulated device its own address.
+ */
+export function clientIp(headers: Headers, onVercel = process.env.VERCEL === "1"): string {
+  const forwarded = headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  if (onVercel) return forwarded || "unknown";
+  return headers.get("x-real-ip")?.trim() || forwarded || "unknown";
 }

@@ -11,6 +11,7 @@ import { acquireLock, releaseLock } from "@/lib/server/lock";
 import { freeMarker, markerInstruction } from "@/lib/server/markers";
 import { simulateAndSend } from "@/lib/server/send";
 import { OWNER_LOCK_TTL_SEC, sendInOrder, type SendState, type Sent } from "@/lib/server/owner-order";
+import { IP_CEILING, RELAY_CHARGE_PER_WALLET, RELAY_PER_WALLET } from "@/lib/server/limits";
 import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
 
 export const runtime = "nodejs";
@@ -79,7 +80,7 @@ export async function POST(request: Request) {
 
   const ip = clientIp(request.headers);
   // A cheap ceiling before any parsing or chain lookup; the per-kind limits come once the plan is known.
-  const anyLimit = await hit([{ name: "relay-any:ip", key: ip, max: 120, windowSec: 600 }]);
+  const anyLimit = await hit([{ name: "relay-any:ip", key: ip, ...IP_CEILING.relayAny }]);
   if (anyLimit) return fail("rate-limited", "Too many requests from this address; wait a few minutes", 429);
 
   let body: unknown;
@@ -109,16 +110,15 @@ export async function POST(request: Request) {
 
     // A charges session's create_charge / revoke_charge have their own buckets, so a shop creating
     // charges does not use up what its wallet's own actions need (their rent is capped per day below).
+    // Per IP: only a high ceiling (carriers put many users behind one address). Per wallet, the main
+    // limit, is counted once the simulation passed, i.e. on a request the program accepted, so a
+    // request that only names a wallet never uses up that wallet's budget (limits.ts).
     const sessionCharge = plan.kind === "create_charge" || plan.kind === "revoke_charge";
-    const limits = sessionCharge
-      ? [
-          { name: "relay-charge:ip", key: ip, max: 60, windowSec: 600 },
-          { name: "relay-charge:wallet", key: wallet, max: 30, windowSec: 600 },
-        ]
-      : [
-          { name: "relay:ip", key: ip, max: 30, windowSec: 600 },
-          { name: "relay:wallet", key: wallet, max: 20, windowSec: 600 },
-        ];
+    const limits: { name: string; key: string; max: number; windowSec: number }[] = [
+      { name: sessionCharge ? "relay-charge:ip" : "relay:ip", key: ip, ...IP_CEILING.relay },
+    ];
+    const walletLimit = sessionCharge ? { name: "relay-charge:wallet", key: wallet, ...RELAY_CHARGE_PER_WALLET } : { name: "relay:wallet", key: wallet, ...RELAY_PER_WALLET };
+    // Wallet creation stays per IP (no owner signature exists yet): see docs/technical-reference.md.
     if (plan.kind === "create_wallet") limits.push({ name: "create:ip", key: ip, max: 5, windowSec: 86_400 });
     const exceeded = await hit(limits);
     if (exceeded) {
@@ -168,7 +168,10 @@ export async function POST(request: Request) {
         if (!marker) throw new Refused(fail("daily-cap", `Daily limit reached: ${DEVICE_RENT_CAP_PER_DAY} device changes per wallet per day`, 429));
         instructions.push(markerInstruction(relayer.publicKey, marker));
       }
-      return simulateAndSend(relayer, instructions, MAX_SPEND_LAMPORTS);
+      return simulateAndSend(relayer, instructions, MAX_SPEND_LAMPORTS, async () => {
+        if (plan.kind === "create_wallet" || plan.kind === "expire_delegation") return;
+        if (await hit([walletLimit])) throw new RelayRejected("rate-limited", "Too many requests for this wallet; wait a few minutes", 429);
+      });
     };
 
     if (plan.kind !== "execute") return json({ ok: true, ...(await send()) }, 200);

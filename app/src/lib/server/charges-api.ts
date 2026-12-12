@@ -15,6 +15,7 @@ import { DISC } from "../accounts.ts";
 import { consumeNonce, getCharge, insertCharge, issueNonce, listAgentNames, listCharges, listContacts, saveAgentName, saveCharge } from "./charge-store.ts";
 import { agentNameMessage, validateAgentName, type AgentName } from "../agent-names.ts";
 import { CHARGE_CLOCK_SKEW_SEC } from "../charges.ts";
+import { WalletRateLimited, countOwnerWrite } from "./limits.ts";
 
 export interface ApiResult {
   status: number;
@@ -58,6 +59,7 @@ export async function registerCharge(deps: Deps, body: Record<string, unknown>):
   if (!charge) return fail(409, "not-on-chain", "This charge is not open on-chain (create it first)");
   if (!(await labelMatches(charge.labelHash, label, message))) return fail(409, "label-mismatch", "The label and message do not match the charge created on-chain");
   const entry: ChargeIndex = { v: 3, reference: reference.toBase58(), wallet: wallet.toBase58(), label, message, listedAt: deps.nowSec, deletedAt: null };
+  await countOwnerWrite(entry.wallet);
   if (!(await insertCharge(entry))) return fail(409, "exists", "This reference is listed under another wallet");
   return ok({ charge: entry });
 }
@@ -92,6 +94,7 @@ export async function openSession(deps: Deps, body: Record<string, unknown>): Pr
   if (!(await deviceKeys(deps.connection, wallet)).some((k) => equalBytes(k, s.passkey))) {
     throw new ChargeError("the device that opened this session is no longer on the wallet; approve with your passkey again");
   }
+  await countOwnerWrite(wallet.toBase58());
   return { ...ok({ wallet: wallet.toBase58(), expiresAt: s.expiresAt }, wallet.toBase58()), sessionExpiresAt: s.expiresAt };
 }
 
@@ -119,6 +122,7 @@ export async function removeCharge(deps: Deps, wallet: string, reference: string
   const r = await getCharge(reference);
   if (!r) return fail(404, "not-found", "No such charge");
   if (r.wallet !== wallet) return fail(403, "not-yours", "This charge belongs to another wallet");
+  await countOwnerWrite(wallet);
   if (!isOldCharge(r)) {
     const state = await chargeState(deps.connection, new PublicKey(r.wallet), ref);
     if (state.state === "open") return fail(409, "still-open", "Revoke an open charge before removing it");
@@ -143,6 +147,7 @@ export async function setAgentName(deps: Deps, body: Record<string, unknown>): P
   if (!(await consumeNonce(body.nonce, wallet.toBase58()))) throw new ChargeError("this approval was already used or has expired; try again");
   if (proof.kind === "session" && deps.nowSec > proof.delegation.expiresAt) throw new ChargeError("the 12-hour charges session has ended; approve with your passkey again");
   await verifyWriteProof(deps.connection, wallet, message, proof, { allowAgent: false, allowSession: true, activeAt: at });
+  await countOwnerWrite(wallet.toBase58());
   const record: AgentName = { wallet: wallet.toBase58(), agent: agent.toBase58(), name, at, nonce: body.nonce, message: toBase64Url(message), proof };
   await saveAgentName(record);
   return ok({ name: record }, proof.kind === "passkey" ? record.wallet : undefined);
@@ -168,6 +173,7 @@ export async function guard(fn: () => Promise<ApiResult>): Promise<ApiResult> {
     return await fn();
   } catch (e) {
     if (e instanceof ChargeError) return fail(400, "refused", e.message);
+    if (e instanceof WalletRateLimited) return fail(429, "rate-limited", e.message);
     throw e;
   }
 }

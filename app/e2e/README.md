@@ -160,8 +160,10 @@ IndexedDB, same passkeys) open their contacts:
 
 Passkeys come from `context.credentials`, which answers `navigator.credentials` in every engine and
 has no PRF: every device has a local key, the case that changed the most. Each device context sends
-its own `x-real-ip` (198.51.100.x): the app's per-IP limits (60 charges-API writes per 10 minutes,
-240 chain reads a minute) would otherwise be shared by five devices on one local address. WebKit drops `Secure`
+its own `x-real-ip` (198.51.100.x): the app's per-IP limits (the 240 chain reads a minute of
+`/api/rpc`, and the per-IP ceilings) would otherwise be shared by five devices on one local address.
+Only a server off Vercel reads `x-real-ip`; on Vercel the app reads `x-forwarded-for`, which Vercel
+overwrites, so a client cannot choose its address this way in production (`env.ts` `clientIp`). WebKit drops `Secure`
 cookies on http://localhost and the charges session cookie is `Secure` there, so for WebKit only the
 spec moves that cookie into the jar without the flag (production is HTTPS).
 

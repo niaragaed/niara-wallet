@@ -1,5 +1,6 @@
-// HTTP plumbing shared by the /api/charges/* routes: body size, rate limits (per IP and per
-// wallet, like the short-link limits), the devnet check, and the session cookie.
+// HTTP plumbing shared by the /api/charges/* routes: body size, the per-IP ceiling (the per-wallet
+// limit is counted once the owner's signature verified: limits.ts), the devnet check, and the
+// session cookie.
 import "server-only";
 import { NextResponse } from "next/server";
 import { clientIp, ensureDevnet, serverConnection } from "./env.ts";
@@ -7,6 +8,7 @@ import { STORE_MISSING_MESSAGE, hit, sharedStoreMissing } from "./rate-limit.ts"
 import { NOT_DEVNET_MESSAGE, NotDevnetError } from "./cluster.ts";
 import { readCookie, sessionCookie, sessionKey, signSession, verifySession } from "./charge-session.ts";
 import { guard, type ApiResult, type Deps } from "./charges-api.ts";
+import { IP_CEILING } from "./limits.ts";
 
 const MAX_BODY_BYTES = 8192;
 
@@ -28,8 +30,9 @@ export function sessionWallet(request: Request): string | ApiResult {
 }
 
 /**
- * Runs `fn` with the parsed JSON body after the IP limit (and the wallet limit when the body
- * names one). `kind` picks the limit: writes (nonce, create, change, session) or reads.
+ * Runs `fn` with the parsed JSON body after the per-IP ceiling. `kind` picks the ceiling: writes
+ * (nonce, create, change, session) or reads. The per-wallet limit, the main one, is counted inside
+ * `fn` once the owner's signature verified (countOwnerWrite), never on a wallet the body only names.
  */
 export async function handle(
   request: Request,
@@ -40,7 +43,7 @@ export async function handle(
   // Production without the shared store: refuse, never fall back to one instance's memory.
   if (sharedStoreMissing()) return respond(failure(503, "store-missing", STORE_MISSING_MESSAGE), request);
   const ip = clientIp(request.headers);
-  const ipLimit = kind === "write" ? { name: "charges:ip", key: ip, max: 60, windowSec: 600 } : { name: "charges-read:ip", key: ip, max: 240, windowSec: 600 };
+  const ipLimit = kind === "write" ? { name: "charges:ip", key: ip, ...IP_CEILING.chargesWrite } : { name: "charges-read:ip", key: ip, ...IP_CEILING.chargesRead };
   if (await hit([ipLimit])) return respond(failure(429, "rate-limited", "Too many requests; wait a few minutes"), request);
 
   let body: Record<string, unknown> = {};
@@ -53,11 +56,6 @@ export async function handle(
       body = parsed as Record<string, unknown>;
     } catch {
       return respond(failure(400, "bad-request", "Body must be a JSON object"), request);
-    }
-    if (kind === "write" && typeof body.wallet === "string") {
-      if (await hit([{ name: "charges:wallet", key: body.wallet.slice(0, 64), max: 60, windowSec: 600 }])) {
-        return respond(failure(429, "rate-limited", "Too many requests for this wallet; wait a few minutes"), request);
-      }
     }
   }
 

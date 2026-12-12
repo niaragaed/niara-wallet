@@ -36,6 +36,7 @@ import {
 import { consumeNonce } from "./charge-store.ts";
 import { deleteAllRecipients, deleteLegacyHash, deleteRecipients, getVaultRaw, legacyCount, listRecipientEntries, putVaultIf, saveRecipient } from "./contacts-vault-store.ts";
 import type { ApiResult, Deps } from "./charges-api.ts";
+import { countOwnerWrite } from "./limits.ts";
 
 /** Request body limit of this route: a full vault (200 contacts, base64url, 32 X-Wing wraps) and its proof. */
 export const VAULT_BODY_BYTES = 256 * 1024;
@@ -122,6 +123,8 @@ async function ownerProof(deps: Deps, wallet: PublicKey, message: Uint8Array, bo
   if (!(await consumeNonce(body.nonce, wallet.toBase58()))) throw new ChargeError("this approval was already used or has expired; try again");
   if (proof.kind === "session" && deps.nowSec > proof.delegation.expiresAt) throw new ChargeError("the 12-hour charges session has ended; approve with your passkey again");
   const signer = await verifyWriteProof(deps.connection, wallet, message, proof, { allowAgent: false, allowSession, activeAt: at });
+  // The wallet's budget (the main limit, W7e) counts only writes its owner signed.
+  await countOwnerWrite(wallet.toBase58());
   return { proof, signer };
 }
 

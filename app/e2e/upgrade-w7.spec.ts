@@ -95,9 +95,10 @@ let devices = 0;
 
 /**
  * A device: its own browser context (IndexedDB, passkey) and its own client address. The app limits
- * requests per IP (`x-real-ip`, set by Vercel in production): 60 charges-API writes per 10 minutes,
- * 240 chain reads a minute. Five devices behind one local IP would share those budgets, which phones
- * on their own networks never do, so each sends its own documentation-range address (198.51.100.x).
+ * some requests per IP (240 chain reads a minute; high per-IP ceilings elsewhere). Five devices behind
+ * one local IP would share those budgets, so each sends its own documentation-range address
+ * (198.51.100.x) in `x-real-ip`, which only a server off Vercel reads: on Vercel the app reads
+ * `x-forwarded-for`, which Vercel overwrites, so this header cannot pick an address in production.
  */
 async function newDevice(browser: Browser, webkit: boolean): Promise<Dev> {
   const ctx = await browser.newContext({ extraHTTPHeaders: { "x-real-ip": `198.51.100.${++devices}` } });

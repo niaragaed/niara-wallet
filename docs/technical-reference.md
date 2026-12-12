@@ -305,13 +305,52 @@ A charge never expires by time. It is an on-chain account (above) that closes wh
 
 **Agent names** (`app/src/lib/agent-names.ts`, `GET`/`POST /api/charges/agent-names`). On `/agents` the owner can name each agent (at most 32 characters). The name is signed by the owner (session key or passkey) over `"niara-wallet:agent-name:v1"` | chain tag | wallet | agent | name | at | nonce. Charges and Agents show it only when its signature verifies, as a label set by the owner ("your label"), never as proof of who the agent is.
 
-**Routes:** `POST /api/charges/nonce`; `GET /api/charges` (the session's list) and `POST /api/charges` (list a charge open on-chain); `GET /api/charges/<reference>` (label, message and the state read from the chain) and `POST /api/charges/<reference>` `{ action: "remove" }` (hide a closed or old charge; session cookie); `POST /api/charges/session`; `GET`/`POST /api/charges/agent-names`; `GET /c/<reference>` (opens Pay on an open charge, or answers "Charge cancelled", "Payment already made" or "Old charge: create it again"). Writes are rate limited per IP and per wallet.
+**Routes:** `POST /api/charges/nonce`; `GET /api/charges` (the session's list) and `POST /api/charges` (list a charge open on-chain); `GET /api/charges/<reference>` (label, message and the state read from the chain) and `POST /api/charges/<reference>` `{ action: "remove" }` (hide a closed or old charge; session cookie); `POST /api/charges/session`; `GET`/`POST /api/charges/agent-names`; `GET /c/<reference>` (opens Pay on an open charge, or answers "Charge cancelled", "Payment already made" or "Old charge: create it again"). Writes are rate limited per wallet, counted once the owner's signature verified, under a high per-IP ceiling (see "Rate limits" below).
 
 **RPC cost:** the Charges screen reads every listed charge once, then polls only **Open** ones (every 10 s, slower in a hidden tab), through `/api/rpc`.
 
 **Device removal** signs nothing again: charges live on-chain whoever created them, and a charges session opened by the removed device stops working at once (the program checks its device). A device can still never remove itself.
 
 **Limits.** The program keeps no tombstone, so a reference is single use by convention (the app and the connector always generate a fresh one). The label check protects against a leaked Upstash token, **not against a compromised Niara server**, which serves the JavaScript and the `/api/rpc` proxy; amounts, mints and states come from the chain, and a payer should check the recipient and amount shown by their wallet.
+
+### Rate limits (W7e)
+
+Mobile carriers commonly put many subscribers behind one public IP (carrier-grade NAT), so a per-IP
+limit tight enough to stop one person also stops everyone else on that address. Writes signed by a
+wallet's owner are limited **per wallet**, and the wallet's budget is counted only **after** the
+owner's signature verified (contacts, agent names, the list session) or, for relayed transactions,
+after the simulation passed (the program checked the passkey or session-key signature). A request
+that only names a wallet cannot use up that wallet's budget. The per-IP limits stay, as a high
+ceiling of about one request a second per address, so one source cannot make the server do
+unbounded store and RPC work (`app/src/lib/server/limits.ts`). All counters live in Upstash.
+
+| What | Main limit (per wallet, verified) | Per-IP ceiling |
+| --- | --- | --- |
+| `/api/charges/*` owner writes: contacts vault, enrollments, "Delete all", plaintext clean-up, agent names, list session, listing and hiding charges | 60 per 10 min | 600 writes per 10 min (nonces included) |
+| `/api/charges/*` reads | none (the session cookie names the wallet) | 1200 per 10 min |
+| `/api/relay` owner actions (`execute`) | 20 per 10 min | 300 per 10 min; 600 relay requests of any kind |
+| `/api/relay` charges session `create_charge` / `revoke_charge` | 30 per 10 min | 300 per 10 min |
+
+60 owner writes per 10 minutes is a full contacts sync of four devices (one write each, plus
+grants and rotations) several times over; nonces are not counted against the wallet, only the
+writes that use them. 20 relayed owner actions per 10 minutes is far above what a person signs with
+a passkey, and the daily rent caps (on-chain markers) still bound what the relayer pays.
+
+Still per IP only, because no owner signature exists yet or the request is not the owner's:
+wallet creation (5 per IP per day), the faucet (5 per IP per hour), `/api/pay` (30 per 10 min, plus
+60 per recipient), short links (30 per 10 min), the `/api/rpc` read proxy (240 a minute) and
+external-wallet payments sent through it (10 per IP and 5 per payer per 10 minutes). Behind a
+carrier NAT these can refuse a user who did nothing wrong; replacing them needs another signal
+(for example a bot check) and is open before mainnet.
+
+**Which address.** On Vercel the server reads `x-forwarded-for` only. Vercel documents that it
+overwrites that header with the client address it saw and does not forward one sent from outside,
+"to prevent IP spoofing" ([Vercel request headers](https://vercel.com/docs/headers/request-headers));
+`x-real-ip` is documented as identical, but the server does not rely on it there. Off Vercel
+(`next dev`, the local-validator e2e) it reads `x-real-ip`, then `x-forwarded-for`: those servers
+are not public. That is why the e2e may give each simulated device its own `x-real-ip`: a deployed
+server ignores the header, so a client cannot pick its address with it. A trusted proxy in front
+of Vercel (Enterprise) would change what `x-forwarded-for` holds; none is used.
 
 ## AI agent connector (MCP)
 
