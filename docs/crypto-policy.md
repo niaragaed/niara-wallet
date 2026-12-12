@@ -1,6 +1,6 @@
 # Niara crypto policy
 
-Status: W7c, December 2026. Applies to every Niara repository; this first version inventories
+Status: W7c, December 2026; corrected in W7d (transport, §3.5; X-Wing draft-11). Applies to every Niara repository; this first version inventories
 `niara-wallet` (client, server, on-chain program, MCP agent). TESTNET ONLY.
 
 Founder rule (2026-12-08): post-quantum protection and encryption come first across Niara, above
@@ -103,7 +103,9 @@ How Vercel encrypts environment variables at rest is the provider's responsibili
 | Solana transactions (relayer, faucet, agents) | Ed25519 | server env / agent key file | S |
 | Agent proposals and approvals | Ed25519 (agent key) | `~/.niara-agent/key.json`, mode 600, **plaintext file** | S |
 | Program-derived addresses, markers, label commitments | SHA-256 | on-chain | Public. Note: the on-chain label hash is unsalted, so a short or guessable label can be confirmed by guessing |
-| Transport | TLS 1.3 (browser ↔ Vercel, server ↔ Upstash, server ↔ RPC) | providers | **C-long for anything sent in plaintext inside TLS** unless the connection uses a hybrid PQ key exchange (X25519MLKEM768, draft-ietf-tls-ecdhe-mlkem). Whether Vercel's edge and Upstash negotiate it is **(unconfirmed)**: to verify per endpoint |
+| Transport: browser → Vercel | TLS 1.3 with the hybrid **X25519MLKEM768** key exchange (draft-ietf-tls-ecdhe-mlkem): Vercel enables it by default for every deployment since 2025-11-07, and browsers that support it negotiate it automatically (Vercel's docs list Chrome 131+, Firefox 132+, Safari 26+; not when local policy or a TLS-inspecting proxy turns it off). Older browsers fall back to a classical group | providers | C-long, **protected** (hybrid PQ key exchange) for supporting browsers. Sources: [Vercel changelog, 7 Nov 2025](https://vercel.com/changelog/post-quantum-crypto); [Vercel docs, Encryption and TLS](https://vercel.com/docs/cdn-security/encryption); [Vercel blog, 3 Dec 2026](https://vercel.com/blog/vercels-response-to-the-nsa-guidance-on-post-quantum-cryptography) ("enabled X25519MLKEM768 by default since November 7, 2025"). Server authentication still uses classical certificates (class S) |
+| Transport: Vercel → Upstash (REST, `UPSTASH_REDIS_REST_URL`) | TLS | providers | C-long for what crosses it (the vault ciphertext is already end-to-end encrypted; the plaintext inventory of §3.2 is not). Hybrid PQ key exchange **(not confirmed)**: it needs both the Vercel Functions runtime (Vercel says it is *gradually* enabling X25519MLKEM768 for outgoing TLS from its managed Node.js runtimes, rollout not announced complete, blog of 3 Dec 2026) and the Upstash endpoint. **How to check**: (1) the endpoint: `openssl s_client -connect <upstash-host>:443 -groups X25519MLKEM768 -tls1_3 -brief` with OpenSSL 3.5 or later must report `Negotiated TLS1.3 group: X25519MLKEM768`; (2) the client: from a deployed Function, connect to the same host with `node:tls` and log the negotiated group, or confirm the project's Node.js runtime is covered by Vercel's completed rollout; (3) Upstash's own documentation or support confirming it |
+| Transport: Vercel → Solana RPC (`SOLANA_RPC_URL`, default `https://api.devnet.solana.com`) | TLS | providers | Public data mostly (chain reads, signed transactions), but request patterns link IPs and wallets. Hybrid PQ key exchange **(not confirmed)**, same two sides as above. **How to check**: the same `openssl s_client ... -groups X25519MLKEM768` probe against the configured RPC host (and against any paid provider set in `SOLANA_RPC_URL`), the client-side check from a Function, and the RPC provider's documentation |
 
 ### 3.6 On-chain (public by design)
 
@@ -124,7 +126,7 @@ integrity rests on ES256 and Ed25519 signatures (class S).
 | WebAuthn ES256 | the only passkey algorithm browsers and authenticators ship | follow W3C WebAuthn and FIDO Alliance work on post-quantum (e.g. ML-DSA in COSE, draft-ietf-cose-dilithium); no deployable standard confirmed **(unconfirmed)** | when authenticators ship it |
 | Solana Ed25519 | the chain's signature scheme | follow Solana's post-quantum work (e.g. Winternitz-signature vaults); no adopted standard confirmed **(unconfirmed)** | when the chain supports it |
 | Niara server signatures (future) | none yet besides HMAC | ML-DSA-65 + Ed25519 hybrid (FIPS 204) | first server-signed artifact |
-| TLS | provider defaults | verify hybrid PQ key exchange on every Niara endpoint; prefer providers that negotiate X25519MLKEM768 | before mainnet |
+| TLS | browser → Vercel: X25519MLKEM768 by default since 2025-11-07 (§3.5); Vercel → Upstash and Vercel → RPC not confirmed | run the §3.5 checks for Upstash and the RPC host; prefer providers that negotiate X25519MLKEM768 | before mainnet |
 
 ## 5. Algorithm ids (registry)
 
@@ -161,6 +163,9 @@ is an open item before mainnet.**
 - RFC 5869 (HKDF), RFC 7748 (X25519), RFC 8032 (Ed25519), RFC 8439 (ChaCha20-Poly1305): https://www.rfc-editor.org/
 - X-Wing, draft-connolly-cfrg-xwing-kem-11: https://datatracker.ietf.org/doc/html/draft-connolly-cfrg-xwing-kem-11 (draft-11 (23 September 2026) differs from draft-10 only editorially: the date, an author's affiliation and the line-wrapping of the X25519 base point's hex. The construction, the sizes and the Appendix C test vectors are byte-for-byte the same, so nothing in Niara's wraps changes; its vectors are unit-tested in `app/test/xwing-vectors.test.ts` and in every engine by `app/e2e/browser-compat.spec.ts`)
 - Hybrid ML-KEM in TLS, draft-ietf-tls-ecdhe-mlkem: https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/
+- Vercel, "Vercel now supports post-quantum cryptography" (changelog, 7 Nov 2025): https://vercel.com/changelog/post-quantum-crypto
+- Vercel docs, Encryption and TLS (X25519MLKEM768 by default for TLS 1.3): https://vercel.com/docs/cdn-security/encryption
+- Vercel blog, "Vercel's response to the NSA guidance on post-quantum cryptography" (3 Dec 2026; incoming default since 2025-11-07, outgoing rollout in progress): https://vercel.com/blog/vercels-response-to-the-nsa-guidance-on-post-quantum-cryptography
 - W3C Web Authentication Level 3: https://www.w3.org/TR/webauthn-3/
 - W3C Web Cryptography API: https://www.w3.org/TR/WebCryptoAPI/
 - WICG, Modern Algorithms in the Web Cryptography API: https://wicg.github.io/webcrypto-modern-algos/
