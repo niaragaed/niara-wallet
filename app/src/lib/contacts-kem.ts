@@ -1,5 +1,5 @@
 // The hybrid post-quantum KEM of the contacts device keys (W7c, docs/crypto-policy.md):
-// X-Wing = ML-KEM-768 + X25519 (draft-connolly-cfrg-xwing-kem-10), the construction the WICG
+// X-Wing = ML-KEM-768 + X25519 (draft-connolly-cfrg-xwing-kem-11; draft-10 had the same construction and vectors), the construction the WICG
 // "Modern Algorithms in the Web Cryptography API" draft names "MLKEM768-X25519".
 //
 //   native  the browser's own WebCrypto, when SubtleCrypto.supports() says it has MLKEM768-X25519

@@ -98,7 +98,9 @@ the server left with a tombstone and no enrollment, the list empty and locked af
 the confirmation names the passkey and the tombstone is signed by it, not by the session key).
 `multi-device.spec.ts` starts device B without `SubtleCrypto.supports` so its key takes the JS path
 while A encapsulates natively: they share the contacts, and the rotation covers both. `browser-compat.spec.ts`
-loads the app's pinned `@noble/post-quantum` in the page (an import map over route-served files) and
+loads the app's pinned `@noble/post-quantum` in the page, checks the official X-Wing vectors of
+draft-connolly-cfrg-xwing-kem-11 (Appendix C, `test/fixtures/xwing-draft-11-vectors.json`; native
+keygen-from-seed and decapsulation too where the engine offers `MLKEM768-X25519`; W7d), and (an import map over route-served files) and
 checks X-Wing against known answers computed in Node, in every engine; where the engine offers
 native `MLKEM768-X25519` it also checks the same answers and non-extractable keys, and records
 whether a native key survives IndexedDB (`nativeIdbPersist`; when it does, it must still be

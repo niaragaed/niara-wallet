@@ -16,7 +16,7 @@ Sources are official documents only. Anything not confirmed from one is marked *
 |---|---|---|
 | Symmetric encryption | AES-256-GCM (96-bit random IV, never reused under one key), or ChaCha20-Poly1305. 256-bit keys only: Grover's algorithm halves the effective strength, 256 stays at 128. | NIST SP 800-38D; RFC 8439 |
 | Key derivation | HKDF-SHA-256 (or SHA-512), with a domain-separated `info`. | RFC 5869 |
-| Key establishment (anything kept beyond a session) | **Hybrid PQ/T KEM**: ML-KEM-768 combined with X25519 (X-Wing) or P-256. Never a classical-only ECDH for data with long-term exposure. | NIST FIPS 203; draft-connolly-cfrg-xwing-kem-10 (Internet-Draft, not an RFC) |
+| Key establishment (anything kept beyond a session) | **Hybrid PQ/T KEM**: ML-KEM-768 combined with X25519 (X-Wing) or P-256. Never a classical-only ECDH for data with long-term exposure. | NIST FIPS 203; draft-connolly-cfrg-xwing-kem-11 (Internet-Draft, not an RFC) |
 | Crypto agility | Every envelope, wrap and signed record carries an algorithm id and a version; readers refuse an unknown id rather than guess. Ids are listed in §5. | — |
 | Signatures required by the ecosystem | WebAuthn passkeys sign with ES256 (P-256); Solana transactions with Ed25519. Both stay until the ecosystem offers a post-quantum option (§4). A quantum computer would let an attacker **forge** them from then on; it does not expose past data. | W3C WebAuthn Level 3; RFC 8032 |
 | Signatures Niara owns (server, agent proposals, future services) | Plan hybrids: ML-DSA-65 + Ed25519 (or + P-256), both must verify. | NIST FIPS 204 |
@@ -132,7 +132,7 @@ integrity rests on ES256 and Ed25519 signatures (class S).
 |---|---|---|
 | `A256GCM` | AES-256-GCM, 96-bit IV, 128-bit tag | contacts box |
 | `P256-HKDF256-A256GCM` | ephemeral ECDH P-256 + HKDF-SHA-256 + AES-256-GCM (W7, legacy; read only for migration) | contacts wraps v1 |
-| `XWING768-HKDF256-A256GCM` | X-Wing (ML-KEM-768 + X25519, draft-connolly-cfrg-xwing-kem-10) + HKDF-SHA-256 + AES-256-GCM | contacts wraps v3 (W7c) |
+| `XWING768-HKDF256-A256GCM` | X-Wing (ML-KEM-768 + X25519, draft-connolly-cfrg-xwing-kem-11) + HKDF-SHA-256 + AES-256-GCM | contacts wraps v3 (W7c) |
 
 A new algorithm gets a new id; an id is never reused for a different construction.
 
@@ -159,7 +159,7 @@ is an open item before mainnet.**
 - NIST SP 800-38D, GCM: https://csrc.nist.gov/pubs/sp/800/38/d/final
 - NIST IR 8547 (draft), Transition to Post-Quantum Cryptography Standards: https://csrc.nist.gov/pubs/ir/8547/ipd
 - RFC 5869 (HKDF), RFC 7748 (X25519), RFC 8032 (Ed25519), RFC 8439 (ChaCha20-Poly1305): https://www.rfc-editor.org/
-- X-Wing, draft-connolly-cfrg-xwing-kem-10: https://datatracker.ietf.org/doc/html/draft-connolly-cfrg-xwing-kem-10
+- X-Wing, draft-connolly-cfrg-xwing-kem-11: https://datatracker.ietf.org/doc/html/draft-connolly-cfrg-xwing-kem-11 (draft-11 (23 September 2026) differs from draft-10 only editorially: the date, an author's affiliation and the line-wrapping of the X25519 base point's hex. The construction, the sizes and the Appendix C test vectors are byte-for-byte the same, so nothing in Niara's wraps changes; its vectors are unit-tested in `app/test/xwing-vectors.test.ts` and in every engine by `app/e2e/browser-compat.spec.ts`)
 - Hybrid ML-KEM in TLS, draft-ietf-tls-ecdhe-mlkem: https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/
 - W3C Web Authentication Level 3: https://www.w3.org/TR/webauthn-3/
 - W3C Web Cryptography API: https://www.w3.org/TR/WebCryptoAPI/

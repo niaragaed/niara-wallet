@@ -127,7 +127,7 @@ info           = "niara-wallet:contacts-wrap:v3" || str(alg) || str(chainTag) ||
 KEK            = HKDF-SHA256(ikm = ss, salt = SHA-256(kem || recipient.pub), info) → AES-256-GCM
 wrap           = { alg, to, kem, iv, ct = AES-GCM(KEK, iv, DK, AAD = info) }
 ```
-X-Wing is draft-connolly-cfrg-xwing-kem-10 (an Internet-Draft); the WICG "Modern Algorithms in the
+X-Wing is draft-connolly-cfrg-xwing-kem-11 (an Internet-Draft; draft-11 (23 September 2026) differs from draft-10 only editorially: the date, an author's affiliation and the line-wrapping of the X25519 base point's hex. The construction, the sizes and the Appendix C test vectors are byte-for-byte the same, so nothing in Niara's wraps changes). Its Appendix C vectors run in the unit tests (`app/test/xwing-vectors.test.ts`: keygen from the seed, encapsulation with the fixed randomness, decapsulation, on `@noble/post-quantum` and through `contacts-kem.ts`) and in every browser (`app/e2e/browser-compat.spec.ts`, native too where offered). The WICG "Modern Algorithms in the
 Web Cryptography API" draft names it `MLKEM768-X25519` (`encapsulateBits` / `decapsulateBits`).
 `app/src/lib/contacts-kem.ts` uses the browser's own implementation when
 `SubtleCrypto.supports()` reports every operation **and** a known-answer check against the JS

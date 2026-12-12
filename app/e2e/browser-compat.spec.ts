@@ -10,7 +10,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import { ml_kem768_x25519 as xwing } from "../node_modules/@noble/post-quantum/hybrid.js";
 
 test("the browser has what contacts need, and the app renders", async ({ page, browserName }, testInfo) => {
@@ -134,13 +134,8 @@ const PQ_ROOTS: Record<string, string> = {
   ciphers: join(NM, "post-quantum", "node_modules", "@noble", "ciphers"),
 };
 
-test("X-Wing: the JS path gives the known answers in this engine; native MLKEM768-X25519 matches it where offered", async ({ page, browserName }, testInfo) => {
-  const seed = Uint8Array.from({ length: 32 }, (_, i) => (i * 29 + 1) & 0xff);
-  const rand = Uint8Array.from({ length: 64 }, (_, i) => (i * 17 + 9) & 0xff);
-  const kp = xwing.keygen(seed);
-  const e = xwing.encapsulate(kp.publicKey, rand);
-  const kat = { seed: [...seed], rand: [...rand], pk: [...kp.publicKey], ct: [...e.cipherText], ss: [...e.sharedSecret] };
-
+/** Serves the app's pinned @noble/post-quantum to the page (an import map over route-served files): window.__xwing. */
+async function loadNoble(page: Page) {
   await page.route("**/__pq/**", async (route) => {
     const path = new URL(route.request().url()).pathname.slice("/__pq/".length);
     const [pkg, ...rest] = path.split("/");
@@ -159,6 +154,16 @@ test("X-Wing: the JS path gives the known answers in this engine; native MLKEM76
   );
   await page.goto("/__xwing.html");
   await expect(page).toHaveTitle("ready");
+}
+
+test("X-Wing: the JS path gives the known answers in this engine; native MLKEM768-X25519 matches it where offered", async ({ page, browserName }, testInfo) => {
+  const seed = Uint8Array.from({ length: 32 }, (_, i) => (i * 29 + 1) & 0xff);
+  const rand = Uint8Array.from({ length: 64 }, (_, i) => (i * 17 + 9) & 0xff);
+  const kp = xwing.keygen(seed);
+  const e = xwing.encapsulate(kp.publicKey, rand);
+  const kat = { seed: [...seed], rand: [...rand], pk: [...kp.publicKey], ct: [...e.cipherText], ss: [...e.sharedSecret] };
+
+  await loadNoble(page);
 
   const r = await page.evaluate(async (k) => {
     const X = (window as unknown as { __xwing: { keygen(s: Uint8Array): { publicKey: Uint8Array }; encapsulate(p: Uint8Array, m?: Uint8Array): { cipherText: Uint8Array; sharedSecret: Uint8Array }; decapsulate(c: Uint8Array, s: Uint8Array): Uint8Array } }).__xwing;
@@ -253,4 +258,54 @@ test("X-Wing: the JS path gives the known answers in this engine; native MLKEM76
       expect(r.nativeIdbDecap).toBe(true);
     }
   }
+});
+
+// W7d task C: the official test vectors of draft-connolly-cfrg-xwing-kem-11, Appendix C (identical
+// to draft-10's), in every engine: keygen from the seed, encapsulation with the vector's fixed
+// randomness (eseed) and decapsulation on the JS path (required); where the engine offers native
+// MLKEM768-X25519, the public key of the imported seed and the decapsulation (required then).
+// WebCrypto has no derandomized encapsulation, so native encapsulation cannot be checked against a
+// vector; its output is checked by decapsulating it on the JS path instead.
+test("X-Wing draft-11 vectors: the JS path in this engine, and native MLKEM768-X25519 where offered", async ({ page, browserName }, testInfo) => {
+  const { vectors } = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "test", "fixtures", "xwing-draft-11-vectors.json"), "utf8")) as { vectors: Record<"seed" | "sk" | "pk" | "eseed" | "ct" | "ss", string>[] };
+  await loadNoble(page);
+  const r = await page.evaluate(async (vs) => {
+    const X = (window as unknown as { __xwing: { keygen(s: Uint8Array): { publicKey: Uint8Array; secretKey: Uint8Array }; encapsulate(p: Uint8Array, m?: Uint8Array): { cipherText: Uint8Array; sharedSecret: Uint8Array }; decapsulate(c: Uint8Array, s: Uint8Array): Uint8Array } }).__xwing;
+    const h = (t: string) => Uint8Array.from(t.match(/../g)!, (b) => parseInt(b, 16));
+    const eq = (a: ArrayLike<number>, b: ArrayLike<number>) => a.length === b.length && Array.from(a).every((x, i) => x === b[i]);
+    const alg = { name: "MLKEM768-X25519" };
+    const S = (globalThis as unknown as { SubtleCrypto?: { supports?: (op: string, a: unknown) => boolean } }).SubtleCrypto;
+    const native = !!S?.supports && ["importKey", "encapsulateBits", "decapsulateBits"].every((op) => S.supports!(op, alg));
+    const s = crypto.subtle as unknown as {
+      importKey(f: string, d: unknown, a: unknown, e: boolean, u: string[]): Promise<CryptoKey>;
+      getPublicKey(k: CryptoKey, u: string[]): Promise<CryptoKey>;
+      exportKey(f: string, k: CryptoKey): Promise<{ pub?: string }>;
+      encapsulateBits(a: unknown, k: CryptoKey): Promise<{ sharedKey: ArrayBuffer; ciphertext: ArrayBuffer }>;
+      decapsulateBits(a: unknown, k: CryptoKey, c: Uint8Array): Promise<ArrayBuffer>;
+    };
+    const unb64 = (t: string) => Uint8Array.from(atob(t.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+    const b64 = (u: Uint8Array) => btoa(String.fromCharCode(...u)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const out: { native: boolean; js: boolean[][]; nat: (boolean | string)[][] } = { native, js: [], nat: [] };
+    for (const v of vs) {
+      const kp = X.keygen(h(v.seed));
+      const e = X.encapsulate(h(v.pk), h(v.eseed));
+      out.js.push([eq(kp.publicKey, h(v.pk)), eq(kp.secretKey, h(v.sk)), eq(e.cipherText, h(v.ct)), eq(e.sharedSecret, h(v.ss)), eq(X.decapsulate(h(v.ct), h(v.sk)), h(v.ss))]);
+      if (!native) continue;
+      try {
+        const priv = await s.importKey("raw-seed", h(v.seed), alg, false, ["decapsulateBits"]);
+        const pk = unb64((await s.exportKey("jwk", await s.getPublicKey(priv, ["encapsulateBits"]))).pub!);
+        const dec = new Uint8Array(await s.decapsulateBits(alg, priv, h(v.ct)));
+        const pub = await s.importKey("jwk", { kty: "AKP", alg: "MLKEM768-X25519", pub: b64(h(v.pk)), key_ops: ["encapsulateBits"], ext: true }, alg, true, ["encapsulateBits"]);
+        const ne = await s.encapsulateBits(alg, pub);
+        out.nat.push([eq(pk, h(v.pk)), eq(dec, h(v.ss)), eq(X.decapsulate(new Uint8Array(ne.ciphertext), h(v.sk)), new Uint8Array(ne.sharedKey))]);
+      } catch (err) {
+        out.nat.push([`${(err as Error)?.name}: ${(err as Error)?.message}`]);
+      }
+    }
+    return out;
+  }, vectors);
+  testInfo.annotations.push({ type: `xwing-vectors:${browserName}`, description: JSON.stringify(r) });
+  console.log(`xwing draft-11 vectors ${browserName}: ${JSON.stringify(r)}`);
+  expect(r.js).toEqual(vectors.map(() => [true, true, true, true, true]));
+  if (r.native) expect(r.nat).toEqual(vectors.map(() => [true, true, true]));
 });
