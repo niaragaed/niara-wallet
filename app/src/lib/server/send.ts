@@ -20,9 +20,12 @@ export async function simulateAndSend(
   maxSpendLamports: number,
 ): Promise<{ signature: string; blockhash: string; lastValidBlockHeight: number }> {
   const connection = serverConnection();
+  // The balance and the simulation read "processed", the newest state the node has: an owner action
+  // whose nonce a transaction that just landed already used is refused here, before it is sent
+  // (owner-order.ts). The blockhash stays "confirmed", so it is never one of a dropped fork.
   const [{ blockhash, lastValidBlockHeight }, balance] = await Promise.all([
     connection.getLatestBlockhash("confirmed"),
-    connection.getBalance(payer.publicKey, "confirmed"),
+    connection.getBalance(payer.publicKey, "processed"),
   ]);
   const message = new TransactionMessage({ payerKey: payer.publicKey, recentBlockhash: blockhash, instructions }).compileToV0Message();
   const tx = new VersionedTransaction(message);
@@ -41,7 +44,7 @@ export async function simulateAndSend(
   const sim = await connection.simulateTransaction(tx, {
     sigVerify: false,
     replaceRecentBlockhash: false,
-    commitment: "confirmed",
+    commitment: "processed",
     accounts: { encoding: "base64", addresses: [payer.publicKey.toBase58()] },
   });
   if (sim.value.err) {

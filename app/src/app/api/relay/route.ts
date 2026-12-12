@@ -10,6 +10,7 @@ import { STORE_MISSING_MESSAGE, hit, sharedStore, sharedStoreMissing } from "@/l
 import { acquireLock, releaseLock } from "@/lib/server/lock";
 import { freeMarker, markerInstruction } from "@/lib/server/markers";
 import { simulateAndSend } from "@/lib/server/send";
+import { OWNER_LOCK_TTL_SEC, sendInOrder, type SendState, type Sent } from "@/lib/server/owner-order";
 import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
 
 export const runtime = "nodejs";
@@ -49,6 +50,28 @@ export async function GET() {
   );
 }
 
+/** A refusal decided before anything is sent (a rent lock or a daily cap). */
+class Refused extends Error {
+  readonly response: Response;
+  constructor(response: Response) {
+    super("refused before sending");
+    this.response = response;
+  }
+}
+
+/** Where the relayer's own transaction stands (owner-order.ts releases the wallet's order once it settles). */
+async function sendState(sent: Sent): Promise<SendState> {
+  const connection = serverConnection();
+  const st = (await connection.getSignatureStatuses([sent.signature])).value[0];
+  if (st?.err) return "failed";
+  if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) return "confirmed";
+  if (!st && (await connection.getBlockHeight("confirmed")) > sent.lastValidBlockHeight) {
+    const last = (await connection.getSignatureStatuses([sent.signature], { searchTransactionHistory: true })).value[0];
+    return last ? (last.err ? "failed" : "confirmed") : "expired";
+  }
+  return "pending";
+}
+
 export async function POST(request: Request) {
   if (sharedStoreMissing()) return fail("store-missing", STORE_MISSING_MESSAGE, 503);
   const relayer = secretKeypair("RELAYER_SECRET_KEY");
@@ -68,7 +91,8 @@ export async function POST(request: Request) {
     return fail("bad-request", "Body must be JSON: { instructions: [...] }", 400);
   }
 
-  let lock: { wallet: string; token: string } | null = null;
+  // Set inside send() below; `as` keeps TypeScript from narrowing it to null for the finally block.
+  let lock = null as { wallet: string; token: string } | null;
   try {
     await ensureDevnet();
     const list = (body as { instructions?: unknown })?.instructions;
@@ -110,41 +134,53 @@ export async function POST(request: Request) {
     }
 
     const instructions = [...plan.instructions];
-    if (plan.chargeRent) {
-      // Charges and charges sessions: the rent comes back when they close; still capped per day.
-      const token = await acquireLock("relay", wallet, LOCK_TTL_SEC);
-      if (!token) return fail("busy", "Another request for this wallet is in progress", 409);
-      lock = { wallet, token };
-      const marker = await freeMarker(serverConnection(), "charge-rent", plan.wallet, CHARGE_RENT_CAP_PER_DAY);
-      if (!marker) {
-        return fail("daily-cap", `Daily limit reached: ${CHARGE_RENT_CAP_PER_DAY} new charges or charges sessions per wallet per day`, 429);
+    // Rent locks and markers, then the simulation and the send. Owner actions (execute) run all of it
+    // under the wallet's owner lock, in order with the wallet's other owner actions (owner-order.ts):
+    // they are the only transactions that use the wallet nonce.
+    const send = async (): Promise<Sent> => {
+      if (plan.chargeRent) {
+        // Charges and charges sessions: the rent comes back when they close; still capped per day.
+        const token = await acquireLock("relay", wallet, LOCK_TTL_SEC);
+        if (!token) throw new Refused(fail("busy", "Another request for this wallet is in progress", 409));
+        lock = { wallet, token };
+        const marker = await freeMarker(serverConnection(), "charge-rent", plan.wallet, CHARGE_RENT_CAP_PER_DAY);
+        if (!marker) {
+          throw new Refused(fail("daily-cap", `Daily limit reached: ${CHARGE_RENT_CAP_PER_DAY} new charges or charges sessions per wallet per day`, 429));
+        }
+        instructions.push(markerInstruction(relayer.publicKey, marker));
       }
-      instructions.push(markerInstruction(relayer.publicKey, marker));
-    }
-    if (plan.rentPaying) {
-      // One rent-paying request per wallet at a time, across every server instance (Upstash).
-      const token = await acquireLock("relay", wallet, LOCK_TTL_SEC);
-      if (!token) return fail("busy", "Another request for this wallet is in progress", 409);
-      lock = { wallet, token };
-      const marker = await freeMarker(serverConnection(), "rent", plan.wallet, RENT_CAP_PER_DAY);
-      if (!marker) {
-        return fail("daily-cap", `Daily limit reached: ${RENT_CAP_PER_DAY} new aliases, agents or delegations per wallet per day`, 429);
+      if (plan.rentPaying) {
+        // One rent-paying request per wallet at a time, across every server instance (Upstash).
+        const token = await acquireLock("relay", wallet, LOCK_TTL_SEC);
+        if (!token) throw new Refused(fail("busy", "Another request for this wallet is in progress", 409));
+        lock = { wallet, token };
+        const marker = await freeMarker(serverConnection(), "rent", plan.wallet, RENT_CAP_PER_DAY);
+        if (!marker) {
+          throw new Refused(fail("daily-cap", `Daily limit reached: ${RENT_CAP_PER_DAY} new aliases, agents or delegations per wallet per day`, 429));
+        }
+        instructions.push(markerInstruction(relayer.publicKey, marker));
       }
-      instructions.push(markerInstruction(relayer.publicKey, marker));
-    }
+      if (plan.deviceRent) {
+        const token = await acquireLock("relay", wallet, LOCK_TTL_SEC);
+        if (!token) throw new Refused(fail("busy", "Another request for this wallet is in progress", 409));
+        lock = { wallet, token };
+        const marker = await freeMarker(serverConnection(), "device-rent", plan.wallet, DEVICE_RENT_CAP_PER_DAY);
+        if (!marker) throw new Refused(fail("daily-cap", `Daily limit reached: ${DEVICE_RENT_CAP_PER_DAY} device changes per wallet per day`, 429));
+        instructions.push(markerInstruction(relayer.publicKey, marker));
+      }
+      return simulateAndSend(relayer, instructions, MAX_SPEND_LAMPORTS);
+    };
 
-    if (plan.deviceRent) {
-      const token = await acquireLock("relay", wallet, LOCK_TTL_SEC);
-      if (!token) return fail("busy", "Another request for this wallet is in progress", 409);
-      lock = { wallet, token };
-      const marker = await freeMarker(serverConnection(), "device-rent", plan.wallet, DEVICE_RENT_CAP_PER_DAY);
-      if (!marker) return fail("daily-cap", `Daily limit reached: ${DEVICE_RENT_CAP_PER_DAY} device changes per wallet per day`, 429);
-      instructions.push(markerInstruction(relayer.publicKey, marker));
-    }
-
-    const sent = await simulateAndSend(relayer, instructions, MAX_SPEND_LAMPORTS);
-    return json({ ok: true, ...sent }, 200);
+    if (plan.kind !== "execute") return json({ ok: true, ...(await send()) }, 200);
+    const { signature, blockhash, lastValidBlockHeight } = await sendInOrder({
+      acquire: () => acquireLock("owner", wallet, OWNER_LOCK_TTL_SEC),
+      release: (token) => releaseLock("owner", wallet, token).catch((e) => console.error("relay: could not release the owner lock (it expires by itself)", e)),
+      send,
+      state: sendState,
+    });
+    return json({ ok: true, signature, blockhash, lastValidBlockHeight }, 200);
   } catch (e) {
+    if (e instanceof Refused) return e.response;
     if (e instanceof NotDevnetError) return fail("not-devnet", NOT_DEVNET_MESSAGE, 503);
     if (e instanceof RelayRejected) return fail(e.code, e.message, e.status, e.logs);
     console.error("relay error", e);

@@ -1,6 +1,7 @@
 // One readable sentence for any error the UI can hit.
 import type { Dictionary } from "./i18n/en.ts";
-import { RelayError } from "./chain.ts";
+import { RelayError, STALE_NONCE } from "./chain.ts";
+import { OwnerActionError } from "./owner.ts";
 import { PasskeyError } from "./passkey.ts";
 import { RpcBusyError } from "./rpc/backoff.ts";
 
@@ -16,7 +17,11 @@ export function isRpcBusy(e: unknown): boolean {
 
 export function errorText(e: unknown, t: Dictionary): string {
   if (e instanceof PasskeyError) return e.code === "cancelled" ? t.errors.cancelled : e.message;
+  // The wallet moved on (another device's action used the nonce first): nothing was sent or moved.
+  if (e instanceof OwnerActionError && e.code === "stale") return t.errors.stale;
   if (e instanceof RelayError) {
+    if (e.code === STALE_NONCE) return t.errors.stale;
+    if (e.code === "busy") return t.errors.busy;
     if (e.code === "not-configured") return t.errors.noRelayer;
     if (e.code === "network") return t.errors.network;
     if (e.code === "rate-limited") return t.errors.rateLimited;

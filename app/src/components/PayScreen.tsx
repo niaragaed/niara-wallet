@@ -658,7 +658,11 @@ export function PayScreen({ session }: { session: Session }) {
                 <span data-testid="pay-contact-saved">{contactSaved.ok ? t.pay.contactSaved(contactSaved.name ?? "") : t.pay.contactNotSaved}</span>
               </Notice>
             ) : null}
-            {error ? <Notice kind="error">{error}</Notice> : null}
+            {error ? (
+              <Notice kind="error">
+                <span data-testid="pay-error">{error}</span>
+              </Notice>
+            ) : null}
             {!sent && block === "paid" && paidSignature ? (
               <Notice kind="warning">
                 <span data-testid="pay-already-paid">

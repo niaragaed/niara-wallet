@@ -772,5 +772,7 @@ export const pt: Dictionary = {
     rateLimited: "Muitas solicitações; aguarde alguns minutos",
     network: "Não foi possível falar com o servidor",
     rpcBusy: "Rede devnet congestionada, tentando de novo...",
+    stale: "Outro aparelho desta carteira enviou uma ação antes, então esta não foi enviada e nada saiu da carteira. Confira e confirme de novo.",
+    busy: "Outra ação desta carteira ainda está sendo confirmada; nada foi enviado. Tente de novo em instantes.",
   },
 };

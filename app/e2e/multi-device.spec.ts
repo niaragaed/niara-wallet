@@ -304,3 +304,82 @@ test("removing a device keeps the open charges it created payable, ends its char
 
   await Promise.all([ctxA.close(), ctxB.close()]);
 });
+
+// W7e task A: two devices of one wallet paying at the same moment. Both read the wallet nonce and
+// sign it before either payment lands (the test holds both relay requests until both are in flight,
+// then lets them go together), so at most one of the two can execute (the program's rule: nonce ==
+// wallet.nonce, consumed in the same transaction). The relayer sends them in order: the second is
+// refused before it is sent (409 stale-nonce, no on-chain failure), the page says nothing was sent,
+// and that device confirms again with the new nonce. Each payment lands exactly once.
+test("two devices paying at the same moment: one lands, the other is refused before sending, confirms again, and both land once", async ({ browser }) => {
+  const ctxA = await browser.newContext();
+  const ctxB = await browser.newContext();
+  const ctxShop = await browser.newContext();
+  const a = await ctxA.newPage();
+  const b = await ctxB.newPage();
+  const shop = await ctxShop.newPage();
+  await withAuthenticator(ctxA, a);
+  await withAuthenticator(ctxB, b);
+  await withAuthenticator(ctxShop, shop);
+
+  const shopAlias = `e2e-race-shop-${run}`;
+  const shopWallet = await onboard(shop, shopAlias);
+  // A 1-device wallet (threshold 1: each device pays alone) adds device B from Settings.
+  const wallet = await onboard(a, `e2e-race-${run}`);
+  await a.getByTestId("faucet").click();
+  await expect(a.getByTestId("usdt-balance")).toHaveText("US$ 100.00 USDT");
+  await a.goto("/settings");
+  await a.getByTestId("add-device").click();
+  const joinUrl = (await a.getByTestId("join-link-url").textContent())!.trim();
+  await b.goto(joinUrl);
+  await b.getByTestId("join-create").click();
+  await a.goto(await cosignLink(b));
+  await a.getByTestId("cosign-approve").click();
+  await expect(a.getByTestId("cosign-sent")).toBeVisible();
+  await expect(b.getByTestId("join-ready")).toBeVisible({ timeout: 60_000 });
+  await b.goto("/");
+
+  // Hold each device's first payment request until both are in flight, then release both together.
+  let release!: () => void;
+  const together = new Promise<void>((r) => (release = r));
+  let held = 0;
+  for (const p of [a, b]) {
+    let first = true;
+    await p.route("**/api/relay", async (route) => {
+      if (route.request().method() !== "POST" || !first) return route.continue();
+      first = false;
+      if (++held === 2) release();
+      await together;
+      await route.continue();
+    });
+  }
+  const relayed = (p: Page) =>
+    p.waitForResponse((r) => r.url().endsWith("/api/relay") && r.request().method() === "POST").then(async (r) => ({ status: r.status(), body: (await r.json()) as { ok: boolean; code?: string } }));
+  const [ra, rb] = [relayed(a), relayed(b)];
+  await Promise.all([payByAlias(a, shopAlias, "3"), payByAlias(b, shopAlias, "2")]);
+  const [resA, resB] = await Promise.all([ra, rb]);
+  console.log(`relay answers: A ${resA.status} ${resA.body.code ?? "ok"}, B ${resB.status} ${resB.body.code ?? "ok"}`);
+
+  // Exactly one was sent; the other was refused before sending, with a clear code.
+  const sentFirst = resA.body.ok ? a : b;
+  const refused = resA.body.ok ? b : a;
+  const refusedRes = resA.body.ok ? resB : resA;
+  expect([resA.body.ok, resB.body.ok].filter(Boolean)).toHaveLength(1);
+  expect(refusedRes.status).toBe(409);
+  expect(refusedRes.body.code).toBe("stale-nonce");
+  await expect(sentFirst.getByTestId("pay-sent")).toBeVisible({ timeout: 60_000 });
+  await expect(refused.getByTestId("pay-error")).toHaveText(
+    "Another device of this wallet sent an action first, so this one was not sent and nothing moved. Review it and confirm again.",
+  );
+  const firstAmount = sentFirst === a ? 3 : 2;
+  expect(await usdt(shopWallet)).toBe(firstAmount);
+  expect(await usdt(wallet)).toBe(100 - firstAmount);
+
+  // The refused device confirms again (a new passkey signature over the new nonce): it lands.
+  await refused.getByTestId("pay-confirm").click();
+  await expect(refused.getByTestId("pay-sent")).toBeVisible({ timeout: 60_000 });
+  expect(await usdt(shopWallet)).toBe(5);
+  expect(await usdt(wallet)).toBe(95);
+
+  await Promise.all([ctxA.close(), ctxB.close(), ctxShop.close()]);
+});

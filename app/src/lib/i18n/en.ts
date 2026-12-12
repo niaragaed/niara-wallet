@@ -769,6 +769,8 @@ export const en = {
     rateLimited: "Too many requests; wait a few minutes",
     network: "Could not reach the server",
     rpcBusy: "Devnet is busy, retrying...",
+    stale: "Another device of this wallet sent an action first, so this one was not sent and nothing moved. Review it and confirm again.",
+    busy: "Another action of this wallet is still being confirmed; nothing was sent. Try again in a moment.",
   },
 };
 

@@ -2,7 +2,7 @@
 // the exact action (challenge = execute payload hash), and send
 // [precompile, execute] through the relayer. The relayer only pays the fee.
 import { PublicKey, type TransactionInstruction } from "@solana/web3.js";
-import { configInfo, configOrigins, connection, fetchMint, fetchWallet, isNiaraWallet, relay, relayerPubkey, type TokenMeta } from "./chain.ts";
+import { RelayError, STALE_NONCE, configInfo, configOrigins, connection, fetchMint, fetchWallet, isNiaraWallet, relay, relayerPubkey, type TokenMeta } from "./chain.ts";
 import { approvalPolicy, type WalletAccount } from "./accounts.ts";
 import { equalBytes, hex } from "./bytes.ts";
 import { COSIGN_TTL_SEC, CosignError, verifyCosign, type CosignRequest } from "./cosign.ts";
@@ -49,8 +49,12 @@ export class NeedsApproval extends Error {
   }
 }
 
+/**
+ * The wallet as an owner action must see it: at "processed", so the nonce already counts another
+ * device's action that has just landed (see submit() for the race that is left).
+ */
 async function loadWallet(session: Session): Promise<WalletAccount> {
-  const wallet = await fetchWallet(session.wallet);
+  const wallet = await fetchWallet(session.wallet, "processed");
   if (!wallet) throw new OwnerActionError("no-wallet", "Wallet not found on devnet");
   if (!wallet.passkeys.some((p) => equalBytes(p.pubkey, session.passkeyPubkey))) {
     throw new OwnerActionError("unknown-passkey", "This passkey is not registered on the wallet");
@@ -60,7 +64,7 @@ async function loadWallet(session: Session): Promise<WalletAccount> {
 
 /** How many devices `action` needs on this wallet right now. */
 export async function approvalsNeeded(walletKey: PublicKey, action: WalletAction): Promise<number> {
-  const wallet = await fetchWallet(walletKey);
+  const wallet = await fetchWallet(walletKey, "processed");
   return wallet ? requiredApprovals(approvalPolicy(wallet), action) : 1;
 }
 
@@ -83,7 +87,20 @@ async function submit(req: CosignRequest, before: TransactionInstruction[]): Pro
     origins,
     accounts: req.accounts,
   });
-  const signature = await relay([...before, pre, exec]);
+  // Two devices can still sign the same nonce (both read it before either action landed). The
+  // program executes at most one of them (nonce == wallet.nonce, consumed in the same transaction),
+  // so nothing is ever paid twice; the other is refused by the relayer before it is sent, or, if it
+  // was sent, fails on-chain having moved nothing. Both come back as "stale": the page says so and
+  // the user confirms again, signing the new nonce.
+  let signature: string;
+  try {
+    signature = await relay([...before, pre, exec]);
+  } catch (e) {
+    if (e instanceof RelayError && e.code === STALE_NONCE) {
+      throw new OwnerActionError("stale", "Another device of this wallet sent an action first: this one was not sent and nothing moved. Review it and confirm again");
+    }
+    throw e;
+  }
   // A device was removed (the relayer returns once the transaction is confirmed): ask the exchange
   // engine to cancel that passkey's resting orders now. Best effort, not awaited, never surfaced.
   if (req.action.kind === "removePasskey") void recheckPasskeys(req.wallet);
@@ -188,7 +205,7 @@ export async function runOwnerAction(
  * (a new device asking to be added).
  */
 export async function proposeAction(walletKey: PublicKey, action: WalletAction, note: string): Promise<CosignRequest> {
-  const wallet = await fetchWallet(walletKey);
+  const wallet = await fetchWallet(walletKey, "processed");
   if (!wallet) throw new OwnerActionError("no-wallet", "Wallet not found on devnet");
   return {
     wallet: walletKey,
@@ -203,7 +220,7 @@ export async function proposeAction(walletKey: PublicKey, action: WalletAction, 
 
 /** Checks a /cosign request against the chain (throws CosignError) and says how many approvals it needs. */
 export async function checkCosign(req: CosignRequest, nowSec: number): Promise<{ wallet: WalletAccount; required: number }> {
-  const wallet = await fetchWallet(req.wallet);
+  const wallet = await fetchWallet(req.wallet, "processed");
   if (!wallet) throw new CosignError("wallet not found on devnet");
   const origins = await configOrigins().catch(() => undefined);
   await verifyCosign(req, wallet, { chainTag: DEVNET_CHAIN_TAG, nowSec, origins });

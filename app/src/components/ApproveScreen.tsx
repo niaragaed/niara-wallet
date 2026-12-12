@@ -147,7 +147,8 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
       }
     } catch (e) {
       if (e instanceof OwnerActionError && e.code === "stale") {
-        // Nothing was signed: rebuild what the passkey would sign and let the owner review it again.
+        // Nothing was sent (the request shown went stale, or another device's action used the nonce
+        // first): rebuild what the passkey would sign and let the owner review it again.
         setSigning(null);
         setRefreshed(true);
         setPlanRound((n) => n + 1);

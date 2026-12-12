@@ -49,8 +49,12 @@ export function invalidateChainCache(): void {
   memo.clear();
 }
 
-export async function fetchWallet(wallet: PublicKey): Promise<WalletAccount | null> {
-  const info = await connection().getAccountInfo(wallet);
+/**
+ * The wallet account. Owner actions read it at "processed" (owner.ts): the newest nonce the node
+ * has, so an action of another device that has just landed is already counted.
+ */
+export async function fetchWallet(wallet: PublicKey, commitment: "processed" | "confirmed" = "confirmed"): Promise<WalletAccount | null> {
+  const info = await connection().getAccountInfo(wallet, commitment);
   if (!info || !info.owner.equals(PROGRAM_ID)) return null;
   try {
     return decodeWallet(info.data);
@@ -228,18 +232,37 @@ export function relayerPubkey(): Promise<PublicKey> {
   return relayerKey;
 }
 
+/** niara_wallet's BadNonce (client/idl/niara_wallet.json; a unit test checks it against the IDL). */
+export const BAD_NONCE_CODE = 6024;
+
+/**
+ * The relayer's error for an owner action whose nonce another action already used ("stale-nonce",
+ * refused before sending), or the same failure on-chain. Either way that transaction moved nothing.
+ */
+export const STALE_NONCE = "stale-nonce";
+
+/** A failed transaction's RelayError: BadNonce (the wallet nonce was used first) gets its own code. */
+export function failedOnChain(err: unknown): RelayError {
+  const inner = (err as { InstructionError?: [number, unknown] } | null)?.InstructionError?.[1];
+  if ((inner as { Custom?: number } | undefined)?.Custom === BAD_NONCE_CODE) {
+    return new RelayError(STALE_NONCE, "Another action of this wallet used its nonce first; this transaction moved nothing");
+  }
+  return new RelayError("failed", "The transaction failed on-chain");
+}
+
 /** Waits for "confirmed" by polling getSignatureStatuses through the proxy (no WebSocket). */
 async function confirm(r: Extract<RelayResponse, { ok: true }>): Promise<string> {
   const c = connection();
   for (let i = 0; ; i++) {
     const { value } = await c.getSignatureStatuses([r.signature]);
     const st = value[0];
-    if (st?.err) throw new RelayError("failed", "The transaction failed on-chain");
+    if (st?.err) throw failedOnChain(st.err);
     if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) return r.signature;
     // Every few polls: has the blockhash expired (the transaction can no longer land)?
     if (i % 5 === 4 && (await c.getBlockHeight()) > r.lastValidBlockHeight) {
       const last = (await c.getSignatureStatuses([r.signature], { searchTransactionHistory: true })).value[0];
-      if (last && !last.err && last.confirmationStatus !== "processed") return r.signature;
+      if (last?.err) throw failedOnChain(last.err);
+      if (last && last.confirmationStatus !== "processed") return r.signature;
       throw new RelayError("expired", "The transaction expired before it was confirmed; try again");
     }
     await new Promise((resolve) => setTimeout(resolve, 1500));
