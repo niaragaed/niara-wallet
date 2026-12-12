@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Keypair } from "@solana/web3.js";
 import { ml_kem768_x25519 as xwing } from "@noble/post-quantum/hybrid.js";
-import { concat, fromBase64Url, hex, toBase64Url } from "../src/lib/bytes.ts";
+import { fromBase64Url, toBase64Url } from "../src/lib/bytes.ts";
 import { DEVNET_CHAIN_TAG } from "../src/lib/niara.ts";
 import { contactMessage, newContactId, type Contact } from "../src/lib/contacts.ts";
 import {
@@ -20,9 +20,7 @@ import {
   recipientKeyOf,
   wrapFor,
   deviceKeyFromPrf,
-  encodeList,
   legacyDeviceKeyFromPrf,
-  legacyVaultMessage,
   newDataKey,
   newLocalDeviceKey,
   openBox,
@@ -33,8 +31,6 @@ import {
   vaultMessage,
   wrapKey,
   type ContactEntry,
-  type LegacyDeviceKey,
-  type LegacyVault,
   type Tombstone,
 } from "../src/lib/contacts-crypto.ts";
 import { kemBackend, KEM_PUB_BYTES, MLKEM_CT_BYTES, MLKEM_PUB_BYTES } from "../src/lib/contacts-kem.ts";
@@ -43,9 +39,9 @@ import { deleteAll, mutate, sync, unlock } from "../src/lib/contacts-engine.ts";
 import { guard, nonceFor } from "../src/lib/server/charges-api.ts";
 import { saveContact as seedPlaintext } from "../src/lib/server/charge-store.ts";
 import { vaultAction, vaultFor } from "../src/lib/server/contacts-vault-api.ts";
-import { getVaultRaw, legacyCount, listRecipientEntries, putVaultIf, saveRecipient } from "../src/lib/server/contacts-vault-store.ts";
+import { getVaultRaw, legacyCount, listRecipientEntries } from "../src/lib/server/contacts-vault-store.ts";
 import { processMap } from "../src/lib/server/memory.ts";
-import { World, engine, enrollment, entry, installNativeKem, memLocal, newDevice, passkeyProof, prfBytes, rid, serverApi, stored, u32, type Device } from "./helpers/contacts-world.ts";
+import { World, engine, enrollment, entry, installNativeKem, memLocal, newDevice, passkeyProof, prfBytes, rid, seedW7, serverApi, stored, w7Key, type Device } from "./helpers/contacts-world.ts";
 
 const enc = new TextEncoder();
 const subtle = globalThis.crypto.subtle;
@@ -257,49 +253,6 @@ test("binding v3: the passkey signs the whole X-Wing key; changing its ML-KEM ha
 });
 
 // ------------------------------------------------------------------ W7 vault (v1) upgrade + rotation
-
-const str = (s: string) => {
-  const b = enc.encode(s);
-  return concat(u32(b.length), b);
-};
-
-/** A W7 device key (ECDH P-256, non-extractable), as W7 browsers kept it. */
-async function w7Key(): Promise<LegacyDeviceKey> {
-  const pair = await subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
-  return { kind: "local", pub: new Uint8Array(await subtle.exportKey("raw", pair.publicKey)), privateKey: pair.privateKey };
-}
-
-/** Writes, through the store, a W7 vault (v1 wraps, v1 box) and W7b enrollments (P-256), as the W7 code did. */
-async function seedW7(w: World, signer: Device, keys: { key: LegacyDeviceKey; device: Device }[], list: ContactEntry[], epoch: number, seq: number): Promise<{ vault: LegacyVault; dk: Uint8Array }> {
-  const dk = newDataKey();
-  const info = concat(enc.encode("niara-wallet:contacts-wrap:v1"), str(DEVNET_CHAIN_TAG), w.wallet.toBytes(), u32(epoch));
-  const wraps = [];
-  for (const { key } of keys) {
-    const eph = await subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
-    const ephPub = new Uint8Array(await subtle.exportKey("raw", eph.publicKey));
-    const to = await subtle.importKey("raw", key.pub as BufferSource, { name: "ECDH", namedCurve: "P-256" }, true, []);
-    const shared = await subtle.deriveBits({ name: "ECDH", public: to }, eph.privateKey, 256);
-    const ikm = await subtle.importKey("raw", shared, "HKDF", false, ["deriveKey"]);
-    const kek = await subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: concat(ephPub, key.pub) as BufferSource, info: info as BufferSource }, ikm, { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ct = new Uint8Array(await subtle.encrypt({ name: "AES-GCM", iv, additionalData: info as BufferSource }, kek, dk as BufferSource));
-    wraps.push({ to: hex(key.pub), eph: hex(ephPub), iv: toBase64Url(iv), ct: toBase64Url(ct) });
-  }
-  wraps.sort((x, y) => (x.to < y.to ? -1 : 1));
-  const aad = concat(enc.encode("niara-wallet:contacts-box:v1"), str(DEVNET_CHAIN_TAG), w.wallet.toBytes(), u32(epoch), u32(seq));
-  const biv = crypto.getRandomValues(new Uint8Array(12));
-  const bct = new Uint8Array(await subtle.encrypt({ name: "AES-GCM", iv: biv, additionalData: aad as BufferSource }, await subtle.importKey("raw", dk as BufferSource, "AES-GCM", false, ["encrypt"]), encodeList(list) as BufferSource));
-  const box = { iv: toBase64Url(biv), ct: toBase64Url(bct) };
-  const nonce = (await nonceFor({ wallet: w.wallet.toBase58() })).body.nonce as string;
-  const message = await legacyVaultMessage({ chainTag: DEVNET_CHAIN_TAG, wallet: w.wallet, epoch, seq, wraps, box, at: w.clock, nonce });
-  const vault: LegacyVault = { v: 1, wallet: w.wallet.toBase58(), epoch, seq, wraps, box, at: w.clock, nonce, message: toBase64Url(message), proof: await passkeyProof(signer, message) };
-  assert.equal(await putVaultIf(w.wallet.toBase58(), 0, JSON.stringify(vault), (raw) => (JSON.parse(raw) as { seq: number }).seq), "ok");
-  for (const { key, device } of keys) {
-    const rec = { device: device.hex, cred: hex(device.cred), pub: hex(key.pub), kind: key.kind, at: w.clock, nonce, message: toBase64Url(new Uint8Array(8)), proof: await passkeyProof(device, new Uint8Array(8)) };
-    await saveRecipient(w.wallet.toBase58(), hex(key.pub), JSON.stringify(rec), 32);
-  }
-  return { vault, dk };
-}
 
 /** What the server holds for the wallet, described without any secret (for the report). */
 async function serverHolds(w: World) {

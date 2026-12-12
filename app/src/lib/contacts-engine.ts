@@ -348,9 +348,20 @@ async function migrate(d: EngineDeps, key: DeviceKey, st: Open, keys: Keys): Pro
   }
 }
 
-/** See the file header. */
-export async function sync(d: EngineDeps, opts: SyncOptions = {}): Promise<SyncResult> {
-  return (await syncOpen(d, opts)).result;
+/**
+ * See the file header. A write this sync makes (an upgrade, a rotation, a grant) can lose a race
+ * with another device's write (VaultConflict, the server's 409): the sync then starts again from
+ * what the server now holds, up to `attempts` times. Nothing is lost: the list written is always
+ * the one just read, and the winner's vault is opened (or waited for) on the next round.
+ */
+export async function sync(d: EngineDeps, opts: SyncOptions = {}, attempts = 3): Promise<SyncResult> {
+  for (let i = 0; ; i++) {
+    try {
+      return (await syncOpen(d, opts)).result;
+    } catch (e) {
+      if (!(e instanceof VaultConflict) || i + 1 >= attempts) throw e;
+    }
+  }
 }
 
 async function syncOpen(d: EngineDeps, opts: SyncOptions = {}): Promise<{ result: SyncResult; st?: Open; keys?: Keys }> {
@@ -460,6 +471,10 @@ async function syncOpen(d: EngineDeps, opts: SyncOptions = {}): Promise<{ result
   await d.local.saveCache({ epoch: st.epoch, seq: st.seq, dk: st.dk, contacts: st.contacts });
   // The vault on the server is wrapped only for `keys` now: the replaced key opens nothing current.
   await d.local.dropPrevious();
+  // The server holds a v2 vault (read or just written), which replaced the v1 one: the W7 key has
+  // nothing left to open. A device that lost the upgrade race (another device wrote first) drops it
+  // here too, not only the one that upgraded.
+  await d.local.dropLegacy();
   return { result: { status: "ready", contacts: st.contacts, notes, soleLocalDevice: active.length === 1 && key.kind === "local" }, st, keys };
 }
 

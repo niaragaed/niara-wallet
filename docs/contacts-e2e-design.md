@@ -363,6 +363,15 @@ after would leave a moment with the old key under new wraps: doing both in one w
   provider backups are outside this design (`docs/crypto-policy.md` §4).
 - A device without its W7 key waits (`pending`) until a device that has one upgrades the vault;
   then it is granted automatically like any new device (§5).
+- Two devices holding W7 keys can upgrade at the same time (W7d). The vault write is conditional on
+  the version read (`prevSeq`), so one wins and the other gets 409 (`VaultConflict`); `sync` then
+  starts again from what the server holds, up to 3 times: the loser opens the winner's v2 vault (it
+  is wrapped for it when its v3 enrollment was already stored, else it waits and is granted), so it
+  joins the winner's epoch and nothing is lost (each write carries the list just read). Every device
+  forgets its W7 key at its first ready sync on a v2 vault, not only the one that upgraded.
+- Checked in real browsers (Chromium, Firefox, WebKit) by `app/e2e/upgrade-w7.spec.ts`, with W7
+  state made by the W7 app itself: one device, a device granted back, the concurrent upgrade, and a
+  copy of the old W7 key opening its old wrap and box but nothing current.
 - Measured in `app/test/contacts-pq.test.ts` ("upgrade: …"), what the server holds:
   - before: `{ v: 1, epoch: 2, seq: 5, wraps: 2 × { P-256 to (65 B), eph (65 B) }, box without alg }`
     and 2 W7b enrollments (P-256 public keys);

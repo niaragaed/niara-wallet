@@ -81,6 +81,16 @@ Results on this machine (Ubuntu 26.04, WSL2, Playwright 1.65.1, December 2026):
 | Firefox 159 | 5 of 5 passed (compat, language ×3, receipt PNG); W7c re-run: 6 of 6 (the X-Wing test added), JS X-Wing known answers pass, no native ML-KEM (`supports()` absent) | all pass, **including the non-extractable ECDH key in IndexedDB** (the old Firefox refusal no longer applies) | WebAuthn yes; PRF reported `true`; Web Share with files no |
 | WebKit (Safari 27.2 engine, Linux WPE build) | 4 passed, 1 skipped (see below); W7c re-run: 5 passed, 1 skipped, JS X-Wing known answers pass, no native ML-KEM | all pass | WebAuthn **no** in this build (the app would show contacts disabled with reason `webauthn`; real Safari has WebAuthn); PRF absent; Web Share with files no |
 
+W7d, `upgrade-w7.spec.ts` (the W7 contacts upgrade, W7 state made by the W7 app itself, passkeys from
+Playwright's cross-browser `context.credentials`, which has no PRF): **passed in all three engines**:
+Chromium 1/1 (2.1 min), Firefox 1/1 (7.7 min), WebKit 1/1 (17.9 min). In each: one device upgraded
+(epoch 1 → 2, three contacts identical by id, name and favourite, and in the export); a second device
+with no v3 key unlocked, waited and was granted; a concurrent upgrade where the held write got 409 and
+the device opened the winner's epoch with both lists intact; and a copy of the old W7 key opening its
+old wrap and box but neither the current box nor the current wrap. WebKit here does have WebAuthn
+through `context.credentials` (it replaces `navigator.credentials` in the page); for WebKit only the
+spec keeps the `Secure` charges cookie that WebKit drops on http://localhost (e2e/README.md).
+
 The charge-link spec was also tried in Firefox and WebKit: it stops at its first step, creating the
 owner's wallet, with "CDP session is only available in Chromium", as expected.
 

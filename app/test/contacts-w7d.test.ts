@@ -2,6 +2,7 @@
 //   A  "Delete all contacts" needs a device's passkey: the charges session key is refused.
 //   B  A local (non-PRF) device's wrap needs X-Wing AND its non-extractable P-256 key; W7c local
 //      keys move to that form at their next unlock, with a data-key rotation.
+//   D  The W7 vault upgrade when two devices race: the loser's sync starts again (no data loss).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Keypair, type PublicKey } from "@solana/web3.js";
@@ -38,11 +39,11 @@ import {
 } from "../src/lib/contacts-crypto.ts";
 import { kemBackend, kemGenerate } from "../src/lib/contacts-kem.ts";
 import { activeDevices } from "../src/lib/charge-verify.ts";
-import { deleteAll, mutate, sync, unlock } from "../src/lib/contacts-engine.ts";
+import { VaultConflict, deleteAll, mutate, sync, unlock } from "../src/lib/contacts-engine.ts";
 import { guard, nonceFor } from "../src/lib/server/charges-api.ts";
 import { vaultAction } from "../src/lib/server/contacts-vault-api.ts";
 import { getVaultRaw, listRecipientEntries, putVaultIf, saveRecipient } from "../src/lib/server/contacts-vault-store.ts";
-import { World, enrollment, engine, entry, installNativeKem, memLocal, newDevice, passkeyProof, serverApi, sessionProver, stored, u32, type Device } from "./helpers/contacts-world.ts";
+import { World, enrollment, engine, entry, installNativeKem, memLocal, newDevice, passkeyProof, seedW7, serverApi, sessionProver, stored, u32, w7Key, type Device } from "./helpers/contacts-world.ts";
 
 // ------------------------------------------------------------------ A: delete-all needs the passkey
 
@@ -389,3 +390,78 @@ test("rekey survives a failed write: the replaced key is kept until the rotated 
   assert.equal(la.previous, null);
 });
 
+// ------------------------------------------------------------------ D: the W7 upgrade race
+
+test("upgrade race: two devices holding W7 keys upgrade at once; the second write gets a conflict, the sync starts again, opens the winner's vault (new epoch) and both drop their W7 key", async () => {
+  const a = newDevice();
+  const b = newDevice();
+  const w = new World(a, b);
+  const aOld = await w7Key();
+  const bOld = await w7Key();
+  const list = [entry("Maria", { fav: true }), entry("João")];
+  const { vault: v1 } = await seedW7(w, a, [{ key: aOld, device: a }, { key: bOld, device: b }], list, 4, 7);
+  const la = memLocal();
+  la.legacy = aOld;
+  const lb = memLocal();
+  lb.legacy = bOld;
+
+  // A's upgrade write is held until B has upgraded (the two unlocks overlap): A then gets the 409.
+  let releaseA!: () => void;
+  const held = new Promise<void>((resolve) => (releaseA = resolve));
+  let aWrites = 0;
+  let aConflicts = 0;
+  const base = serverApi(w);
+  const slowA = serverApi(w, {
+    writeVault: async (vault, prev) => {
+      aWrites++;
+      if (aWrites === 1) await held;
+      try {
+        await base.writeVault(vault, prev);
+      } catch (e) {
+        if (e instanceof VaultConflict) aConflicts++;
+        throw e;
+      }
+    },
+  });
+  const ra = unlock(engine(w, a, la, slowA), null);
+  // Let A enroll and reach its held write before B starts.
+  while (aWrites === 0) await new Promise((r) => setTimeout(r, 5));
+  const rb = await unlock(engine(w, b, lb), null);
+  assert.equal(rb.status, "ready");
+  assert.deepEqual(rb.notes, [{ kind: "upgraded" }], "B wins the race and upgrades");
+  const won = await stored(w);
+  assert.equal(won.v, 2);
+  assert.equal(won.epoch, v1.epoch + 1, "a new data key");
+  releaseA();
+  const r = await ra;
+  assert.equal(aConflicts, 1, "A's first write lost the race (409)");
+  assert.equal(r.status, "ready", "A retried and opened B's vault");
+  assert.deepEqual(r.status === "ready" && r.contacts.map((c) => [c.name, c.fav]), [["Maria", true], ["João", false]], "no contact lost");
+  assert.deepEqual(rb.status === "ready" && rb.contacts.map((c) => [c.name, c.fav]), [["Maria", true], ["João", false]]);
+  const now = await stored(w);
+  assert.equal(now.epoch, won.epoch, "A joined the winner's epoch (no second rotation needed)");
+  assert.equal(now.seq, won.seq, "A wrote nothing more: B had wrapped for it already");
+  assert.equal(la.legacy, null, "the loser drops its W7 key too");
+  assert.equal(lb.legacy, null);
+  assert.equal(la.cached!.epoch, won.epoch);
+});
+
+test("sync gives up after its attempts when every write conflicts (no endless loop), and leaves the W7 key in place", async () => {
+  const a = newDevice();
+  const w = new World(a);
+  const aOld = await w7Key();
+  await seedW7(w, a, [{ key: aOld, device: a }], [entry("Fica")], 1, 1);
+  const la = memLocal();
+  la.legacy = aOld;
+  let writes = 0;
+  const busy = serverApi(w, {
+    writeVault: async () => {
+      writes++;
+      throw new VaultConflict();
+    },
+  });
+  await assert.rejects(() => unlock(engine(w, a, la, busy), null), VaultConflict);
+  assert.equal(writes, 3);
+  assert.equal(la.legacy, aOld, "nothing was upgraded: the W7 key stays for the next try");
+  assert.equal(JSON.parse((await getVaultRaw(w.wallet.toBase58()))!).v, 1);
+});

@@ -101,10 +101,11 @@ non-extractable (`local:js:sealed:ec:false`), and the vault and enrollment carry
 `XWING768+ECDHP256-HKDF256-A256GCM` / `MLKEM768-X25519+ECDH-P256`.
 `multi-device.spec.ts` starts device B without `SubtleCrypto.supports` so its key takes the JS path
 while A encapsulates natively: they share the contacts, and the rotation covers both. `browser-compat.spec.ts`
-loads the app's pinned `@noble/post-quantum` in the page, checks the official X-Wing vectors of
-draft-connolly-cfrg-xwing-kem-11 (Appendix C, `test/fixtures/xwing-draft-11-vectors.json`; native
-keygen-from-seed and decapsulation too where the engine offers `MLKEM768-X25519`; W7d), and (an import map over route-served files) and
-checks X-Wing against known answers computed in Node, in every engine; where the engine offers
+loads the app's pinned `@noble/post-quantum` in the page (an import map over route-served files),
+checks the official X-Wing vectors of draft-connolly-cfrg-xwing-kem-11 (Appendix C,
+`test/fixtures/xwing-draft-11-vectors.json`; native keygen-from-seed and decapsulation too where the
+engine offers `MLKEM768-X25519`; W7d), and checks X-Wing against known answers computed in Node, in
+every engine; where the engine offers
 native `MLKEM768-X25519` it also checks the same answers and non-extractable keys, and records
 whether a native key survives IndexedDB (`nativeIdbPersist`; when it does, it must still be
 non-extractable and usable).
@@ -125,8 +126,9 @@ through Chromium's CDP virtual authenticator, which Firefox and WebKit do not ha
 `firefox` and `webkit` run only the specs that need no passkey: `browser-compat.spec.ts` (WebCrypto
 ECDH/HKDF/AES-GCM, a non-extractable key stored in IndexedDB and used again after reading it back,
 BigInt with 64-bit DataView, accent-insensitive `Intl.Collator`; PRF and Web Share with files are
-recorded, not required), `language.spec.ts` and `receipt-png.spec.ts` (every other spec, the
-charge link included, first creates a wallet with a passkey). `npx playwright test --project=firefox`
+recorded, not required), `language.spec.ts`, `receipt-png.spec.ts` and `upgrade-w7.spec.ts` (every
+other spec, the charge link included, first creates a wallet with a passkey through CDP;
+`upgrade-w7.spec.ts` uses Playwright's cross-browser authenticator, `context.credentials`, instead). `npx playwright test --project=firefox`
 runs one engine; `npx playwright install firefox webkit` downloads them. Firefox ships its own
 NSS: start it without the `LD_LIBRARY_PATH` Chromium needs here. WebKit needs about 220 system
 packages (`npx playwright install-deps webkit --dry-run` lists them); without sudo, unpack them
@@ -134,6 +136,44 @@ packages (`npx playwright install-deps webkit --dry-run` lists them); without su
 `LD_LIBRARY_PATH`, with `PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1`. WebKit keeps no `Secure`
 cookie on http://localhost, so the cookie read-back test of `language.spec.ts` is skipped there.
 See `docs/compatibility.md`.
+
+## The W7 contacts upgrade in three engines (W7d)
+
+`upgrade-w7.spec.ts` runs the real upgrade of W7 encrypted contacts (vault v1, P-256 device keys) in
+Chromium, Firefox and WebKit. Nothing in it is hand-built: the W7 app itself (commit `6f16a2b`,
+extracted with `git archive` into its own tree, with this checkout's `node_modules` hard-linked, and
+built there) creates three wallets through its UI: one device with three contacts (one starred) and
+two wallets of two devices, each second device joined from Settings and granted by W7. The spec then
+stops it, starts this app on the same fake store and chain, and the same browser contexts (same
+IndexedDB, same passkeys) open their contacts:
+
+1. one device unlocks and upgrades (v2 vault at `epoch + 1`, wrapped for its new key only); its list
+   is identical: ids, names and favourites on screen, and the export file;
+2. two devices: the first upgrades; the second, with no v3 key yet, unlocks, waits (`pending`) and is
+   granted automatically;
+3. both devices upgrade at once: the first device's upgrade write is held (a route) until the second
+   has upgraded, then released: the server answers 409, the engine starts the sync again, opens the
+   winner's vault (same epoch, no second write) and drops its W7 key; both lists are intact;
+4. a copy of the first device's W7 key handle, taken before the upgrade, still opens the old v1 wrap
+   and box (the control) and nothing current: no v1 vault and no P-256 enrollment is left, the old
+   data key fails on the v2 box, and the old key fails on the current wrap.
+
+Passkeys come from `context.credentials`, which answers `navigator.credentials` in every engine and
+has no PRF: every device has a local key, the case that changed the most. Each device context sends
+its own `x-real-ip` (198.51.100.x): the app's per-IP limits (60 charges-API writes per 10 minutes,
+240 chain reads a minute) would otherwise be shared by five devices on one local address. WebKit drops `Secure`
+cookies on http://localhost and the charges session cookie is `Secure` there, so for WebKit only the
+spec moves that cookie into the jar without the flag (production is HTTPS).
+
+    git archive 6f16a2b app client package.json package-lock.json tsconfig.json | tar -x -C <w7-tree>
+    cp -al node_modules <w7-tree>/node_modules && cp -al app/node_modules <w7-tree>/app/node_modules
+    (cd <w7-tree>/app && npx next build)
+    E2E_HELPERS=<dir with app-up.sh, app-down.sh> E2E_W7_APP=<w7-tree>/app E2E_APP=$PWD/.. \
+      E2E_STORE_URL=http://127.0.0.1:8079 npx playwright test upgrade-w7.spec.ts --project=firefox
+
+`app-up.sh <app dir> <log> [store]` starts `next start` on :3000 for that app against the local
+validator and `fake-upstash.ts` on :8079 (`store`: a fresh store), with the relayer and faucet keys;
+`app-down.sh` stops it by PID. Each engine needs a fresh store (wallet creation is limited per IP).
 
 ## Against a local validator (no devnet SOL needed)
 

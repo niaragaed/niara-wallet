@@ -8,7 +8,9 @@ import { defineConfig, devices } from "@playwright/test";
 // Playwright, so "firefox" and "webkit" run only the specs that need no passkey: the browser
 // capability check, the language rule and the receipt PNG (every other spec, charge-link included,
 // creates a wallet with a passkey first). Run one engine with `--project=firefox`.
-const NO_PASSKEY = /(browser-compat|language|receipt-png)\.spec\.ts/;
+// upgrade-w7.spec.ts (W7d) runs in all three: its passkeys come from Playwright's cross-browser
+// virtual authenticator (context.credentials), which has no PRF, the local-key case it tests.
+const CROSS_BROWSER = /(browser-compat|language|receipt-png|upgrade-w7)\.spec\.ts/;
 
 export default defineConfig({
   testDir: ".",
@@ -25,10 +27,10 @@ export default defineConfig({
   },
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },
-    { name: "firefox", testMatch: NO_PASSKEY, use: { ...devices["Desktop Firefox"] } },
+    { name: "firefox", testMatch: CROSS_BROWSER, use: { ...devices["Desktop Firefox"] } },
     {
       name: "webkit",
-      testMatch: NO_PASSKEY,
+      testMatch: CROSS_BROWSER,
       // E2E_WEBKIT_EXE: a launcher for hosts without WebKit's system packages (e2e/README.md).
       use: { ...devices["Desktop Safari"], launchOptions: process.env.E2E_WEBKIT_EXE ? { executablePath: process.env.E2E_WEBKIT_EXE } : {} },
     },
