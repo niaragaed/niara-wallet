@@ -50,7 +50,10 @@ export function readCookie(header: string | null, name = SESSION_COOKIE): string
 
 export function sessionCookie(value: string, requestUrl: string): string {
   const u = new URL(requestUrl);
-  // Browsers accept Secure cookies from http://localhost; anything else must be HTTPS.
+  // Secure on HTTPS, and on http://localhost for development: Chromium and Firefox treat
+  // http://localhost as a secure context and keep a Secure cookie it sets, WebKit (Safari) does not
+  // and drops it (so in WebKit the list session does not survive on http://localhost; the WebKit
+  // e2e copies it into the jar itself, e2e/README.md). Any other http:// origin gets no Secure flag.
   const secure = u.protocol === "https:" || u.hostname === "localhost" ? "; Secure" : "";
   return `${SESSION_COOKIE}=${value}; Path=/api/charges; HttpOnly; SameSite=Strict; Max-Age=${CHARGE_SESSION_TTL_SEC}${secure}`;
 }

@@ -145,6 +145,14 @@ test("local wrap: a wrong P-256 key or a wrong X-Wing seed opens nothing (a copi
   await assert.rejects(() => unwrapKey([w], seedOnly, ctx), code("bad-tag"), "the right seed with another P-256 private key");
   const ecOnly = { ...k, secret: other.secret };
   await assert.rejects(() => unwrapKey([w], ecOnly, ctx), code("bad-tag"), "the right P-256 key with another X-Wing seed");
+  // W7e: a local key without its P-256 private key, or a wrap whose ephemeral key is not a P-256
+  // point, is "malformed" (a shape problem), never reported as a failed tag.
+  const noEcKey = { ...k, ec: { pub: k.ec!.pub, key: undefined as unknown as CryptoKey } };
+  await assert.rejects(() => unwrapKey([w], noEcKey, ctx), (e: unknown) => e instanceof ContactsCryptoError && e.code === "malformed" && /no P-256 key/.test(e.message));
+  await assert.rejects(() => unwrapKey([{ ...(w as LocalWrap), eph: toBase64Url(new Uint8Array(64)) }], k, ctx), code("malformed"), "an ephemeral key of the wrong size");
+  const notOnCurve = new Uint8Array(65);
+  notOnCurve[0] = 4;
+  await assert.rejects(() => unwrapKey([{ ...(w as LocalWrap), eph: toBase64Url(notOnCurve) }], k, ctx), (e: unknown) => e instanceof ContactsCryptoError && e.code === "malformed" && /not a P-256 point/.test(e.message));
   const xwingOnlyView: DeviceKey = { kind: "local", alg: KEM_ALG, pub: k.pub, secret: k.secret };
   await assert.rejects(() => unwrapKey([w], xwingOnlyView, ctx), code("no-wrap"), "the X-Wing key alone is not even the recipient");
   await assert.rejects(() => unwrapKey([{ ...w, to: hex(new Uint8Array(32)) }], k, ctx), code("no-wrap"));
@@ -162,7 +170,8 @@ test("local wrap: every component is bound (X-Wing ciphertext, ephemeral key, IV
   // Another valid point as the ephemeral key (a flipped byte is usually off the curve: refused too).
   const eph2 = new Uint8Array(await crypto.subtle.exportKey("raw", (await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"])).publicKey));
   await assert.rejects(() => unwrapKey([{ ...w, eph: toBase64Url(eph2) }], k, ctx), tag, "ephemeral P-256 key");
-  await assert.rejects(() => unwrapKey([{ ...w, eph: flip(w.eph, 20) }], k, ctx), (e: unknown) => e instanceof ContactsCryptoError && (e.code === "bad-tag" || e.code === "malformed"));
+  // A flipped byte moves the point off the curve: a shape problem, "malformed", not a failed tag (W7e).
+  await assert.rejects(() => unwrapKey([{ ...w, eph: flip(w.eph, 20) }], k, ctx), code("malformed"), "an ephemeral key off the curve");
   await assert.rejects(() => unwrapKey([{ ...w, iv: flip(w.iv, 0) }], k, ctx), tag, "IV");
   await assert.rejects(() => unwrapKey([{ ...w, ct: flip(w.ct, 40) }], k, ctx), tag, "GCM tag");
   const otherId = await recipientKeyId(other);

@@ -448,24 +448,39 @@ export async function unwrapKey(wraps: readonly Wrap[], device: DeviceKey, c: Wr
   const kemCt = b64(w.kem, "wrap.kem", KEM_CT_BYTES);
   const iv = b64(w.iv, "wrap.iv", 12);
   const ct = b64(w.ct, "wrap.ct", 48);
+  // Shape problems are "malformed", decided before any decryption: a local wrap needs this device's
+  // P-256 key and an ephemeral key that is a P-256 point. Only a failed decryption is "bad-tag".
+  let local: { ec: NonNullable<DeviceKey["ec"]>; eph: Uint8Array; ephKey: CryptoKey } | null = null;
+  if (w.alg === LOCAL_WRAP_ALG) {
+    // No P-256 private key (none stored, or IndexedDB returned the record without its CryptoKey).
+    if (!device.ec || !(device.ec.key instanceof CryptoKey)) throw new ContactsCryptoError("malformed", "this device has no P-256 key");
+    const eph = ecPoint(w.eph, "wrap.eph");
+    let ephKey: CryptoKey;
+    try {
+      ephKey = await importEcPub(eph);
+    } catch {
+      throw new ContactsCryptoError("malformed", "wrap.eph: not a P-256 point");
+    }
+    local = { ec: device.ec, eph, ephKey };
+  }
   let dk: Uint8Array;
   try {
     // X-Wing never fails on a wrong ciphertext (implicit rejection): the GCM tag below does.
     const ss = await kemDecapsulate(device.secret, kemCt);
     let kek: CryptoKey;
     let info: Uint8Array;
-    if (w.alg === LOCAL_WRAP_ALG) {
-      if (!device.ec) throw new ContactsCryptoError("malformed", "this device has no P-256 key");
-      const eph = ecPoint(w.eph, "wrap.eph");
-      const ssEc = new Uint8Array(await subtle().deriveBits({ name: "ECDH", public: await importEcPub(eph) }, device.ec.key, 256));
-      info = await localWrapInfo(c, to, kemCt, eph);
-      kek = await localWrapKek(ss, ssEc, device.pub, device.ec.pub, info, ["decrypt"]);
+    if (local) {
+      const ssEc = new Uint8Array(await subtle().deriveBits({ name: "ECDH", public: local.ephKey }, local.ec.key, 256));
+      info = await localWrapInfo(c, to, kemCt, local.eph);
+      kek = await localWrapKek(ss, ssEc, device.pub, local.ec.pub, info, ["decrypt"]);
     } else {
       info = wrapInfo(c, to);
       kek = await wrapKek(ss, kemCt, device.pub, info, ["decrypt"]);
     }
     dk = new Uint8Array(await subtle().decrypt({ name: "AES-GCM", iv: buf(iv), additionalData: buf(info) }, kek, buf(ct)));
-  } catch {
+  } catch (e) {
+    // Our own errors keep their code; any failure of the decryption itself is the tag.
+    if (e instanceof ContactsCryptoError) throw e;
     throw new ContactsCryptoError("bad-tag", "the wrapped data key does not decrypt (altered, or another device key)");
   }
   if (dk.length !== 32) throw new ContactsCryptoError("malformed", "the data key is not 32 bytes");
