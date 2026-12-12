@@ -343,9 +343,9 @@ localStorage keep the one-time, explicit sync, now into the vault.
 - W7c: the bindings and the vault signature stay WebAuthn ES256 / P-256 (forgeable only once a
   quantum computer exists, not a harvest-now risk); see `docs/crypto-policy.md` §4.
 - W7c: delete the read-only v1 code once no v1 vault is left in the store.
-- W7d: devices still accept a "Delete all" tombstone signed by the charges session key on read
-  (W7c wrote such tombstones; the server refuses new ones). Require a passkey on read once a store
-  scan finds no session-signed tombstone (`"v":"deleted"` with `proof.kind` `session`).
+- W7d: devices still accepted a "Delete all" tombstone signed by the charges session key on read.
+  Closed in W7e (§10): readers and the server refuse it. Run `scripts/contacts-tombstones.ts`
+  against the production store to see how many such tombstones are left (none needs a manual fix).
 
 ## 9. Post-quantum upgrade (W7c)
 
@@ -395,11 +395,30 @@ after would leave a moment with the old key under new wraps: doing both in one w
   tombstone holds no ciphertext and no key. Every device verifies it and clears its cached copy,
   even in a background sync. The next vault uses a new data key at a higher epoch; a replayed older
   vault is refused as a rollback.
-  Devices still accept a session-signed tombstone when they read one: the server stopped storing
-  them in W7d, but tombstones written during W7c are signed that way, and refusing them on read
-  would leave those wallets unable to sync or delete again. Requiring a passkey on read too (against
-  a server that colludes with a stolen session key) waits for a store scan that finds no
-  session-signed tombstone left (open item, §8).
+- **Session-signed tombstones (W7e)**. W7c let the session key sign "Delete all"; W7d stopped the
+  server from storing new ones but devices still obeyed old ones on read, so a server that colluded
+  with a stolen session key could still have every device clear its contacts. Since W7e a deletion
+  counts only when a device's passkey signed it, on every side:
+  - **Readers** (`contacts-crypto.ts` `verifyTombstone`, `contacts-engine.ts` `stored`): a tombstone
+    whose proof is not `passkey` is a **refused deletion**: it clears nothing. The device keeps its
+    cached list and writes it back after the tombstone (seq `t.seq + 1`, a new data key at an epoch
+    above both the tombstone's and its own), exactly like the restore below, so the next device reads
+    the list again. A device with no cached list writes an empty vault after it. A tombstone older
+    than the version this device last saw is a rollback, as before.
+  - **Server**: writes were refused in W7d (`allowSession = false`). On read, `GET
+    /api/charges/contacts-vault` no longer serves a session-signed tombstone as `deleted`: it sends
+    `refusedDeletion: { seq, epoch }` (no proof, no nonce), the place the next vault goes after.
+    Replacing it needs a higher epoch, as after any deletion.
+  - **Transition**: a wallet whose stored record is a W7c session-signed tombstone is not stuck: its
+    first device to sync writes a vault over it (above), which is also what an honest owner wants,
+    since the W7c deletion was only ever signed by a key that signs without a prompt. A wallet whose
+    contacts were deleted on purpose under W7c gets back the list a device still had cached; deleting
+    again (passkey) removes it for good. `scripts/contacts-tombstones.ts` (read-only: SCAN and GET
+    only; it prints the wallet address, seq, epoch, signing time and signer kind, never the signature,
+    nonce, message or token) counts the session-signed tombstones left; the code needs none removed
+    by hand. Run against production by the operator:
+    `UPSTASH_REDIS_REST_URL=<url> UPSTASH_REDIS_REST_READONLY_TOKEN=<read-only token> node scripts/contacts-tombstones.ts`
+    (exit code 2 while any is left).
 - **Restore**: when the server returns no vault and no tombstone but this browser has a cached
   list, the device writes that list back under a new data key, after the version it last saw,
   instead of an empty vault (W7 would have overwritten the list with an empty one). The server

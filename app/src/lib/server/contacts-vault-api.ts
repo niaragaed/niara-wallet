@@ -24,6 +24,7 @@ import {
   parseRecipient,
   parseTombstone,
   parseVault,
+  passkeySigned,
   recipientKeyFrom,
   recipientKeyId,
   recipientMessage,
@@ -97,18 +98,26 @@ export async function vaultFor(wallet: string): Promise<ApiResult> {
   let vault: Vault | null = null;
   let v1: LegacyVault | null = null;
   let deleted: Tombstone | null = null;
+  let refusedDeletion: { seq: number; epoch: number } | null = null;
   if (raw) {
     const v = head(raw).v;
     try {
       const o = JSON.parse(raw) as unknown;
       if (v === 2) vault = parseVault(o);
       else if (v === 1) v1 = parseLegacyVault(o);
-      else if (v === "deleted") deleted = parseTombstone(o);
+      else if (v === "deleted") {
+        const t = parseTombstone(o);
+        // W7e: a deletion counts only when a device's passkey signed it. A W7c tombstone signed by the
+        // charges session key is not served as one: only where the next vault goes (no proof, no
+        // nonce). Devices then keep and write back their list after it (contacts-engine.ts).
+        if (passkeySigned(t)) deleted = t;
+        else refusedDeletion = { seq: t.seq, epoch: t.epoch };
+      }
     } catch {
       // unreadable: served as nothing (a device then writes its own copy back, contacts-engine.ts)
     }
   }
-  return ok({ vault, v1, deleted, recipients: (await currentRecipients(wallet)).keep, legacy: await legacyCount(wallet) });
+  return ok({ vault, v1, deleted, refusedDeletion, recipients: (await currentRecipients(wallet)).keep, legacy: await legacyCount(wallet) });
 }
 
 /**

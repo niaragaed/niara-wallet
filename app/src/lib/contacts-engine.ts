@@ -48,6 +48,7 @@ import {
   parseLegacyVault,
   parseRecipient,
   parseTombstone,
+  passkeySigned,
   parseVault,
   recipientKeyFrom,
   recipientKeyId,
@@ -77,6 +78,11 @@ export interface VaultSnapshot {
   v1?: LegacyVault | null;
   /** The owner-signed marker of "Delete all contacts", when that is what is stored. */
   deleted?: Tombstone | null;
+  /**
+   * A stored deletion the server does not count (W7e: not signed by a passkey, i.e. a W7c
+   * session-signed tombstone): only where the next vault goes. Devices do not clear anything for it.
+   */
+  refusedDeletion?: { seq: number; epoch: number } | null;
   recipients: Recipient[];
   /** How many plaintext records (the pre-W7 store) are still on the server. */
   legacy: number;
@@ -260,8 +266,23 @@ async function checkVault(d: EngineDeps, v: Vault, cached: CachedState | null): 
   if (cached && (v.seq < cached.seq || v.epoch < cached.epoch)) throw rollback();
 }
 
-/** What the server stores, parsed and verified: a v2 vault, a W7 vault, a deletion, or nothing. */
-type Stored = { kind: "vault"; vault: Vault } | { kind: "v1"; vault: LegacyVault } | { kind: "deleted"; t: Tombstone } | { kind: "none" };
+/**
+ * What the server stores, parsed and verified: a v2 vault, a W7 vault, a deletion, a deletion this
+ * device refuses (not passkey-signed, W7e: it clears nothing; the next vault goes after it), or nothing.
+ */
+type Stored =
+  | { kind: "vault"; vault: Vault }
+  | { kind: "v1"; vault: LegacyVault }
+  | { kind: "deleted"; t: Tombstone }
+  | { kind: "refused"; seq: number; epoch: number }
+  | { kind: "none" };
+
+/** A deletion this device does not obey: never before what it already saw (that is a rollback). */
+function refusedDeletion(seq: number, epoch: number, cached: CachedState | null): Stored {
+  if (!Number.isSafeInteger(seq) || !Number.isSafeInteger(epoch) || seq < 1 || epoch < 0) throw new ContactsCryptoError("malformed", "refusedDeletion: seq and epoch");
+  if (cached && seq < cached.seq) throw rollback();
+  return { kind: "refused", seq, epoch };
+}
 
 async function stored(d: EngineDeps, snap: VaultSnapshot, cached: CachedState | null): Promise<Stored> {
   if (snap.vault) {
@@ -279,10 +300,14 @@ async function stored(d: EngineDeps, snap: VaultSnapshot, cached: CachedState | 
   if (snap.deleted) {
     const t = parseTombstone(snap.deleted);
     if (t.wallet !== d.wallet.toBase58()) throw new ContactsCryptoError("bad-signature", "the deletion belongs to another wallet");
+    // W7e: a deletion not signed by a passkey (the charges session key, W7c) is refused even when a
+    // server serves it as one: this device keeps and restores its list (sync, below).
+    if (!passkeySigned(t)) return refusedDeletion(t.seq, t.epoch, cached);
     await verifyTombstone(d.chain, t, d.chainTag);
     if (cached && t.seq < cached.seq) throw rollback();
     return { kind: "deleted", t };
   }
+  if (snap.refusedDeletion) return refusedDeletion(snap.refusedDeletion.seq, snap.refusedDeletion.epoch, cached);
   return { kind: "none" };
 }
 
@@ -454,6 +479,13 @@ async function syncOpen(d: EngineDeps, opts: SyncOptions = {}): Promise<{ result
   } else if (now.kind === "deleted") {
     // The first vault after a deletion: a new data key at a higher epoch, the empty list.
     st = await commit(d, newDataKey(), now.t.epoch + 1, now.t.seq, [], keys);
+  } else if (now.kind === "refused") {
+    // A deletion this device does not obey (W7e: not passkey-signed): like a lost vault, this
+    // browser's last list is written back, right after the refused tombstone (the server's next
+    // version) under a new data key above both epochs.
+    const contacts = cached?.contacts ?? [];
+    st = await commit(d, newDataKey(), Math.max(now.epoch, cached?.epoch ?? 0) + 1, now.seq, contacts, keys);
+    if (contacts.length > 0) notes.push({ kind: "restored", count: contacts.length });
   } else {
     // Nothing stored and no deletion marker. A first vault, or the server lost the vault: then this
     // browser's last list is written back (never silently replaced by an empty one), after the
@@ -522,8 +554,8 @@ export async function deleteAll(d: EngineDeps, attempts = 3): Promise<void> {
     const snap = await d.api.read();
     const cached = await d.local.cache();
     const now = await stored(d, snap, cached);
-    const prevSeq = now.kind === "vault" || now.kind === "v1" ? now.vault.seq : now.kind === "deleted" ? now.t.seq : 0;
-    const prevEpoch = now.kind === "vault" || now.kind === "v1" ? now.vault.epoch : now.kind === "deleted" ? now.t.epoch : 0;
+    const prevSeq = now.kind === "vault" || now.kind === "v1" ? now.vault.seq : now.kind === "deleted" ? now.t.seq : now.kind === "refused" ? now.seq : 0;
+    const prevEpoch = now.kind === "vault" || now.kind === "v1" ? now.vault.epoch : now.kind === "deleted" ? now.t.epoch : now.kind === "refused" ? now.epoch : 0;
     const seq = Math.max(prevSeq, cached?.seq ?? 0) + 1;
     const epoch = Math.max(prevEpoch, cached?.epoch ?? 0);
     const nonce = await d.api.nonce();

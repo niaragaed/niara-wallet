@@ -671,11 +671,14 @@ export function recipientKeyFrom(r: Recipient): RecipientKey {
   return r.alg === LOCAL_KEM_ALG ? { alg: r.alg, pub: fromBase64Url(r.pub), ec: fromBase64Url(r.ec ?? "") } : { alg: r.alg, pub: fromBase64Url(r.pub) };
 }
 
-/** An owner signature (passkey or charges session key) of the wallet at `at`; "bad-signature" otherwise. */
-async function verifyOwner(chain: AccountReader, wallet: PublicKey, expected: Uint8Array, message: string, proof: WriteProof, at: number, what: string): Promise<void> {
+/**
+ * An owner signature of the wallet at `at` (a device's passkey; the charges session key too unless
+ * `allowSession` is false); "bad-signature" otherwise.
+ */
+async function verifyOwner(chain: AccountReader, wallet: PublicKey, expected: Uint8Array, message: string, proof: WriteProof, at: number, what: string, allowSession = true): Promise<void> {
   if (message !== toBase64Url(expected)) throw new ContactsCryptoError("bad-signature", `the ${what} does not match what was signed`);
   try {
-    await verifyWriteProof(chain, wallet, expected, proof, { allowAgent: false, allowSession: true, activeAt: at });
+    await verifyWriteProof(chain, wallet, expected, proof, { allowAgent: false, allowSession, activeAt: at });
   } catch (e) {
     if (e instanceof ChargeError) throw new ContactsCryptoError("bad-signature", `the ${what}'s signature is not valid: ${e.message}`);
     throw e;
@@ -692,10 +695,20 @@ export async function verifyVault(chain: AccountReader, v: Vault, chainTag: stri
   await verifyOwner(chain, wallet, expected, v.message, v.proof, v.at, "vault");
 }
 
+/**
+ * A deletion counts only when a device's passkey signed it (W7e). The charges session key signs
+ * without a prompt, so a tombstone it signed (W7c wrote some) is refused here: "bad-signature".
+ */
 export async function verifyTombstone(chain: AccountReader, t: Tombstone, chainTag: string = DEVNET_CHAIN_TAG): Promise<void> {
+  if (!passkeySigned(t)) throw new ContactsCryptoError("bad-signature", "a deletion must be signed by a device's passkey");
   const wallet = parseKey(t.wallet, "wallet");
   const expected = deleteAllMessage({ chainTag, wallet, seq: t.seq, epoch: t.epoch, at: t.at, nonce: t.nonce });
-  await verifyOwner(chain, wallet, expected, t.message, t.proof, t.at, "deletion");
+  await verifyOwner(chain, wallet, expected, t.message, t.proof, t.at, "deletion", false);
+}
+
+/** True for a tombstone signed by a device's passkey, the only kind of deletion devices obey (W7e). */
+export function passkeySigned(t: Pick<Tombstone, "proof">): boolean {
+  return t.proof.kind === "passkey";
 }
 
 /**
