@@ -96,6 +96,16 @@ old wrap and box but neither the current box nor the current wrap. WebKit here d
 through `context.credentials` (it replaces `navigator.credentials` in the page); for WebKit only the
 spec keeps the `Secure` charges cookie that WebKit drops on http://localhost (e2e/README.md).
 
+Niara Loans task B (2026-12-13), `loans.spec.ts`: the `/loans` page without a wallet (English by default,
+Portuguese by the cookie, no digit or currency sign, nothing in `<main>` that is a control, takes focus or
+shows a pointer) and the Loans tab with a wallet from `context.credentials` (after Cards, the current page on
+`/loans`, the header fitting 320, 360, 375 and 390 px phones and the desktop in both languages): **passed in
+all three engines**: Chromium 2/2 (34 s), Firefox 2/2 (1.0 min), WebKit 2/2 (54 s). Before the change, the
+same spec against the app without it (built in its own tree) failed in Chromium 0/2: `/loans` answered 404 and
+the header had no Loans tab. The header's tabs now wrap onto more rows on small phones instead of scrolling
+sideways (Portuguese at 320 px: three rows); after that change `language.spec.ts` passed in Chromium 3/3,
+Firefox 3/3 and WebKit 2/2 + 1 skipped (the skip above), and `nia-orb.spec.ts` 1/1 in each engine.
+
 The charge-link spec was also tried in Firefox and WebKit: it stops at its first step, creating the
 owner's wallet, with "CDP session is only available in Chromium", as expected.
 

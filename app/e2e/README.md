@@ -26,6 +26,16 @@ the "Agent added" event in Activity (and not on other events), and on the receip
 `w6c-<engine>-<light|dark>-<desktop|mobile>-<what>.png`. `receipt-png.spec.ts` also draws the PNG receipt of a
 real devnet agent transfer (`test/fixtures/devnet-agent-transfer.json`) and checks the orb's pixels.
 
+`loans.spec.ts` (Niara Loans task B; Chromium, Firefox and WebKit) checks the honest `/loans` page and its
+header tab (`docs/lending-design.md`). Without a wallet: the page in English by default and in Portuguese with
+the `niara_lang` cookie (also in the server's HTML), "Under construction" / "Em construção", what the product
+will do, **no digit, % or currency sign**, and nothing in `<main>` that is a control, takes focus or shows a
+pointer. With a wallet (passkey from `context.credentials`): "Loans" / "Empréstimos" right after Cards, opening
+`/loans` as the current page, and the header fitting 320, 360, 375 and 390 px phones and the desktop in both
+languages (no sideways scroll, every tab whole and on screen, no overlaps, none hidden in a scroller).
+`E2E_SHOTS=<dir>` saves `loans-<engine>-<lang>-<width>.png`. The page test needs only the app; the tab test also
+the local validator and the fake store.
+
 `multi-device.spec.ts` uses separate virtual authenticators (separate
 devices): a wallet created with the default 1 device; a wallet created for 2
 devices, where the second device joins through `/join` and `/cosign` and the

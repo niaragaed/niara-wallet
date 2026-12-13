@@ -132,12 +132,38 @@ export const en = {
     comingSoon: "Coming soon",
     text: "Niara cards are not available yet. There is no card, no card number and no card balance in this wallet. The card is being designed and waits for a legal review before anything is offered.",
   },
+  // /loans: an honest "under construction" page (docs/lending-design.md). No number of any kind:
+  // nothing simulated may look real (a unit test checks there is no digit, % or currency sign).
+  loans: {
+    title: "Loans",
+    status: "Under construction",
+    intro:
+      "Niara Loans is not available yet. Nothing on this page is a loan, an offer or a rate, and there is nothing to sign. This page explains what the product is being designed to do. Nothing will be offered before a legal review and a security audit.",
+    howTitle: "Two ways to lend and borrow",
+    howP2p: "Person to person: someone offers to lend, someone else accepts, and the Niara Exchange matches them.",
+    howPool: "Pool: lenders put dollars into a shared pool, and borrowers draw from it.",
+    currencyTitle: "What you will be able to borrow",
+    currencyText: "Only US dollar stablecoins: USDT and USDC. Niara's fees will also be paid in USDT or USDC.",
+    collateralTitle: "What you will lock as collateral",
+    collateralText: "Bitcoin (as a token on Solana), SOL, and the tokens of Niara's investment products.",
+    kindsTitle: "Two kinds of loan, chosen for each loan",
+    kindPrice:
+      "Price-protected: if the price of what you locked falls too much, part of it is sold to repay the lender. You lose that part.",
+    kindTerm:
+      "Fixed date: the price does not matter during the loan. If you do not repay by the end date, the lender keeps what you locked.",
+    escrowTitle: "Where your collateral will stay",
+    escrowText:
+      "Locked on the blockchain, in an escrow that follows the loan's rules. Niara will not be able to take it, and Niara never freezes funds on its own. Only an order from an authority with legal power can freeze them, and lifting a freeze will always wait a delay that anyone can see on the blockchain. Some token issuers can freeze their own tokens; the app will say which ones before you use them.",
+    openTitle: "Still being decided",
+    openText: "Who may borrow or lend, the limits, the rates and the fees are not decided yet. They depend on the legal review.",
+  },
   nav: {
     home: "Home",
     pay: "Pay",
     receive: "Receive",
     charges: "Charges",
     cards: "Cards",
+    loans: "Loans",
     agents: "Agents",
     settings: "Settings",
     signOut: "Forget this device",

@@ -6,6 +6,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { FlaskConical, LogOut } from "lucide-react";
+import { NAV, isActive } from "@/lib/nav";
 import { useI18n, useSession, type Lang } from "./providers";
 import { NiaOrb } from "./icons/NiaOrb";
 import { short } from "./ui";
@@ -58,15 +59,6 @@ export function Shell() {
   const { t } = useI18n();
   const { session, signOut } = useSession();
   const path = usePathname();
-  const links: { href: string; label: string; also?: string[] }[] = [
-    { href: "/", label: t.nav.home },
-    { href: "/pay", label: t.nav.pay },
-    // Charges is a sub-area of Receive (ReceiveTabs); contacts live inside Pay (W7).
-    { href: "/receive", label: t.nav.receive, also: ["/charges"] },
-    { href: "/cards", label: t.nav.cards },
-    { href: "/agents", label: t.nav.agents },
-    { href: "/settings", label: t.nav.settings },
-  ];
   return (
     <>
       <TestnetBanner />
@@ -93,26 +85,30 @@ export function Shell() {
           </div>
           {session ? (
             <nav aria-label={t.nav.mainAriaLabel} className="w-full">
-              <ul className="flex gap-1 overflow-x-auto">
-                {links.map((l) => {
-                  const active = l.href === "/" ? path === "/" : [l.href, ...(l.also ?? [])].some((h) => path.startsWith(h));
+              {/* The tabs wrap onto a second (or third) row on small phones instead of scrolling
+                  sideways, so every tab stays visible, Loans included (e2e/loans.spec.ts measures
+                  320 to 390 px wide in both languages). */}
+              <ul className="flex flex-wrap gap-1">
+                {NAV.map((l) => {
+                  const active = isActive(l, path);
+                  const label = t.nav[l.key];
                   return (
                     <li key={l.href}>
                       <Link
                         href={l.href}
                         aria-current={active ? "page" : undefined}
-                        data-testid={`nav-${l.href === "/" ? "home" : l.href.slice(1)}`}
-                        className={`block rounded-md px-3 py-1.5 text-sm ${
+                        data-testid={`nav-${l.key}`}
+                        className={`block whitespace-nowrap rounded-md px-2.5 py-1.5 text-sm sm:px-3 ${
                           active ? "bg-bg-elevated text-text-primary" : "text-text-secondary hover:text-text-primary"
                         }`}
                       >
-                        {l.href === "/agents" ? (
+                        {l.key === "agents" ? (
                           <span className="inline-flex items-center gap-1.5">
                             <NiaOrb title={t.activity.agent} className="h-6 w-6 shrink-0" data-testid="nav-agents-orb" />
-                            {l.label}
+                            {label}
                           </span>
                         ) : (
-                          l.label
+                          label
                         )}
                       </Link>
                     </li>

@@ -133,12 +133,36 @@ export const pt: Dictionary = {
     comingSoon: "Em breve",
     text: "Os cartões Niara ainda não estão disponíveis. Não há cartão, número de cartão nem saldo de cartão nesta carteira. O cartão está em desenho e aguarda uma revisão jurídica antes de qualquer oferta.",
   },
+  loans: {
+    title: "Empréstimos",
+    status: "Em construção",
+    intro:
+      "Os Empréstimos Niara ainda não estão disponíveis. Nada nesta página é um empréstimo, uma oferta ou uma taxa, e não há nada para assinar. Esta página explica o que o produto está sendo desenhado para fazer. Nada será oferecido antes de uma revisão jurídica e de uma auditoria de segurança.",
+    howTitle: "Duas formas de emprestar e pegar emprestado",
+    howP2p: "De pessoa para pessoa: alguém oferece um empréstimo, outra pessoa aceita, e a Niara Exchange junta as duas.",
+    howPool: "Fundo: quem empresta coloca dólares num fundo comum, e quem pega emprestado retira dele.",
+    currencyTitle: "O que você poderá pegar emprestado",
+    currencyText: "Só stablecoins de dólar: USDT e USDC. As tarifas da Niara também serão pagas em USDT ou USDC.",
+    collateralTitle: "O que você deixará travado como garantia",
+    collateralText: "Bitcoin (como token na Solana), SOL e os tokens dos produtos de investimento da Niara.",
+    kindsTitle: "Dois tipos de empréstimo, escolhidos a cada empréstimo",
+    kindPrice:
+      "Protegido por preço: se o preço do que você travou cair demais, uma parte é vendida para pagar quem emprestou. Você perde essa parte.",
+    kindTerm:
+      "Data fixa: o preço não importa durante o empréstimo. Se você não pagar até a data final, quem emprestou fica com o que você travou.",
+    escrowTitle: "Onde a garantia vai ficar",
+    escrowText:
+      "Travada na blockchain, numa conta de garantia que segue as regras do empréstimo. A Niara não poderá pegá-la, e a Niara nunca congela fundos por conta própria. Só uma ordem de uma autoridade com poder legal pode congelá-los, e desfazer um congelamento sempre esperará um prazo que qualquer pessoa pode ver na blockchain. Algumas emissoras de tokens podem congelar os próprios tokens; o app dirá quais antes de você usá-los.",
+    openTitle: "Ainda em decisão",
+    openText: "Quem poderá pegar emprestado ou emprestar, os limites, as taxas e as tarifas ainda não foram decididos. Dependem da revisão jurídica.",
+  },
   nav: {
     home: "Início",
     pay: "Pagar",
     receive: "Cobrar",
     charges: "Cobranças",
     cards: "Cartões",
+    loans: "Empréstimos",
     agents: "Agentes",
     settings: "Configurações",
     signOut: "Esquecer este aparelho",
