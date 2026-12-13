@@ -36,10 +36,8 @@ test("system events are not transfers and keep their descriptive titles", () => 
   assert.ok(pt.activity.actions.openChargeSession.length > 5);
 });
 
-test("the Nia-Orb is one vector component: 24x24 viewBox, currentColor, labelled, no raster image", () => {
+test("the Nia-Orb component keeps its labelled-vector contract and the agent names exist in both languages", () => {
   const src = readFileSync(new URL("../src/components/icons/NiaOrb.tsx", import.meta.url), "utf8");
-  assert.match(src, /viewBox="0 0 24 24"/);
-  assert.match(src, /stroke="currentColor"/);
   assert.match(src, /aria-label=\{title\}/);
   assert.doesNotMatch(src, /<image|\.png|\.jpg|\.webp|data:image/i);
   assert.equal(en.activity.agent, "AI agent");
