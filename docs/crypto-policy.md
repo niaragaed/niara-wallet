@@ -104,8 +104,32 @@ How Vercel encrypts environment variables at rest is the provider's responsibili
 | Agent proposals and approvals | Ed25519 (agent key) | `~/.niara-agent/key.json`, mode 600, **plaintext file** | S |
 | Program-derived addresses, markers, label commitments | SHA-256 | on-chain | Public. Note: the on-chain label hash is unsalted, so a short or guessable label can be confirmed by guessing |
 | Transport: browser → Vercel | TLS 1.3 with the hybrid **X25519MLKEM768** key exchange (draft-ietf-tls-ecdhe-mlkem): Vercel enables it by default for every deployment since 2025-11-07, and browsers that support it negotiate it automatically (Vercel's docs list Chrome 131+, Firefox 132+, Safari 26+; not when local policy or a TLS-inspecting proxy turns it off). Older browsers fall back to a classical group | providers | C-long, **protected** (hybrid PQ key exchange) for supporting browsers. Sources: [Vercel changelog, 7 Nov 2025](https://vercel.com/changelog/post-quantum-crypto); [Vercel docs, Encryption and TLS](https://vercel.com/docs/cdn-security/encryption); [Vercel blog, 3 Dec 2026](https://vercel.com/blog/vercels-response-to-the-nsa-guidance-on-post-quantum-cryptography) ("enabled X25519MLKEM768 by default since November 7, 2025"). Server authentication still uses classical certificates (class S) |
-| Transport: Vercel → Upstash (REST, `UPSTASH_REDIS_REST_URL`) | TLS | providers | C-long for what crosses it (the vault ciphertext is already end-to-end encrypted; the plaintext inventory of §3.2 is not). Hybrid PQ key exchange **(not confirmed)**: it needs both the Vercel Functions runtime (Vercel says it is *gradually* enabling X25519MLKEM768 for outgoing TLS from its managed Node.js runtimes, rollout not announced complete, blog of 3 Dec 2026) and the Upstash endpoint. **How to check**: (1) the endpoint: `openssl s_client -connect <upstash-host>:443 -groups X25519MLKEM768 -tls1_3 -brief` with OpenSSL 3.5 or later must report `Negotiated TLS1.3 group: X25519MLKEM768`; (2) the client: from a deployed Function, connect to the same host with `node:tls` and log the negotiated group, or confirm the project's Node.js runtime is covered by Vercel's completed rollout; (3) Upstash's own documentation or support confirming it |
-| Transport: Vercel → Solana RPC (`SOLANA_RPC_URL`, default `https://api.devnet.solana.com`) | TLS | providers | Public data mostly (chain reads, signed transactions), but request patterns link IPs and wallets. Hybrid PQ key exchange **(not confirmed)**, same two sides as above. **How to check**: the same `openssl s_client ... -groups X25519MLKEM768` probe against the configured RPC host (and against any paid provider set in `SOLANA_RPC_URL`), the client-side check from a Function, and the RPC provider's documentation |
+| Transport: Vercel → Upstash (REST, `KV_REST_API_URL` / `UPSTASH_REDIS_REST_URL`) | TLS 1.3 | providers | C-long for what crosses it (the vault ciphertext is already end-to-end encrypted; the plaintext inventory of §3.2 is not). **Server side: supported.** Upstash states that "All Upstash products and APIs support X25519MLKEM768 today", that its servers prefer the hybrid, that TLS 1.2 connections stay classical, and that the client's runtime decides (Node.js 22.20 / 24.5 or later) ([Upstash blog, 8 Dec 2026](https://upstash.com/blog/post-quantum-tls-is-live-on-every-upstash-product)). **Client side:** the project runs Node.js 26.x (Vercel project setting); Node.js 26.15.0 (OpenSSL 3.5.10) offers X25519MLKEM768 in its default groups (`scripts/pq-tls-check.mjs`, 2026-12-13: with `console.upstash.com`, Upstash's console and not a database endpoint, pq-only accepted and the default groups negotiated `X25519MLKEM768`). The project's own Upstash host could not be probed from the development machine (`KV_REST_API_URL` is a Vercel *sensitive* variable, readable only by builds and functions), so the check runs in every Vercel build (below); **protected once that build log shows `kv=<host>:pq-accepted`** |
+| Transport: Vercel → Solana RPC (`SOLANA_RPC_URL`: Alchemy devnet in production; default `https://api.devnet.solana.com`) | TLS 1.3 | providers | Public data mostly (chain reads, signed transactions), but request patterns link IPs and wallets. **Not protected (classical X25519).** Alchemy's migration is partial: hybrid key exchange is live "on routes served through our edge provider, including our dashboard, sign-in and app APIs" and being extended "across the rest of our stack"; the post names no RPC host as migrated ([Alchemy blog, 19 Nov 2026](https://www.alchemy.com/blog/alchemy-post-quantum-cryptography)). The check confirms it for Solana devnet: on 2026-12-13, from Node.js 26.15.0 and 22.23.4, `solana-devnet.g.alchemy.com` refused a TLS 1.3 handshake offering only X25519MLKEM768 (handshake-failure alert) and negotiated X25519 with the default groups. For comparison, the public `api.devnet.solana.com` accepted X25519MLKEM768. The build log line names the configured host and its verdict; until Alchemy's RPC hosts accept the hybrid this link stays classical |
+
+### 3.5.1 Checking the server-side links (W7f)
+
+`scripts/pq-tls-check.mjs` opens three TLS 1.3 handshakes to port 443 of the hosts of
+`KV_REST_API_URL` (or `UPSTASH_REDIS_REST_URL`) and `SOLANA_RPC_URL`, and of any hostname given as an
+argument: one offering **only** X25519MLKEM768 (success proves this Node.js can offer it and the server
+accepts it: a server that does not would ask for a group that was not offered and the handshake
+fails), one with Node's default groups (what the app's `fetch` offers), and one offering only X25519
+(the control). It prints hostnames, `process.versions.node` and `process.versions.openssl`, never a
+path, query, token or key, sends no HTTP request and always exits 0.
+
+It runs at the start of every Vercel build (`app/package.json`: `node ../scripts/pq-tls-check.mjs; next build`;
+the `;` means neither a failure nor a missing file stops the build). In the build log, look for:
+
+    [pq-tls-check] RESULT node=<version> openssl=<version> kv=<host>:<verdict> rpc=<host>:<verdict>
+
+`pq-accepted`: the hybrid is negotiated; `pq-refused`: the host speaks TLS 1.3 but not the hybrid;
+`client-cannot-offer`: that OpenSSL lacks the group; `unreachable`: no handshake at all. The build
+runs on Vercel's build image with the project's Node.js version (26.x), not inside a Function, so
+it shows what that Node.js and the provider negotiate from Vercel's network. That a Function on the
+same Node.js version offers the same default groups is expected but **(unconfirmed)**: Vercel says it
+is still rolling X25519MLKEM768 out for outgoing TLS from its managed runtimes (blog, 3 Dec 2026). Local run (2026-12-13, Node.js 26.15.0, OpenSSL 3.5.10):
+`solana-devnet.g.alchemy.com` pq-refused; `api.devnet.solana.com` and `console.upstash.com`
+pq-accepted, default groups negotiated `X25519MLKEM768`.
 
 ### 3.6 On-chain (public by design)
 
@@ -126,7 +150,7 @@ integrity rests on ES256 and Ed25519 signatures (class S).
 | WebAuthn ES256 | the only passkey algorithm browsers and authenticators ship | follow W3C WebAuthn and FIDO Alliance work on post-quantum (e.g. ML-DSA in COSE, draft-ietf-cose-dilithium); no deployable standard confirmed **(unconfirmed)** | when authenticators ship it |
 | Solana Ed25519 | the chain's signature scheme | follow Solana's post-quantum work (e.g. Winternitz-signature vaults); no adopted standard confirmed **(unconfirmed)** | when the chain supports it |
 | Niara server signatures (future) | none yet besides HMAC | ML-DSA-65 + Ed25519 hybrid (FIPS 204) | first server-signed artifact |
-| TLS | browser → Vercel: X25519MLKEM768 by default since 2025-11-07 (§3.5); Vercel → Upstash and Vercel → RPC not confirmed | run the §3.5 checks for Upstash and the RPC host; prefer providers that negotiate X25519MLKEM768 | before mainnet |
+| TLS | browser → Vercel: X25519MLKEM768 by default since 2025-11-07 (§3.5); Vercel → Upstash: supported by Upstash and offered by Node.js 26, to be confirmed by the Vercel build log; Vercel → Alchemy devnet RPC: classical (refused the hybrid on 2026-12-13) | read the `[pq-tls-check] RESULT` line of the next production build (§3.5.1); for the RPC, a provider whose RPC hosts negotiate X25519MLKEM768, or Alchemy completing its migration | before mainnet |
 
 ## 5. Algorithm ids (registry)
 
@@ -168,6 +192,8 @@ is an open item before mainnet.**
 - Hybrid ML-KEM in TLS, draft-ietf-tls-ecdhe-mlkem: https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/
 - Vercel, "Vercel now supports post-quantum cryptography" (changelog, 7 Nov 2025): https://vercel.com/changelog/post-quantum-crypto
 - Vercel docs, Encryption and TLS (X25519MLKEM768 by default for TLS 1.3): https://vercel.com/docs/cdn-security/encryption
+- Upstash blog, "Post-Quantum TLS Is Live on Every Upstash Product" (8 Dec 2026): https://upstash.com/blog/post-quantum-tls-is-live-on-every-upstash-product
+- Alchemy blog, "How Alchemy is preparing for post-quantum cryptography" (19 Nov 2026): https://www.alchemy.com/blog/alchemy-post-quantum-cryptography
 - Vercel blog, "Vercel's response to the NSA guidance on post-quantum cryptography" (3 Dec 2026; incoming default since 2025-11-07, outgoing rollout in progress): https://vercel.com/blog/vercels-response-to-the-nsa-guidance-on-post-quantum-cryptography
 - W3C Web Authentication Level 3: https://www.w3.org/TR/webauthn-3/
 - W3C Web Cryptography API: https://www.w3.org/TR/WebCryptoAPI/
