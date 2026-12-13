@@ -339,9 +339,20 @@ a passkey, and the daily rent caps (on-chain markers) still bound what the relay
 Still per IP only, because no owner signature exists yet or the request is not the owner's:
 wallet creation (5 per IP per day), the faucet (5 per IP per hour), `/api/pay` (30 per 10 min, plus
 60 per recipient), short links (30 per 10 min), the `/api/rpc` read proxy (240 a minute) and
-external-wallet payments sent through it (10 per IP and 5 per payer per 10 minutes). Behind a
+external-wallet payments sent through it (10 per IP per 10 minutes). Behind a
 carrier NAT these can refuse a user who did nothing wrong; replacing them needs another signal
 (for example a bot check) and is open before mainnet.
+
+**External-wallet payments, per payer (W7f).** A payment sent through `/api/rpc` also counts
+against its payer: 5 per 10 minutes. The payer is counted only after the payer's signature verified
+(`send-policy.ts`) **and** the charge was found open on chain with the transaction's mint, amount
+and rent payer, and once per transaction (its signature): a repeat of the same signed bytes is
+forwarded (the cluster runs a signature once) but not counted again (`app/src/lib/server/rpc-send.ts`).
+A valid signature alone does not prove a new payment: a payment that landed is public, so anyone can
+send its bytes again. Before W7f the payer was counted before the chain check, so five replays of a
+victim's paid payment, each refused on chain, locked that payer out for ten minutes; a transaction
+naming a payer it is not signed by never reached the counter, then or now. The per-IP count comes
+first, before any chain read.
 
 **Which address.** On Vercel the server reads `x-forwarded-for` only. Vercel documents that it
 overwrites that header with the client address it saw and does not forward one sent from outside,

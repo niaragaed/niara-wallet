@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { ComputeBudgetProgram, Keypair, PublicKey, Transaction } from "@solana/web3.js";
 import { MAX_COMPUTE_UNIT_LIMIT, MAX_COMPUTE_UNIT_PRICE, MAX_SEND_TX_BYTES, checkChargeOnChain, inspectPaySend } from "../src/lib/rpc/send-policy.ts";
 import { checkRpcBody } from "../src/lib/rpc/allowlist.ts";
-import { SEND_PER_IP, SEND_PER_PAYER, checkSendOnChain, limitSend } from "../src/lib/server/rpc-send.ts";
+import { SEND_PER_IP, SEND_PER_PAYER, admitSend, checkSendOnChain, countPayerSend, limitSendIp } from "../src/lib/server/rpc-send.ts";
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "../src/lib/config.ts";
 import { chargeCurrencies, defaultCurrency } from "../src/lib/currencies.ts";
 import { DISC } from "../src/lib/accounts.ts";
@@ -213,33 +213,98 @@ const payerSend = async (p = Keypair.generate()) => {
 
 test("10 sends per IP per 10 minutes: the 11th is refused with 429", async () => {
   assert.equal(SEND_PER_IP, 10);
-  for (let i = 0; i < 10; i++) assert.equal(await limitSend(await payerSend(), "9.9.9.9"), null, `send ${i + 1}`);
-  const refused = await limitSend(await payerSend(), "9.9.9.9");
+  for (let i = 0; i < 10; i++) assert.equal(await limitSendIp("9.9.9.9"), null, `send ${i + 1}`);
+  const refused = await limitSendIp("9.9.9.9");
   assert.equal(refused?.status, 429);
   assert.equal(refused?.headers?.["Retry-After"], "60");
-  assert.equal(await limitSend(await payerSend(), "9.9.9.10"), null, "another IP has its own budget");
+  assert.equal(await limitSendIp("9.9.9.10"), null, "another IP has its own budget");
 });
 
 test("5 sends per payer per 10 minutes, from any IP: the 6th is refused with 429", async () => {
   assert.equal(SEND_PER_PAYER, 5);
   const payer = Keypair.generate();
-  for (let i = 0; i < 5; i++) assert.equal(await limitSend(await payerSend(payer), `8.8.8.${i}`), null, `send ${i + 1}`);
-  assert.equal((await limitSend(await payerSend(payer), "8.8.8.99"))?.status, 429);
-  assert.equal(await limitSend(await payerSend(), "8.8.8.100"), null, "another payer has its own budget");
+  for (let i = 0; i < 5; i++) assert.equal(await countPayerSend(await payerSend(payer)), null, `send ${i + 1}`);
+  assert.equal((await countPayerSend(await payerSend(payer)))?.status, 429);
+  assert.equal(await countPayerSend(await payerSend()), null, "another payer has its own budget");
+});
+
+// ---- W7f task B: nobody can use up another payer's budget
+
+/** The route's send path: checkRpcBody (shape and the payer's signature), then admitSend. */
+async function routeSend(b64: string, ip: string, charge: "open" | "closed"): Promise<number> {
+  const checked = checkRpcBody(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "sendTransaction", params: [b64, { encoding: "base64" }] }));
+  if (!checked.ok) return checked.status;
+  if (!checked.send) return 400;
+  const chain = await chainFor(charge === "open" ? chargeData({ amount: 5_000_000n, rentPayer: checked.send.rentPayer }) : null);
+  const refused = await admitSend(() => chain, checked.send, ip);
+  return refused ? refused.status : 200;
+}
+let forged = 0;
+/** Every forged request from its own address, as from a botnet: the per-IP limit never stops them. */
+const nextIp = () => `10.77.${Math.floor(++forged / 250)}.${forged % 250}`;
+
+test("forged sends naming a victim payer, signed by someone else, never touch the victim's budget", async () => {
+  const victim = Keypair.generate();
+  const attacker = Keypair.generate();
+  const open = "open";
+  for (let i = 0; i < 50; i++) {
+    // The victim as fee payer, signed by the attacker's key in the victim's slot: no valid signature.
+    const tx = await payTx({ payer: victim.publicKey, recipient, reference, amount: 5_000_000n });
+    const msg = tx.serializeMessage();
+    const { ed25519 } = await import("@noble/curves/ed25519");
+    tx.addSignature(victim.publicKey, Buffer.from(ed25519.sign(msg, attacker.secretKey.slice(0, 32))));
+    assert.equal(await routeSend(tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"), nextIp(), open), 400);
+    // Unsigned, naming the victim.
+    const unsigned = await payTx({ payer: victim.publicKey, recipient, reference, amount: 5_000_000n });
+    assert.equal(await routeSend(unsigned.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"), nextIp(), open), 400);
+  }
+  // The victim still has the full budget: 5 real payments pass, the 6th is refused.
+  for (let i = 0; i < SEND_PER_PAYER; i++) assert.equal(await routeSend((await signed(undefined, victim)).b64, nextIp(), open), 200, `victim send ${i + 1}`);
+  assert.equal(await routeSend((await signed(undefined, victim)).b64, nextIp(), open), 429);
+});
+
+test("replays of a victim's real signed payment do not use up the victim's budget", async () => {
+  const victim = Keypair.generate();
+  const paid = await signed(undefined, victim); // public once it landed: anyone can send these bytes again
+  const closed = "closed"; // the charge it paid is closed
+  for (let i = 0; i < 50; i++) assert.equal(await routeSend(paid.b64, nextIp(), closed), 409, `replay ${i + 1} of a paid charge`);
+  // A payment still open (it failed, or is in flight): its repeats are forwarded but counted once.
+  const open = "open";
+  const inFlight = await signed(undefined, victim);
+  for (let i = 0; i < 50; i++) assert.equal(await routeSend(inFlight.b64, nextIp(), open), 200, `repeat ${i + 1} of one transaction`);
+  // So the victim used one send of five: four more pass, then 429.
+  for (let i = 0; i < SEND_PER_PAYER - 1; i++) assert.equal(await routeSend((await signed(undefined, victim)).b64, nextIp(), open), 200, `victim send ${i + 2}`);
+  assert.equal(await routeSend((await signed(undefined, victim)).b64, nextIp(), open), 429);
+});
+
+test("the per-IP limit comes before any chain read; the payer's budget after the chain check", async () => {
+  let reads = 0;
+  const ip = "198.18.0.77";
+  const through = async () => {
+    const send = await payerSend();
+    const open = await chainFor(chargeData({ amount: 5_000_000n, rentPayer: send.rentPayer }));
+    return admitSend(() => ({ getAccountInfo: (k: PublicKey) => (reads++, open.getAccountInfo(k)) }), send, ip);
+  };
+  for (let i = 0; i < SEND_PER_IP; i++) assert.equal(await through(), null);
+  const before = reads;
+  assert.equal((await through())?.status, 429);
+  assert.equal(reads, before, "refused per IP without reading the chain");
 });
 
 test("without the shared store the send path answers 503 (production), and so does a store error", async () => {
   const send = await payerSend();
   await withEnv({ NODE_ENV: "production", NIARA_ALLOW_LOCAL_VALIDATOR: undefined, SOLANA_RPC_URL: undefined }, async () => {
-    const refused = await limitSend(send, "7.7.7.7");
-    assert.equal(refused?.status, 503);
-    assert.equal(refused?.message, STORE_MISSING_MESSAGE);
+    for (const refused of [await limitSendIp("7.7.7.7"), await countPayerSend(send)]) {
+      assert.equal(refused?.status, 503);
+      assert.equal(refused?.message, STORE_MISSING_MESSAGE);
+    }
   });
   const log = mock.method(console, "error", () => {});
   const fetchMock = mock.method(globalThis, "fetch", async () => new Response("boom", { status: 500 }));
   try {
     await withEnv({ NODE_ENV: "production", UPSTASH_REDIS_REST_URL: "https://example.upstash.io", UPSTASH_REDIS_REST_TOKEN: "t" }, async () => {
-      assert.equal((await limitSend(send, "7.7.7.8"))?.status, 503, "a store that fails closes the path");
+      assert.equal((await limitSendIp("7.7.7.8"))?.status, 503, "a store that fails closes the path");
+      assert.equal((await countPayerSend(send))?.status, 503, "a store that fails closes the path");
     });
   } finally {
     fetchMock.mock.restore();

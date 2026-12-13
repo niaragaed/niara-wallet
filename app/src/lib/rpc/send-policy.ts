@@ -45,6 +45,8 @@ export interface PaySend {
   tokenProgram: PublicKey;
   amount: bigint;
   rentPayer: PublicKey;
+  /** The payer's signature (hex): the transaction's id, so a repeat of the same signed bytes is recognized. */
+  signature: string;
 }
 
 export type Inspected = { ok: true; send: PaySend } | { ok: false; why: string };
@@ -124,7 +126,8 @@ export function inspectPaySend(base64: unknown): Inspected {
   if (!create.programId.equals(ATA_PROGRAM_ID) || pay.keys.some((k, i) => k.isSigner !== (i === 0))) return no(NOT_A_PAYMENT);
 
   const amount = payChargeAmount(body as unknown as Transaction);
-  return { ok: true, send: { payer, wallet, reference, charge: pay.keys[1]!.pubkey, mint, tokenProgram, amount, rentPayer: pay.keys[2]!.pubkey } };
+  const signature = Buffer.from(tx.signatures[0]!.signature!).toString("hex");
+  return { ok: true, send: { payer, wallet, reference, charge: pay.keys[1]!.pubkey, mint, tokenProgram, amount, rentPayer: pay.keys[2]!.pubkey, signature } };
 }
 
 export type OnChain = { ok: true } | { ok: false; status: 409 | 400; message: string };
