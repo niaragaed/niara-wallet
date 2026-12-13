@@ -1190,6 +1190,7 @@ table for the K2 open path is kept as the record of what was weighed:
 | L21 | **No proof of address and tax self-certification** vs Circular 3.978, FATCA and CRS: is declaration enough, and what verification is expected on the declared tax identification numbers? |
 | L22 | **Provisional P1 access** to meet the 10-minute target while manual review or KYB is pending: whether any access before the review ends is allowed, with what limits and for how long. |
 | L23 | **Closed tokens as securities (CVM):** whether a tokenised farm or similar is a security, and who is responsible for identifying all holders (Niara, the issuer, or both). |
+| L24 to L39 | **Niara Loans (Empréstimos):** lending authorization, the pool, interest limits, term-mode default and the *pacto comissório*, liquidation, identification per role, minors, agents, legal holds, tax. Listed in `docs/lending-design.md` §11. |
 
 ### 13.3 Conflicts created by the 2026-12-06 decisions
 
