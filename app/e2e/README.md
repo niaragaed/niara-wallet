@@ -126,7 +126,7 @@ through Chromium's CDP virtual authenticator, which Firefox and WebKit do not ha
 `firefox` and `webkit` run only the specs that need no passkey: `browser-compat.spec.ts` (WebCrypto
 ECDH/HKDF/AES-GCM, a non-extractable key stored in IndexedDB and used again after reading it back,
 BigInt with 64-bit DataView, accent-insensitive `Intl.Collator`; PRF and Web Share with files are
-recorded, not required), `language.spec.ts`, `receipt-png.spec.ts` and `upgrade-w7.spec.ts` (every
+recorded, not required), `language.spec.ts`, `receipt-png.spec.ts`, `botid.spec.ts` and `upgrade-w7.spec.ts` (every
 other spec, the charge link included, first creates a wallet with a passkey through CDP;
 `upgrade-w7.spec.ts` uses Playwright's cross-browser authenticator, `context.credentials`, instead). `npx playwright test --project=firefox`
 runs one engine; `npx playwright install firefox webkit` downloads them. Firefox ships its own
@@ -183,6 +183,25 @@ unexpectedly" from `next start`; the app's `fetch failed: other side closed` fro
 While the W7 app builds the starting state, `cosignLink` takes the link the app settled on, short or
 full: the W7 app gives up on the short link after 4 s, which a starved page can pass before the
 request leaves (the current app waits up to 30 s, `SHORT_LINK_BROWSER_TIMEOUT_MS`).
+
+## The BotID pass in three engines (W7f)
+
+`botid.spec.ts` runs in Chromium, Firefox and WebKit (no passkey). The page asks for a BotID Basic
+pass in the background (`POST /api/botid`, about 3 s after load, `lib/botid-client.ts`); the spec
+checks that the app works and reads the chain meanwhile, that no other request carries BotID's
+headers, and prints what `/api/botid` answered and whether the `niara_bp` pass cookie was set.
+
+Locally (`next start`, off Vercel) BotID's challenge script is not served (a 404 the browser logs)
+and `checkBotId()` has no OIDC token, so nobody passes and the spec asserts that no pass cookie is
+set: the standard per-IP limits apply, as they do for any engine where BotID cannot run. Whether a
+real browser passes can only be measured on a Vercel deployment:
+
+    E2E_BASE_URL=https://<deployment> E2E_EXPECT_BOTID_PASS=1 npx playwright test botid.spec.ts \
+      --project=chromium --project=firefox --project=webkit
+
+`E2E_BASE_URL` points the whole config at that deployment (default http://localhost:3000); with
+`E2E_EXPECT_BOTID_PASS=1` a missing pass fails the spec. Record the printed lines in
+`docs/technical-reference.md` ("Rate limits", "Measured").
 
 ## Evidence of a failed attempt (W7f)
 

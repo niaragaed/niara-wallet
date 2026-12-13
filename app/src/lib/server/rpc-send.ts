@@ -18,9 +18,10 @@ import "server-only";
 import type { Connection } from "@solana/web3.js";
 import { checkChargeOnChain, type PaySend } from "../rpc/send-policy.ts";
 import { STORE_MISSING_MESSAGE, hit, sharedStoreMissing } from "./rate-limit.ts";
+import { IP_TIERS, ipLimit } from "./limits.ts";
 
-/** Sends per IP and per payer, per window. */
-export const SEND_PER_IP = 10;
+/** Sends per IP (standard tier; a BotID pass lifts it, limits.ts IP_TIERS.rpcSend) and per payer, per window. */
+export const SEND_PER_IP = IP_TIERS.rpcSend.standard;
 export const SEND_PER_PAYER = 5;
 export const SEND_WINDOW_SEC = 600;
 
@@ -37,11 +38,11 @@ const storeFailed = (e: unknown): SendRefusal => {
 };
 const tooMany: SendRefusal = { status: 429, code: -32429, message: "Too many payments sent from here; wait a few minutes", headers: { "Retry-After": "60" } };
 
-/** Step 2: counts this send against 10 per IP per 10 minutes; a refusal, or null to go on. */
-export async function limitSendIp(ip: string): Promise<SendRefusal | null> {
+/** Step 2: counts this send against 10 per IP per 10 minutes (40 with a BotID pass); a refusal, or null to go on. */
+export async function limitSendIp(ip: string, verified = false): Promise<SendRefusal | null> {
   if (sharedStoreMissing()) return { status: 503, code: -32603, message: STORE_MISSING_MESSAGE };
   try {
-    if (await hit([{ name: "rpc-send:ip", key: ip, max: SEND_PER_IP, windowSec: SEND_WINDOW_SEC }])) return tooMany;
+    if (await hit([ipLimit("rpc-send:ip", ip, IP_TIERS.rpcSend, verified)])) return tooMany;
   } catch (e) {
     return storeFailed(e);
   }
@@ -85,8 +86,9 @@ export async function admitSend(
   send: PaySend,
   ip: string,
   beforeChain: () => Promise<void> = async () => {},
+  verified = false,
 ): Promise<SendRefusal | null> {
-  const ipRefused = await limitSendIp(ip);
+  const ipRefused = await limitSendIp(ip, verified);
   if (ipRefused) return ipRefused;
   await beforeChain();
   const chainRefused = await checkSendOnChain(chain(), send);

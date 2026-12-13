@@ -11,6 +11,8 @@ import type { RelayResponse } from "@/lib/wire";
 import { RelayRejected } from "@/lib/server/relay-policy";
 import { clientIp, ensureDevnet, isNiaraWallet, secretKeypair, serverConnection } from "@/lib/server/env";
 import { STORE_MISSING_MESSAGE, hit, sharedStoreMissing } from "@/lib/server/rate-limit";
+import { IP_TIERS, ipLimit } from "@/lib/server/limits";
+import { verifiedRequest } from "@/lib/server/botid-pass";
 import { freeMarker, markerInstruction, type MarkerPurpose } from "@/lib/server/markers";
 import { simulateAndSend } from "@/lib/server/send";
 import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
@@ -55,7 +57,8 @@ export async function POST(request: Request) {
   if (!faucet) return fail("not-configured", "The faucet is not configured on this server", 503);
 
   const ip = clientIp(request.headers);
-  if (await hit([{ name: "faucet:ip", key: ip, max: 5, windowSec: 3600 }])) {
+  // A BotID pass (botid-pass.ts) lifts the per-IP ceiling; without one the standard limit applies.
+  if (await hit([ipLimit("faucet:ip", ip, IP_TIERS.faucet, verifiedRequest(request))])) {
     return fail("rate-limited", "Too many faucet requests from this address; try again later", 429);
   }
 

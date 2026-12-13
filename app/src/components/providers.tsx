@@ -3,6 +3,7 @@
 // Language (EN/PT) and the wallet session of this browser.
 import { Buffer } from "buffer";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { browserBotIdDeps, refreshBotIdPass } from "@/lib/botid-client";
 import { en, type Dictionary } from "@/lib/i18n/en";
 import { pt } from "@/lib/i18n/pt";
 import { hasLangCookie, htmlLang, langCookie, langFromCookieHeader, type Lang } from "@/lib/lang";
@@ -87,6 +88,20 @@ export function Providers({ children, initialLang }: { children: ReactNode; init
       clearTimeout(migrate);
       window.removeEventListener("focus", sync);
       document.removeEventListener("visibilitychange", sync);
+    };
+  }, []);
+
+  useEffect(() => {
+    // The BotID pass (lib/botid-client.ts): in the background, never awaited by anything else; with no
+    // pass this browser keeps the standard per-IP limits.
+    const run = () => {
+      if (document.visibilityState === "visible") void refreshBotIdPass(browserBotIdDeps());
+    };
+    const first = setTimeout(run, 3_000);
+    const again = setInterval(run, 5 * 60_000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(again);
     };
   }, []);
 

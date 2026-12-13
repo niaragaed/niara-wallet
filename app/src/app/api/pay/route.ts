@@ -15,6 +15,8 @@ import { PayRequestError, parsePayQuery } from "@/lib/pay-request";
 import { buildPayTransaction, parseAccount } from "@/lib/server/pay-transaction";
 import { clientIp, ensureDevnet, serverConnection } from "@/lib/server/env";
 import { STORE_MISSING_MESSAGE, hit, sharedStoreMissing } from "@/lib/server/rate-limit";
+import { IP_TIERS, ipLimit } from "@/lib/server/limits";
+import { verifiedRequest } from "@/lib/server/botid-pass";
 import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
 import { getCharge } from "@/lib/server/charge-store";
 import { CHARGE_OLD, isOldCharge } from "@/lib/charges";
@@ -57,7 +59,8 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   if (sharedStoreMissing()) return fail("store-missing", STORE_MISSING_MESSAGE, 503);
   const ip = clientIp(request.headers);
-  const limited = await hit([{ name: "pay:ip", key: ip, max: 30, windowSec: 600 }]);
+  // Wallet apps call this without the browser's BotID pass and keep the standard limit (botid-pass.ts).
+  const limited = await hit([ipLimit("pay:ip", ip, IP_TIERS.pay, verifiedRequest(request))]);
   if (limited) return fail("rate-limited", "Too many requests; wait a few minutes", 429);
 
   let account;

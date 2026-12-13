@@ -28,6 +28,7 @@ the sources in §4; where the sources disagree, the row says so.
 | **Clipboard** (`navigator.clipboard.writeText`) | Copy buttons (`ui.tsx`) | All current engines on HTTPS | The copy does nothing; the value is shown in full and can be selected by hand. |
 | **BigInt** and `DataView.setBigInt64` / `getBigUint64` | Token amounts, transaction encoding | Chrome 67, Firefox 68, Safari 14 (DataView 64-bit: Safari 15) | None: required. Every engine that meets the CSS floor below has it. |
 | **`Intl.Collator`** (`sensitivity: "base"`, `numeric`), **`Intl.DateTimeFormat`** | Contact order (accents and case ignored), dates in activity and receipts | All current engines | Not expected to be missing; a runtime without locale data still sorts and formats, in a default locale. |
+| **Vercel BotID** (client script, loaded by a dynamic import in the background) | A higher per-IP ceiling for wallet creation, the faucet, short links and chain reads behind a shared carrier address (`docs/technical-reference.md`, "Rate limits") | Whatever engine runs its challenge script; not needed by anything | Nothing is lost: no pass means the standard per-IP limits, the same as before W7f. BotID protects only the background `POST /api/botid`; no payment, read or wallet creation waits for it (`e2e/botid.spec.ts`, all three engines). |
 | **CSS: Tailwind v4.3** (cascade layers, `@property`, `color-mix()` for the `/60` opacity classes and `::selection`), `backdrop-blur`, `aspect-square`, CSS grid, keyframe animations | All styling | Tailwind v4 targets Safari 16.4+, Chrome 111+, Firefox 128+; since v4.1 older engines render a usable page with small visual differences (some colours and shadows) | Older engines: the page stays usable with flatter colours; nothing depends on CSS to work. `backdrop-blur` has a solid background behind it. The marquee/dropdown animations are decoration. |
 
 ## 2. What a user sees, by situation
@@ -46,6 +47,10 @@ the sources in §4; where the sources disagree, the row says so.
 - **No Web Share with files**: "Share receipt" downloads the PNG.
 - **Consoles, TVs, Tor Browser**: charge pages put the QR first (`e2e/platforms.ts`), so the
   payer finishes on a phone.
+- **Shared carrier address (CGNAT), any browser**: the per-IP limits of wallet creation, the
+  faucet, short links and chain reads apply as before; a browser where Vercel BotID passes gets a
+  higher ceiling for 30 minutes, one where it does not run (consoles, Tor in a strict mode, content
+  blockers, older engines) keeps the standard limit and loses nothing.
 
 ## 3. Cross-browser end-to-end tests
 

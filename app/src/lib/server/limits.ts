@@ -51,3 +51,32 @@ export class WalletRateLimited extends Error {
 export async function countOwnerWrite(wallet: string): Promise<void> {
   if (await hit([{ name: "owner-write:wallet", key: wallet, ...OWNER_WRITES_PER_WALLET }])) throw new WalletRateLimited();
 }
+
+/**
+ * Per-IP limits of the routes with no owner signature (W7f task C). `standard` is what every request
+ * gets, the limit these routes had before; `verified` is the ceiling for a request carrying a BotID
+ * pass for its own IP (botid-pass.ts). One counter per route and IP: a verified request counts in the
+ * same window as the standard ones, so the pass lifts the ceiling, it does not add a second budget.
+ * A request without a pass is never refused for that alone.
+ */
+export const IP_TIERS = {
+  /** New wallets per IP per day (the relayer pays their rent; see pre-mainnet D2). */
+  createWallet: { standard: 5, verified: 20, windowSec: 86_400 },
+  /** Faucet requests per IP per hour (each wallet and token is also capped once a day on-chain). */
+  faucet: { standard: 5, verified: 20, windowSec: 3_600 },
+  /** Solana Pay transaction requests per IP (wallet apps call it without the browser's cookie). */
+  pay: { standard: 30, verified: 120, windowSec: 600 },
+  /** Short links per IP. */
+  short: { standard: 30, verified: 120, windowSec: 600 },
+  /** /api/rpc chain reads per IP per minute. */
+  rpcRead: { standard: 240, verified: 960, windowSec: 60 },
+  /** External-wallet payments sent through /api/rpc per IP (the payer's own budget is separate). */
+  rpcSend: { standard: 10, verified: 40, windowSec: 600 },
+} as const;
+
+export type IpTier = (typeof IP_TIERS)[keyof typeof IP_TIERS];
+
+/** The per-IP limit for one request: the tier's verified ceiling with a pass, else the standard one. */
+export function ipLimit(name: string, ip: string, tier: IpTier, verified: boolean) {
+  return { name, key: ip, max: verified ? tier.verified : tier.standard, windowSec: tier.windowSec };
+}

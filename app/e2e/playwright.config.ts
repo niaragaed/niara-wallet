@@ -10,7 +10,7 @@ import { defineConfig, devices } from "@playwright/test";
 // creates a wallet with a passkey first). Run one engine with `--project=firefox`.
 // upgrade-w7.spec.ts (W7d) runs in all three: its passkeys come from Playwright's cross-browser
 // virtual authenticator (context.credentials), which has no PRF, the local-key case it tests.
-const CROSS_BROWSER = /(browser-compat|language|receipt-png|upgrade-w7)\.spec\.ts/;
+const CROSS_BROWSER = /(botid|browser-compat|language|receipt-png|upgrade-w7)\.spec\.ts/;
 
 // Failure evidence (W7f): every failed attempt keeps its trace, video and screenshot in its own folder
 // under the output directory; specs that start servers write their logs there too
@@ -29,7 +29,8 @@ export default defineConfig({
   reporter: [["list"]],
   outputDir: OUTPUT_DIR,
   use: {
-    baseURL: "http://localhost:3000",
+    // E2E_BASE_URL: a deployment to run a spec against (botid.spec.ts measures the BotID pass there).
+    baseURL: process.env.E2E_BASE_URL ?? "http://localhost:3000",
     trace: "retain-on-failure",
     video: "retain-on-failure",
     screenshot: "only-on-failure",

@@ -7,6 +7,8 @@
 import { NextResponse } from "next/server";
 import { clientIp } from "@/lib/server/env";
 import { STORE_MISSING_MESSAGE, hit, sharedStoreMissing } from "@/lib/server/rate-limit";
+import { IP_TIERS, ipLimit } from "@/lib/server/limits";
+import { verifiedRequest } from "@/lib/server/botid-pass";
 import { putShort } from "@/lib/server/short-store";
 import { MAX_COSIGN_LINK } from "@/lib/cosign";
 import { ShortLinkError, newShortId, parseFullLink, shortLinkTtl } from "@/lib/short-link";
@@ -27,7 +29,8 @@ function fail(code: string, error: string, status: number) {
 export async function POST(request: Request) {
   if (sharedStoreMissing()) return fail("store-missing", STORE_MISSING_MESSAGE, 503);
   const ip = clientIp(request.headers);
-  const limited = await hit([{ name: "short:ip", key: ip, max: 30, windowSec: 600 }]);
+  // A BotID pass (botid-pass.ts) lifts the per-IP ceiling; without one the standard limit applies.
+  const limited = await hit([ipLimit("short:ip", ip, IP_TIERS.short, verifiedRequest(request))]);
   if (limited) return fail("rate-limited", "Too many requests; wait a few minutes", 429);
 
   let link: unknown;

@@ -11,7 +11,8 @@ import { acquireLock, releaseLock } from "@/lib/server/lock";
 import { freeMarker, markerInstruction } from "@/lib/server/markers";
 import { simulateAndSend } from "@/lib/server/send";
 import { OWNER_LOCK_TTL_SEC, sendInOrder, type SendState, type Sent } from "@/lib/server/owner-order";
-import { IP_CEILING, RELAY_CHARGE_PER_WALLET, RELAY_PER_WALLET } from "@/lib/server/limits";
+import { IP_CEILING, IP_TIERS, RELAY_CHARGE_PER_WALLET, RELAY_PER_WALLET, ipLimit } from "@/lib/server/limits";
+import { verifiedRequest } from "@/lib/server/botid-pass";
 import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
 
 export const runtime = "nodejs";
@@ -129,7 +130,8 @@ export async function POST(request: Request) {
     ];
     const walletLimit = sessionCharge ? { name: "relay-charge:wallet", key: wallet, ...RELAY_CHARGE_PER_WALLET } : { name: "relay:wallet", key: wallet, ...RELAY_PER_WALLET };
     // Wallet creation stays per IP (no owner signature exists yet): see docs/technical-reference.md.
-    if (plan.kind === "create_wallet") limits.push({ name: "create:ip", key: ip, max: 5, windowSec: 86_400 });
+    // A BotID pass (botid-pass.ts) lifts the per-IP ceiling; without one the standard limit applies.
+    if (plan.kind === "create_wallet") limits.push(ipLimit("create:ip", ip, IP_TIERS.createWallet, verifiedRequest(request)));
     const exceeded = await hit(limits);
     if (exceeded) {
       return fail(

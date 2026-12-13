@@ -336,12 +336,75 @@ grants and rotations) several times over; nonces are not counted against the wal
 writes that use them. 20 relayed owner actions per 10 minutes is far above what a person signs with
 a passkey, and the daily rent caps (on-chain markers) still bound what the relayer pays.
 
-Still per IP only, because no owner signature exists yet or the request is not the owner's:
-wallet creation (5 per IP per day), the faucet (5 per IP per hour), `/api/pay` (30 per 10 min, plus
-60 per recipient), short links (30 per 10 min), the `/api/rpc` read proxy (240 a minute) and
-external-wallet payments sent through it (10 per IP per 10 minutes). Behind a
-carrier NAT these can refuse a user who did nothing wrong; replacing them needs another signal
-(for example a bot check) and is open before mainnet.
+**Routes with no owner signature (W7f): a BotID pass lifts the per-IP ceiling.** Wallet creation,
+the faucet, `/api/pay`, short links, the `/api/rpc` read proxy and external-wallet payments sent
+through it have no owner signature to count against (no wallet exists yet, or the caller is not its
+owner), so they stay limited per IP. Behind a carrier NAT that can refuse someone who did nothing
+wrong. [Vercel BotID](https://vercel.com/docs/botid) **Basic** ("Basic | All Plans | Free"; Deep
+Analysis, the paid level, is "$1/1000 `checkBotId()` Deep Analysis calls" on Pro and is enabled in
+the dashboard's Firewall settings: it stays off, and the code asks for `checkLevel: "basic"`) is
+used only as a **positive signal**:
+
+| Route (counter) | Without a pass (unchanged) | With a pass | Window |
+| --- | --- | --- | --- |
+| Wallet creation (`create:ip`, relayed `create_wallet`) | 5 | 20 | 1 day |
+| Faucet (`faucet:ip`) | 5 | 20 | 1 hour |
+| `/api/pay` (`pay:ip`; plus 60 per recipient, unchanged) | 30 | 120 | 10 min |
+| Short links (`short:ip`) | 30 | 120 | 10 min |
+| `/api/rpc` chain reads (`rpc:ip`) | 240 | 960 | 1 min |
+| External-wallet payments through `/api/rpc` (`rpc-send:ip`; the payer's own 5 per 10 min below) | 10 | 40 | 10 min |
+
+- **No pass is never a refusal.** A request without a pass keeps exactly the limit it had before
+  W7f. No browser, device or console listed in `docs/compatibility.md` loses anything: an engine
+  where BotID's script does not run (old engines, console browsers, Tor in a strict mode, content
+  blockers, networks that drop it) simply stays on the left column. Wallet apps calling `/api/pay`
+  never carry the browser's pass and stay on the left column too.
+- **Why a cookie, not BotID on the routes.** BotID's client patches `fetch` for the paths it
+  protects and, for those, loads its challenge script and waits for the answer *before* sending the
+  request; if the script cannot load the request fails or never leaves (botid 1.5.15,
+  `client/core`). Protecting `/api/rpc` or `/api/relay` that way would make a payment depend on
+  BotID. So BotID protects only `POST /api/botid`, which the page calls in the background (about
+  3 s after load, then at most every 25 minutes, 10 s timeout; the module itself is loaded with a
+  dynamic import there, never at startup). On a Basic "human" verdict (not a bot, not a verified
+  bot, not a bypass) the server sets `niara_bp`: `v1.<exp>.<HMAC-SHA256>` over the expiry and the
+  client IP, 30 minutes, `HttpOnly; SameSite=Strict; Path=/api`, keyed by a key derived from
+  `CHARGES_SESSION_SECRET` for this purpose only (`app/src/lib/server/botid-pass.ts`). The limited
+  routes only verify that HMAC: they never call BotID and never wait. On Vercel, `checkBotId()`
+  authenticates to Vercel's BotID API with the deployment's OIDC token (`x-vercel-oidc-token`); if the
+  project has OIDC turned off, every check throws and nobody gets a pass, which leaves the standard
+  limits (worth checking in the project settings after the first deployment). It forwards BotID's
+  own `KP_*` cookies only, never the app's. This follows Vercel's own "verify on page load" pattern
+  (https://vercel.com/docs/botid/verify-on-page-load): the route answers only the page's
+  same-origin request (`Origin` equal to its own origin), and refuses a pass to a bot, a verified
+  bot, a bypass or an error. Two choices differ from that page's example: the cookie lives 30
+  minutes instead of 5, because it is bound to the client IP (a copied cookie is worth nothing
+  elsewhere) and only lifts a ceiling; and it is not `__Host-` with `Path=/`, because the local
+  e2e runs over http (`Secure` is set whenever the request is https).
+- **Content-Security-Policy.** BotID's client adds its challenge script with
+  `document.createElement("script")` and `appendChild` (botid 1.5.15). The app's `script-src` is
+  `'self' 'nonce-…' 'strict-dynamic'` (`app/src/lib/security/csp.ts`), and `'strict-dynamic'` lets a
+  trusted script add a script that way, so no CSP change is made. What the challenge script itself
+  loads is served only on Vercel and could not be read locally. If the first deployment shows CSP
+  violations from `/149e9513-…` paths, nothing breaks (no pass means the standard limits); it is
+  fixed there. Vercel's BotID pages say nothing about CSP.
+- **One counter.** A pass raises the ceiling of the same per-IP counter; it is not a second budget.
+  A pass copied to another address is worth nothing; on its own address it lifts that address to a
+  ceiling that is still a limit. `/api/botid` itself is capped at 60 checks per IP per 10 minutes.
+- **Why these values.** The verified ceilings are four times the standard ones: room for dozens of
+  real users behind one carrier address, low enough that one address cannot create wallets
+  (rent paid by the relayer), drain the faucet or flood the RPC without end. A headless browser can
+  sometimes pass BotID Basic, so the verified ceiling is a ceiling, not trust; wallet creation's
+  Sybil cost stays an open decision (pre-mainnet D2, `docs/kyc-kyb-design.md` §13.3 C7).
+- **Measured.** Off Vercel (`next start`, the local e2e) nobody passes: `checkBotId()` throws without
+  Vercel's OIDC token, and in development it answers HUMAN with `bypassed: true`; both count as no
+  pass. Off Vercel the challenge script is not served: the page requests it (so the CSP lets it
+  through; a CSP block refuses a script before any request), gets a 404 and logs it on the console,
+  and the request to `/api/botid` fails; nothing else changes (the W7f `upgrade-w7` after-loops ran
+  on such a build). `e2e/botid.spec.ts` checks in Chromium, Firefox and WebKit that the background
+  attempt breaks nothing and that no other request carries BotID's headers; locally (W7f) it
+  passed in all three, each with no pass cookie and no other request carrying BotID's headers. Whether a real browser passes
+  can only be measured on a Vercel deployment: run the same spec with `E2E_BASE_URL=<deployment>`
+  and `E2E_EXPECT_BOTID_PASS=1` (pending: it needs a deployment, which W7f did not make).
 
 **External-wallet payments, per payer (W7f).** A payment sent through `/api/rpc` also counts
 against its payer: 5 per 10 minutes. The payer is counted only after the payer's signature verified
