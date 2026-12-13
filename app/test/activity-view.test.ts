@@ -116,3 +116,17 @@ test("owner-signed agent events (kind index) become the action items the orb mar
     assert.equal(isAgentRelated(out[0]!), kind !== "setPolicy", kind);
   }
 });
+
+test("a REAL devnet agent transfer (wallet 6h5vR4TL…, agent J9fgexv4…) is an agent item and wears the Nia-Orb", async () => {
+  const { devnetAgentTransfer, DEVNET_AGENT, DEVNET_AGENT_WALLET } = await import("./helpers/devnet-agent-tx.ts");
+  const { signature, tx } = devnetAgentTransfer();
+  const items = describeTransaction(tx, signature, DEVNET_AGENT_WALLET, []);
+  assert.equal(items.length, 1);
+  const item = items[0]!;
+  assert.ok(item.type === "agent" && item.agent.equals(DEVNET_AGENT), "the event names the agent");
+  assert.ok(isAgentRelated(item) && isTransfer(item) && byAgent(item) && isOutgoing(item));
+  // The payee of that transfer sees the agent too.
+  const to = item.type === "agent" ? item.counterparty : null;
+  const asPayee = describeTransaction(tx, signature, to!, []);
+  assert.ok(asPayee[0]!.type === "received" && isAgentRelated(asPayee[0]!));
+});

@@ -19,6 +19,13 @@ Chrome (Playwright) with a virtual WebAuthn authenticator, driving the app on
 - finding the wallet again on a new device from the passkey alone;
 - the Portuguese UI.
 
+`nia-orb.spec.ts` (W6c; Chromium, Firefox and WebKit, passkeys from `context.credentials`) checks the
+Nia-Orb: no lucide robot icon on any page, the orb beside Agents/Agentes in the nav (desktop and phone), the
+large orb in the Agents empty state, the small one on the agent card, the orb on an agent's transfer and on
+the "Agent added" event in Activity (and not on other events), and on the receipt. `E2E_SHOTS=<dir>` saves
+`w6c-<engine>-<light|dark>-<desktop|mobile>-<what>.png`. `receipt-png.spec.ts` also draws the PNG receipt of a
+real devnet agent transfer (`test/fixtures/devnet-agent-transfer.json`) and checks the orb's pixels.
+
 `multi-device.spec.ts` uses separate virtual authenticators (separate
 devices): a wallet created with the default 1 device; a wallet created for 2
 devices, where the second device joins through `/join` and `/cosign` and the
