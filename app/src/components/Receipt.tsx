@@ -135,8 +135,8 @@ export function ReceiptDialog({
               </p>
             ) : null}
             {byAgent(item) ? (
-              <p className="mt-1 flex items-center gap-1.5 text-sm text-text-secondary" data-testid="receipt-agent">
-                <NiaOrb title={t.activity.agent} className="h-4 w-4 text-accent-cyan" />
+              <p className="mt-1 flex items-center gap-2 text-sm text-text-secondary" data-testid="receipt-agent">
+                <NiaOrb title={t.activity.agent} className="h-9 w-9" data-testid="receipt-agent-orb" />
                 {t.receipt.byAgent}
               </p>
             ) : null}

@@ -11,7 +11,7 @@ import { ArrowDownLeft, ArrowUpRight, Sparkles } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { aliasesOf } from "@/lib/chain";
 import type { ActivityItem } from "@/lib/activity";
-import { amountText, byAgent, isOutgoing, isTransfer, signOf, type Decimals, type TransferItem } from "@/lib/activity-view";
+import { amountText, byAgent, isAgentRelated, isOutgoing, isTransfer, signOf, type Decimals, type TransferItem } from "@/lib/activity-view";
 import { EMPTY_BOOK, displayName, formatWhen, type NameBook } from "@/lib/display-name";
 import type { ContactFields } from "@/lib/contacts";
 import type { Session } from "@/lib/session";
@@ -60,9 +60,17 @@ export function ActivityRow({ item, decimals, book, onOpen }: { item: ActivityIt
     const title = item.type === "action" ? t.activity.actions[item.kind] : t.activity.created;
     return (
       <li className="flex items-center gap-3 border-b border-border/60 py-3 last:border-0" data-testid="activity-item" data-type={item.type}>
-        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-bg-elevated">
-          <Sparkles className="h-4 w-4 text-accent-violet" aria-hidden="true" />
-        </span>
+        {isAgentRelated(item) ? (
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center">
+            <NiaOrb title={t.activity.agent} className="h-9 w-9" data-testid="activity-agent" />
+          </span>
+        ) : (
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center">
+            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-bg-elevated">
+              <Sparkles className="h-4 w-4 text-accent-violet" aria-hidden="true" />
+            </span>
+          </span>
+        )}
         <div className="min-w-0 flex-1">
           <p className="text-sm text-text-primary">{title}</p>
           <p className="truncate text-xs text-text-muted">{when}</p>
@@ -86,11 +94,14 @@ export function ActivityRow({ item, decimals, book, onOpen }: { item: ActivityIt
       className="flex w-full items-center gap-3 rounded-sm py-3 text-left hover:bg-bg-elevated/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-blue"
       data-testid="activity-open"
      >
-      <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-bg-elevated ${tone}`}>
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center">
         {byAgent(item) ? (
-          <NiaOrb title={t.activity.agent} className="h-4 w-4" data-testid="activity-agent" />
+          // The orb in its own colors (not the sent/received tone); the sign and amount carry the direction.
+          <NiaOrb title={t.activity.agent} className="h-9 w-9" data-testid="activity-agent" />
         ) : (
-          <Arrow className="h-4 w-4" role="img" aria-label={direction} />
+          <span className={`flex h-8 w-8 items-center justify-center rounded-full bg-bg-elevated ${tone}`}>
+            <Arrow className="h-4 w-4" role="img" aria-label={direction} />
+          </span>
         )}
       </span>
       <div className="min-w-0 flex-1">

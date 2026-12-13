@@ -22,7 +22,12 @@ export function amountText(mint: PublicKey | null, amount: bigint, decimals: Dec
 export type TransferItem = Extract<ActivityItem, { type: "sent" | "received" | "agent" }>;
 export const isTransfer = (i: ActivityItem): i is TransferItem => i.type === "sent" || i.type === "received" || i.type === "agent";
 /** An AI agent executed it: the wallet's own agent paid, or the payer's agent paid this wallet. */
-export const byAgent = (i: TransferItem): boolean => i.type === "agent" || (i.type === "received" && !!i.agent);
+export const byAgent = (i: TransferItem): boolean => i.type === "agent" || ("viaAgent" in i && !!i.viaAgent) || (i.type === "received" && !!i.agent);
+
+/** System events about an agent (added, limits changed, revoked). The program has no event for an agent renewing or expiring, so there is none to list. */
+export const AGENT_ACTION_KINDS: readonly string[] = ["addAgent", "updateAgentLimits", "revokeAgent"];
+/** Any act related to an agent: wears the Nia-Orb in Activity. */
+export const isAgentRelated = (i: ActivityItem): boolean => (isTransfer(i) ? byAgent(i) : i.type === "action" && AGENT_ACTION_KINDS.includes(i.kind));
 /** Money left the wallet (sent by the owner or by the owner's agent). */
 export const isOutgoing = (i: TransferItem): boolean => i.type !== "received";
 /** "+" for money in, "−" (a real minus sign) for money out. */

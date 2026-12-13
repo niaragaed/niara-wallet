@@ -12,12 +12,15 @@ export type ActivityItem = {
   time: number | null;
   ok: boolean;
 } & (
-  | { type: "sent"; mint: PublicKey | null; amount: bigint; counterparty: PublicKey; reference: PublicKey | null }
-  | { type: "received"; mint: PublicKey | null; amount: bigint; counterparty: PublicKey | null; reference: PublicKey | null; agent?: PublicKey }
+  | { type: "sent"; mint: PublicKey | null; amount: bigint; counterparty: PublicKey; reference: PublicKey | null; viaAgent?: true }
+  | { type: "received"; mint: PublicKey | null; amount: bigint; counterparty: PublicKey | null; reference: PublicKey | null; agent?: PublicKey; viaAgent?: true }
   | { type: "agent"; mint: PublicKey; amount: bigint; counterparty: PublicKey; reference: PublicKey; agent: PublicKey }
   | { type: "action"; kind: (typeof ACTION_KINDS)[number] }
   | { type: "created" }
 );
+
+/** `ChargePaid.path` of a charge an agent paid (programs/niara_wallet/src/state.rs `pay_path::AGENT`). */
+export const CHARGE_PAID_BY_AGENT = 2;
 
 /** Events emitted by niara_wallet in this transaction (logs and event CPIs). */
 export function programEvents(tx: VersionedTransactionResponse): ProgramEvent[] {
@@ -89,10 +92,13 @@ export function describeTransaction(
       }
     }
     if (ev.name === "ChargePaid") {
+      // `path` says an agent paid it (state::pay_path::AGENT) but ChargePaid does not carry the agent's
+      // key, so these rows know that an agent paid, not which one (`agent` stays unset).
+      const viaAgent = ev.path === CHARGE_PAID_BY_AGENT ? ({ viaAgent: true } as const) : {};
       if (ev.payer.equals(wallet)) {
-        items.push({ ...base, type: "sent", mint: ev.mint, amount: ev.amount, counterparty: ev.wallet, reference: ev.reference });
+        items.push({ ...base, type: "sent", mint: ev.mint, amount: ev.amount, counterparty: ev.wallet, reference: ev.reference, ...viaAgent });
       } else if (ev.wallet.equals(wallet)) {
-        items.push({ ...base, type: "received", mint: ev.mint, amount: ev.amount, counterparty: ev.payer, reference: ev.reference });
+        items.push({ ...base, type: "received", mint: ev.mint, amount: ev.amount, counterparty: ev.payer, reference: ev.reference, ...viaAgent });
       }
     }
     if (ev.name === "OwnerActionExecuted" && ev.wallet.equals(wallet)) {

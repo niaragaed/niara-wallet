@@ -89,6 +89,7 @@ function fakeCanvas(log: string[]): (w: number, h: number) => CanvasLike {
       fillStyle: "", font: "", textAlign: "left", globalAlpha: 1,
       fillRect: (x, y, ww, hh) => void log.push(`rect ${x},${y},${ww},${hh}`),
       fillText: (text) => void log.push(`text ${text}`),
+      drawImage: (_i, x, y, w) => void log.push(`image ${x},${y},${w}`),
       save() {}, restore() {}, scale: (x) => void log.push(`scale ${x}`), translate() {}, rotate() {},
     };
     return {
@@ -103,7 +104,7 @@ function fakeCanvas(log: string[]): (w: number, h: number) => CanvasLike {
 test("rendering draws every operation at 2x and returns a PNG blob", async () => {
   const layout = layoutReceipt(buildReceipt(sent, ctx), labels(en.receipt));
   const log: string[] = [];
-  const blob = await renderReceiptPng(layout, fakeCanvas(log));
+  const blob = await renderReceiptPng(layout, fakeCanvas(log), 2, async () => ({}) as CanvasImageSource);
   assert.equal(blob.type, "image/png");
   assert.deepEqual([...new Uint8Array(await blob.arrayBuffer()).slice(0, 8)], PNG_MAGIC);
   assert.equal(log[0], "scale 2");
@@ -137,4 +138,23 @@ test("the receipt texts exist in both languages and the picture's mark is biling
   for (const d of [en, pt]) for (const k of ["title", "sent", "received", "byAgent", "from", "to", "date", "network", "signature", "share", "close"] as const) assert.ok(d.receipt[k].length > 1, k);
   assert.equal(en.receipt.share, "Share receipt");
   assert.equal(pt.receipt.share, "Compartilhar comprovante");
+});
+
+test("the receipt PNG shows the Nia-Orb for a transfer an agent made, and only for those", () => {
+  const byAgentItem = { ...base, type: "agent", mint: usdt, amount: 1_000_000n, counterparty: maria, reference: Keypair.generate().publicKey, agent: Keypair.generate().publicKey } as TransferItem;
+  const withOrb = layoutReceipt(buildReceipt(byAgentItem, ctx), labels(en.receipt));
+  const orb = withOrb.ops.filter((o) => o.op === "orb");
+  assert.equal(orb.length, 1);
+  assert.ok(orb[0]!.op === "orb" && orb[0]!.size >= 40 && orb[0]!.svg.startsWith("<svg"), "big enough for the face to read, vector markup");
+  assert.ok(withOrb.ops.some((o) => o.op === "text" && o.text === en.receipt.byAgent));
+  assert.equal(layoutReceipt(buildReceipt(sent, ctx), labels(en.receipt)).ops.filter((o) => o.op === "orb").length, 0);
+  // the PNG render draws it, once, at 2x
+  const log: string[] = [];
+  return renderReceiptPng(withOrb, fakeCanvas(log), 2, async () => ({}) as CanvasImageSource).then(async () => {
+    assert.equal(log.filter((l) => l.startsWith("image ")).length, 1);
+    // a browser that cannot decode the picture still gets the receipt, without the orb
+    const log2: string[] = [];
+    await renderReceiptPng(withOrb, fakeCanvas(log2), 2, async () => { throw new Error("no"); });
+    assert.equal(log2.filter((l) => l.startsWith("image ")).length, 0);
+  });
 });

@@ -4,6 +4,7 @@
 // TESTNET mark (banner on top, banner at the bottom, diagonal watermark): nothing simulated may
 // look real. Self-contained on purpose: only type imports.
 import type { ReceiptData } from "./receipt.ts";
+import { NIA_ORB_ICON_SVG } from "./nia-orb-svg.ts";
 
 /** Texts of the picture, from the active language's dictionary (`t.receipt`). */
 export interface ReceiptLabels {
@@ -23,6 +24,7 @@ export interface ReceiptLabels {
 
 export type DrawOp =
   | { op: "rect"; x: number; y: number; w: number; h: number; fill: string }
+  | { op: "orb"; svg: string; x: number; y: number; size: number }
   | { op: "text"; text: string; x: number; y: number; font: string; fill: string; align?: "left" | "center"; rotate?: number; alpha?: number };
 
 export interface ReceiptLayout {
@@ -73,8 +75,10 @@ export function layoutReceipt(r: ReceiptData, labels: ReceiptLabels): ReceiptLay
     y += 40;
   }
   if (r.byAgent) {
-    ops.push({ op: "text", text: labels.byAgent, x: 40, y, font: `500 18px ${SANS}`, fill: MUTED });
-    y += 34;
+    // The Nia-Orb in its own colors at a size where the face reads, then the label beside it.
+    ops.push({ op: "orb", svg: NIA_ORB_ICON_SVG, x: 40, y: y - 20, size: 44 });
+    ops.push({ op: "text", text: labels.byAgent, x: 96, y: y + 8, font: `500 18px ${SANS}`, fill: MUTED });
+    y += 50;
   }
   y += 14;
   const row = (label: string, lines: { text: string; mono?: boolean }[]) => {
@@ -116,6 +120,7 @@ export interface Ctx2D {
   globalAlpha: number;
   fillRect(x: number, y: number, w: number, h: number): void;
   fillText(text: string, x: number, y: number): void;
+  drawImage(image: CanvasImageSource, x: number, y: number, w: number, h: number): void;
   save(): void;
   restore(): void;
   scale(x: number, y: number): void;
@@ -136,14 +141,43 @@ const browserCanvas = (w: number, h: number): CanvasLike => {
   return c as unknown as CanvasLike;
 };
 
+/** Loads markup as an image through a data: URL. */
+export function browserLoadSvg(svg: string): Promise<CanvasImageSource> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("the receipt picture could not load the Nia-Orb"));
+    img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  });
+}
+
 /** Draws the layout at 2x and returns it as a PNG. Throws if the canvas cannot be used. */
-export async function renderReceiptPng(layout: ReceiptLayout, createCanvas: (w: number, h: number) => CanvasLike = browserCanvas, scale = 2): Promise<Blob> {
+export async function renderReceiptPng(
+  layout: ReceiptLayout,
+  createCanvas: (w: number, h: number) => CanvasLike = browserCanvas,
+  scale = 2,
+  loadSvg: (svg: string) => Promise<CanvasImageSource> = browserLoadSvg,
+): Promise<Blob> {
   const canvas = createCanvas(layout.width * scale, layout.height * scale);
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("canvas is not available");
   ctx.scale(scale, scale);
+  // The orb's image is decoded before anything is drawn, so the drawing itself stays in order.
+  const orbs = new Map<string, CanvasImageSource>();
+  for (const op of layout.ops) {
+    if (op.op !== "orb" || orbs.has(op.svg)) continue;
+    // A browser that cannot decode the picture still gets the receipt, without the orb (the label stays).
+    const img = await loadSvg(op.svg).catch(() => null);
+    if (img) orbs.set(op.svg, img);
+  }
   for (const op of layout.ops) {
     ctx.save();
+    if (op.op === "orb") {
+      const img = orbs.get(op.svg);
+      if (img) ctx.drawImage(img, op.x, op.y, op.size, op.size);
+      ctx.restore();
+      continue;
+    }
     ctx.fillStyle = op.fill;
     if (op.op === "rect") {
       ctx.fillRect(op.x, op.y, op.w, op.h);
