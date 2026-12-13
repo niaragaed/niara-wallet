@@ -142,10 +142,13 @@ export function Row({ label, children }: { label: ReactNode; children: ReactNode
   );
 }
 
-export function PageTitle({ children, sub }: { children: ReactNode; sub?: ReactNode }) {
+export function PageTitle({ children, sub, icon }: { children: ReactNode; sub?: ReactNode; icon?: ReactNode }) {
   return (
     <div className="mb-6">
-      <h1 className="text-2xl font-semibold sm:text-3xl">{children}</h1>
+      <h1 className={`text-2xl font-semibold sm:text-3xl${icon ? " flex items-center gap-3" : ""}`}>
+        {icon}
+        {children}
+      </h1>
       {sub ? <p className="mt-2 max-w-2xl text-sm text-text-secondary">{sub}</p> : null}
     </div>
   );

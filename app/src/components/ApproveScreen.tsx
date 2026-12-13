@@ -6,7 +6,7 @@
 // config's chain tag, and Approve stays off when the decoded action is not the proposal or when the
 // signed decimals are not the mint's on-chain decimals. The agent's note is shown as unverified text.
 import { useEffect, useMemo, useState } from "react";
-import { Bot, ShieldAlert } from "lucide-react";
+import { ShieldAlert } from "lucide-react";
 import { SOL_DECIMALS } from "@/lib/config";
 import { formatAsset } from "@/lib/currencies";
 import { aliasesOf, connection, fetchMint } from "@/lib/chain";
@@ -22,6 +22,7 @@ import { NeedsApproval, OwnerActionError, prepareOwnerAction, runOwnerAction, to
 import type { Session } from "@/lib/session";
 import type { PublicKey } from "@solana/web3.js";
 import { useI18n } from "./providers";
+import { NiaOrb } from "./icons/NiaOrb";
 import { CosignPanel, ShareLink } from "./share";
 import { AliasWarningNotice } from "./AliasWarning";
 import { Button, Card, Mono, Notice, PageTitle, Row, TxLink, short } from "./ui";
@@ -271,7 +272,7 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
             ) : null}
             <Row label={t.approve.askedBy}>
               <span className="inline-flex items-center gap-1">
-                <Bot className="h-4 w-4 text-accent-cyan" aria-hidden="true" />
+                <NiaOrb title={t.activity.agent} className="h-7 w-7 shrink-0" data-testid="approve-agent-orb" />
                 <Mono className="text-xs" data-testid="approve-agent">
                   {proposal.agent.toBase58()}
                 </Mono>

@@ -1,7 +1,7 @@
 // W6c: the Nia-Orb art is the designer's vector redraw, with unique ids per instance; the receipt PNG draws the same orb.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { NIA_ORB_ICON_SVG } from "../src/lib/nia-orb-svg.ts";
 
@@ -43,4 +43,19 @@ test("every instance has its own ids: a page full of orbs never shares a clipPat
 test("the receipt PNG draws the same icon art as the component", () => {
   assert.deepEqual(pathData(NIA_ORB_ICON_SVG), pathData(design("nia-orb-icon.svg")));
   assert.doesNotMatch(NIA_ORB_ICON_SVG, /<image|<metadata/);
+});
+
+test("the robot icon is gone: no component imports lucide's Bot; Agents screens and the nav use the Nia-Orb", () => {
+  const walk = (dir: URL): URL[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(new URL(`${e.name}/`, dir)) : [new URL(e.name, dir)]));
+  for (const f of walk(new URL("../src/", import.meta.url)).filter((u) => /\.tsx?$/.test(u.pathname))) {
+    const src = readFileSync(f, "utf8");
+    for (const m of src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"lucide-react"/g)) {
+      assert.doesNotMatch(m[1]!, /\bBot\b/, `${f.pathname} imports the robot icon`);
+    }
+  }
+  const comp = (n: string) => readFileSync(new URL(`../src/components/${n}`, import.meta.url), "utf8");
+  assert.match(comp("Shell.tsx"), /nav-agents-orb/);
+  assert.match(comp("AgentsScreen.tsx"), /NiaOrbLarge/);
+  assert.match(comp("AgentsScreen.tsx"), /data-testid="agent-orb"/);
 });

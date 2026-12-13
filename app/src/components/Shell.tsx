@@ -7,6 +7,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { FlaskConical, LogOut } from "lucide-react";
 import { useI18n, useSession, type Lang } from "./providers";
+import { NiaOrb } from "./icons/NiaOrb";
 import { short } from "./ui";
 
 export function TestnetBanner() {
@@ -105,7 +106,14 @@ export function Shell() {
                           active ? "bg-bg-elevated text-text-primary" : "text-text-secondary hover:text-text-primary"
                         }`}
                       >
-                        {l.label}
+                        {l.href === "/agents" ? (
+                          <span className="inline-flex items-center gap-1.5">
+                            <NiaOrb title={t.activity.agent} className="h-6 w-6 shrink-0" data-testid="nav-agents-orb" />
+                            {l.label}
+                          </span>
+                        ) : (
+                          l.label
+                        )}
                       </Link>
                     </li>
                   );

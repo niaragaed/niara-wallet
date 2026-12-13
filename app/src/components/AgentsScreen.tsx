@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Bot, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { chargeCurrencies, currencyOfCode, currencyOfMint, formatAsset, type CurrencyCode } from "@/lib/currencies";
 import { agentsOf, connection, fetchMint, resolveAlias, type AgentEntry } from "@/lib/chain";
@@ -17,6 +17,7 @@ import { formatUnits, toBaseUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
 import { useI18n } from "./providers";
 import { CosignPanel } from "./share";
+import { NiaOrb, NiaOrbLarge } from "./icons/NiaOrb";
 import { Button, Card, Field, Input, Mono, Notice, PageTitle, TextArea, TxLink, short } from "./ui";
 
 /** The program allows 8; the app offers 4 so the owner transaction stays under 1232 bytes. */
@@ -255,7 +256,7 @@ export function AgentsScreen({ session }: { session: Session }) {
 
   return (
     <div className="space-y-6">
-      <PageTitle sub={t.agents.intro}>{t.agents.title}</PageTitle>
+      <PageTitle sub={t.agents.intro} icon={<NiaOrb title={t.activity.agent} className="h-10 w-10 shrink-0" data-testid="agents-title-orb" />}>{t.agents.title}</PageTitle>
       {pending ? <CosignPanel pending={pending} /> : null}
       <Notice>{t.agents.keyNote}</Notice>
       {error ? <Notice kind="error">{error}</Notice> : null}
@@ -354,7 +355,10 @@ export function AgentsScreen({ session }: { session: Session }) {
         {agents === null ? (
           <p className="text-sm">{t.common.loading}</p>
         ) : agents.length === 0 ? (
-          <p className="text-sm text-text-secondary">{t.agents.none}</p>
+          <div className="flex flex-col items-center gap-3 py-6 text-center" data-testid="agents-empty">
+            <NiaOrbLarge title={t.activity.agent} className="h-32 w-32" data-testid="agents-empty-orb" />
+            <p className="text-sm text-text-secondary">{t.agents.none}</p>
+          </div>
         ) : (
           <ul className="divide-y divide-border/60">
             {agents.map((a) => {
@@ -365,7 +369,7 @@ export function AgentsScreen({ session }: { session: Session }) {
                 <li key={a.address.toBase58()} className="space-y-2 py-4" data-testid="agent-item" data-agent={p.agent.toBase58()} data-status={status}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex flex-wrap items-center gap-2">
-                      <Bot className="h-4 w-4 text-accent-cyan" aria-hidden="true" />
+                      <NiaOrb title={t.activity.agent} className="h-8 w-8 shrink-0" data-testid="agent-orb" />
                       {names.get(p.agent.toBase58()) ? (
                         <span className="text-sm font-semibold" data-testid="agent-name" title={t.agents.nameIsLabel}>
                           “{names.get(p.agent.toBase58())}” <span className="text-xs font-normal text-text-muted">({t.agents.yourLabel})</span>
