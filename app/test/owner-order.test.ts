@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { BUSY_MESSAGE, OWNER_LOCK_TTL_SEC, STALE_NONCE_MESSAGE, sendInOrder, type OrderLimits, type SendState, type Sent } from "../src/lib/server/owner-order.ts";
+import { BUSY_MESSAGE, OWNER_LOCK_TTL_SEC, OWNER_ORDER, STALE_NONCE_MESSAGE, sendInOrder, type OrderLimits, type SendState, type Sent } from "../src/lib/server/owner-order.ts";
 import { RelayRejected } from "../src/lib/server/relay-policy.ts";
 import { BAD_NONCE_CODE, RelayError, STALE_NONCE, failedOnChain } from "../src/lib/chain.ts";
 import { OwnerActionError } from "../src/lib/owner.ts";
@@ -220,4 +220,55 @@ test("the relay route sends every owner action through the order, and only owner
   assert.match(src, /await sendInOrder\(\{\s*acquire: \(\) => acquireLock\("owner", wallet, OWNER_LOCK_TTL_SEC\)/);
   const send = readFileSync(new URL("../src/lib/server/send.ts", import.meta.url), "utf8");
   assert.match(send, /commitment: "processed",/);
+});
+
+// ---- W7f task E: the relay function's own time limit
+
+test("the relay route may run longer than its longest wait (25 s for the lock + 45 s following), with room for the reads around them", () => {
+  const src = readFileSync(new URL("../src/app/api/relay/route.ts", import.meta.url), "utf8");
+  const m = /^export const maxDuration = (\d+);$/m.exec(src);
+  assert.ok(m, "the route pins its maximum duration (a literal: Next.js reads it at build time)");
+  const max = Number(m![1]);
+  const waits = Math.ceil((OWNER_ORDER.waitMs + OWNER_ORDER.followMs) / 1000);
+  assert.equal(waits, 70);
+  // Around the waits: the store, the devnet check, the plan's account reads, the rent marker, the
+  // blockhash, balance and simulation, each with up to 4 retries capped at 8 s (rpc/backoff.ts).
+  assert.ok(max >= waits + 60, `maxDuration ${max} s leaves at least 60 s beyond the ${waits} s of waiting`);
+  assert.ok(max <= 300, "within Vercel's Hobby maximum with Fluid compute (300 s), so no plan refuses the deployment");
+  assert.ok(OWNER_LOCK_TTL_SEC < max, "a request that holds the lock and is cut off frees the wallet by the TTL, not by the time limit");
+});
+
+test("a relay function cut off right after its send never releases the lock: the wallet waits for the TTL, and nothing executes twice", async () => {
+  // Cut off after the send (time limit, crash, redeploy): the lock is held, nobody releases it.
+  for (const outcome of ["lands", "expires", "still in flight when the lock is free"] as const) {
+    const chain = new Chain();
+    const lock = new Lock();
+    await lock.acquire();
+    chain.simulate(0n);
+    chain.send("A", 0n);
+    // Until the TTL, device B's request waits and is refused "busy" with nothing sent.
+    const c = clock(() => {});
+    await assert.rejects(relay(chain, lock, "B", 0n, c), (e: unknown) => e instanceof RelayRejected && e.code === "busy");
+    assert.deepEqual(chain.sent, ["A"]);
+    if (outcome === "lands") chain.land();
+    if (outcome === "expires") chain.inFlight.shift(); // past its blockhash: it can never land
+    lock.holder = null; // the TTL (120 s) ran out
+    if (outcome === "still in flight when the lock is free") {
+      // Only if A outlived the TTL (it cannot: a blockhash lives 150 blocks, about 60 to 90 s):
+      // B's simulation still sees nonce 0 and B is sent too; the nonce rule executes one of them.
+      const b = relay(chain, lock, "B", 0n, clock(() => chain.land()));
+      await b.catch(() => undefined);
+      assert.deepEqual(chain.paid, ["A"]);
+      assert.equal(chain.state("B"), "failed");
+      continue;
+    }
+    const b = relay(chain, lock, "B", 0n, clock(() => chain.land()));
+    if (outcome === "lands") {
+      await assert.rejects(b, (e: unknown) => e instanceof RelayRejected && e.code === "stale-nonce");
+      assert.deepEqual(chain.paid, ["A"]);
+    } else {
+      assert.equal((await b).followed, "confirmed");
+      assert.deepEqual(chain.paid, ["B"]);
+    }
+  }
 });

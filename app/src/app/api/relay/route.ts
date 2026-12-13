@@ -16,6 +16,16 @@ import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+/**
+ * The function's time limit, pinned here rather than left to the project's default (W7f). An owner
+ * action can wait up to 25 s for the wallet's lock and then follow its transaction for 45 s
+ * (owner-order.ts), plus the store, the chain reads and the simulation around them. 300 s is Vercel's
+ * default with Fluid compute and the Hobby maximum, so no plan refuses it
+ * (https://vercel.com/docs/functions/limitations). Cut off earlier anyway (a crash, a redeploy), a
+ * request that holds the owner lock leaves it to expire after OWNER_LOCK_TTL_SEC (120 s), longer than
+ * its transaction's blockhash lives; and the program's nonce rule never executes an action twice.
+ */
+export const maxDuration = 300;
 
 /** Rent-paying owner actions (alias, agent policy, delegation record) per wallet per UTC day. */
 const RENT_CAP_PER_DAY = 3;
