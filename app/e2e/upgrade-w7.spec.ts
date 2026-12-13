@@ -27,6 +27,7 @@
 // into the jar without the Secure flag (keepSessionCookie). Production is HTTPS; nothing else changes.
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { Keypair, PublicKey } from "@solana/web3.js";
 
@@ -45,10 +46,14 @@ const helper = (args: string[]) =>
     p.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`${args[0]} exited with ${code}`))));
   });
 
-/** Restarts `next start` on :3000 with the app in `dir` (the store and the chain keep their state unless `fresh`). */
-async function serve(dir: string, log: string, fresh = false) {
+/**
+ * Restarts `next start` on :3000 with the app in `dir` (the store and the chain keep their state unless
+ * `fresh`). The server's log (and the store's, `<name>-store.log`) goes to this attempt's output folder,
+ * so it is kept next to the trace and video of a failed attempt and never overwritten by a later one.
+ */
+async function serve(dir: string, name: string, fresh = false) {
   await helper([`${HELPERS}/app-down.sh`]);
-  await helper([`${HELPERS}/app-up.sh`, dir, log, ...(fresh ? ["store"] : [])]);
+  await helper([`${HELPERS}/app-up.sh`, dir, test.info().outputPath(`${name}.log`), ...(fresh ? ["store"] : [])]);
 }
 
 async function store(command: string[]): Promise<unknown> {
@@ -92,6 +97,32 @@ interface Dev {
 }
 
 let devices = 0;
+/** Every device of the test, closed by afterEach so that its video is complete even when a step failed. */
+const opened: (Dev & { label: string })[] = [];
+
+/**
+ * Failure evidence (W7f): the config's `video` option covers only Playwright's own `context` fixture,
+ * not contexts made with browser.newContext, so each device records its own video. afterEach closes
+ * every device (a video is written when its context closes), keeps one video per device next to the
+ * trace when the attempt failed, and deletes them when it passed.
+ */
+test.afterEach(async ({}, testInfo) => {
+  const failed = testInfo.status !== testInfo.expectedStatus;
+  const devs = opened.splice(0);
+  await Promise.all(devs.map((d) => d.ctx.close().catch(() => undefined)));
+  if (failed) {
+    for (const d of devs) {
+      const path = testInfo.outputPath(`video-${d.label.replace(" ", "-")}.webm`);
+      try {
+        await d.page.video()?.saveAs(path);
+        testInfo.attachments.push({ name: `video ${d.label}`, path, contentType: "video/webm" });
+      } catch {
+        // a context that never drew a frame has no video
+      }
+    }
+  }
+  await rm(testInfo.outputPath("videos-raw"), { recursive: true, force: true });
+});
 
 /**
  * A device: its own browser context (IndexedDB, passkey) and its own client address. The app limits
@@ -101,11 +132,24 @@ let devices = 0;
  * `x-forwarded-for`, which Vercel overwrites, so this header cannot pick an address in production.
  */
 async function newDevice(browser: Browser, webkit: boolean): Promise<Dev> {
-  const ctx = await browser.newContext({ extraHTTPHeaders: { "x-real-ip": `198.51.100.${++devices}` } });
+  const ctx = await browser.newContext({
+    extraHTTPHeaders: { "x-real-ip": `198.51.100.${++devices}` },
+    recordVideo: { dir: test.info().outputPath("videos-raw") },
+  });
   await ctx.credentials.install();
   if (webkit) await keepSessionCookie(ctx);
   const page = await ctx.newPage();
   page.on("dialog", (d) => void d.accept());
+  // Uncaught page errors and console errors in the run's log, with the device they came from (the
+  // message only: no stack, no page data; the trace keeps the console for a failed attempt). An
+  // error caught by the app's error boundary (error.tsx, which shows no detail) is not a page error:
+  // React reports it on the console.
+  const label = `device ${devices}`;
+  page.on("pageerror", (e) => console.log(`${label}: page error: ${e.name}: ${e.message.slice(0, 300)}`));
+  page.on("console", (m) => {
+    if (m.type() === "error") console.log(`${label}: console error: ${m.text().slice(0, 300)}`);
+  });
+  opened.push({ ctx, page, label });
   return { ctx, page };
 }
 
@@ -122,9 +166,18 @@ async function onboard(page: Page, alias: string): Promise<string> {
   return new PublicKey((await page.getByTestId("wallet-address").textContent())!.trim()).toBase58();
 }
 
-/** The multi-device link on `p`, once the server has shortened it. */
+/**
+ * The multi-device link on `p` once the app has settled on one: the short link, or the full link
+ * when /api/short did not answer in time. Only the W7 app (commit 6f16a2b) builds the starting state
+ * here, and it gives up on the short link after 4 s counted from when the page asks; on a starved
+ * page that passes before the request even leaves (W7e and W7f WebKit traces: the request
+ * cancelled with no navigation, the link "pending" then "full"). Both links carry the same request,
+ * and the short link is not what this spec tests (multi-device.spec.ts does, on the current app).
+ */
 async function cosignLink(p: Page): Promise<string> {
-  await expect(p.getByTestId("cosign-link")).toHaveAttribute("data-link", "short", { timeout: 60_000 });
+  const box = p.getByTestId("cosign-link");
+  await expect(box).toHaveAttribute("data-link", /^(short|full)$/, { timeout: 60_000 });
+  if ((await box.getAttribute("data-link")) === "full") console.log("cosign link: the W7 app fell back to the full link (/api/short too slow)");
   return (await p.getByTestId("cosign-link-url").textContent())!.trim();
 }
 
@@ -335,7 +388,7 @@ test("W7 contacts upgrade in this browser: one device, a device granted back, a 
   const addr = () => Keypair.generate().publicKey.toBase58();
 
   // ---------------------------------------------------------------- W7: the state, made by the W7 app
-  await serve(W7_APP!, `w7d-D-${browserName}-w7app`, true);
+  await serve(W7_APP!, "w7-app", true);
 
   // W1: one device, three contacts (one starred).
   const a1 = await newDevice(browser, webkit);
@@ -406,7 +459,7 @@ test("W7 contacts upgrade in this browser: one device, a device granted back, a 
   console.log(`${browserName}: W7 state made by the W7 app: 3 wallets, v1 vaults at epochs ${[w1, s2.wallet, s3.wallet].map((w) => before[w]!.epoch).join(",")}, 5 W7 device keys`);
 
   // ---------------------------------------------------------------- the current app, same store, same browsers
-  await serve(APP!, `w7d-D-${browserName}-app`);
+  await serve(APP!, "app");
 
   // 1. One device: unlock, upgrade, identical list.
   await openContacts(a1.page);
@@ -496,5 +549,4 @@ test("W7 contacts upgrade in this browser: one device, a device granted back, a 
   expect(v3.wraps).toHaveLength(2);
   console.log(`${browserName}: 3. concurrent upgrade: B won (epoch ${won.epoch}), A got ${statuses.join(",")} and opened epoch ${v3.epoch}, ${list3.length} contacts identical on both`);
 
-  await Promise.all([a1, s2.a, s2.b, s3.a, s3.b].map((d) => d.ctx.close()));
 });

@@ -6,21 +6,22 @@ import { useEffect, useState } from "react";
 import { MessageCircle } from "lucide-react";
 import { cosignUrl, whatsappShareUrl } from "@/lib/cosign";
 import type { NeedsApproval } from "@/lib/owner";
-import { requestShortLink } from "@/lib/short-link";
+import { SHORT_LINK_BROWSER_TIMEOUT_MS, requestShortLink } from "@/lib/short-link";
 import { useI18n } from "./providers";
 import { QrCode } from "./qr";
 import { CopyButton, Notice } from "./ui";
 
 /**
  * An approval or multi-device link shortened by /api/short, or the full link
- * when that fails. `state` is "pending" until the answer (or the timeout).
+ * when that fails. `state` is "pending" until the answer (or the timeout); the full link is shown meanwhile.
  */
 function useShortLink(full: string, enabled: boolean): { url: string; state: "pending" | "short" | "full" } {
   const [got, setGot] = useState<{ full: string; short: string | null } | null>(null);
   useEffect(() => {
     if (!enabled) return;
     let live = true;
-    void requestShortLink(window.location.origin, full).then((r) => {
+    // The full link is shown while this waits, so a slow answer costs nothing (short-link.ts).
+    void requestShortLink(window.location.origin, full, { timeoutMs: SHORT_LINK_BROWSER_TIMEOUT_MS }).then((r) => {
       if (live) setGot({ full, short: r?.url ?? null });
     });
     return () => {

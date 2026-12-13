@@ -173,9 +173,33 @@ spec moves that cookie into the jar without the flag (production is HTTPS).
     E2E_HELPERS=<dir with app-up.sh, app-down.sh> E2E_W7_APP=<w7-tree>/app E2E_APP=$PWD/.. \
       E2E_STORE_URL=http://127.0.0.1:8079 npx playwright test upgrade-w7.spec.ts --project=firefox
 
-`app-up.sh <app dir> <log> [store]` starts `next start` on :3000 for that app against the local
+`app-up.sh <app dir> <log> [store]` (`<log>`: a name, or an absolute path ending in `.log`) starts `next start` on :3000 for that app against the local
 validator and `fake-upstash.ts` on :8079 (`store`: a fresh store), with the relayer and faucet keys;
 `app-down.sh` stops it by PID. Each engine needs a fresh store (wallet creation is limited per IP).
+Both local servers keep an idle connection for 10 minutes (`next start --keepAliveTimeout 600000`,
+and `fake-upstash.ts`): with Node's default of 5 s, a client on a loaded machine sometimes sent a
+request on a connection the server had just closed (W7f: WebKit "Connection terminated
+unexpectedly" from `next start`; the app's `fetch failed: other side closed` from the store, a 503).
+While the W7 app builds the starting state, `cosignLink` takes the link the app settled on, short or
+full: the W7 app gives up on the short link after 4 s, which a starved page can pass before the
+request leaves (the current app waits up to 30 s, `SHORT_LINK_BROWSER_TIMEOUT_MS`).
+
+## Evidence of a failed attempt (W7f)
+
+Every failed attempt keeps its evidence in its own folder under the output directory: Playwright's
+trace (`trace.zip`), screenshots, `error-context.md` and video (config: `trace` and `video`
+`retain-on-failure`). `E2E_OUTPUT_DIR` moves the output directory out of the checkout, so give each
+run its own (Playwright empties it when a run starts, which is how the W7e Chromium trace was lost):
+
+    E2E_OUTPUT_DIR=$HOME/niara-logs/e2e-local/w7f-<tag>-<engine>-NN/results npx playwright test ...
+
+`upgrade-w7.spec.ts` opens its five devices with `browser.newContext`, which the config's `video`
+option does not cover, so each device records its own video; `afterEach` closes every device (a
+video is written when its context closes), keeps `video-device-N.webm` next to the trace when the
+attempt failed and deletes them when it passed. The spec passes `app-up.sh` an absolute log path in
+the attempt's folder, so the W7 app's and this app's server logs (`w7-app.log`, `app.log`, and
+`*-store.log` for the fake store) sit next to the trace and are never overwritten by a later run.
+Uncaught page errors are printed with the device they came from (message only).
 
 ## Against a local validator (no devnet SOL needed)
 

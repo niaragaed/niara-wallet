@@ -91,7 +91,7 @@ function run(cmd: string[]): unknown {
 }
 
 const port = Number(process.argv[2] ?? 8079);
-createServer((req, res) => {
+const server = createServer((req, res) => {
   let body = "";
   req.on("data", (c) => (body += c));
   req.on("end", () => {
@@ -104,4 +104,11 @@ createServer((req, res) => {
       res.writeHead(400, { "Content-Type": "application/json" }).end(JSON.stringify({ error: String(e) }));
     }
   });
-}).listen(port, "127.0.0.1", () => console.log(`fake upstash on http://127.0.0.1:${port}`));
+});
+// Never close an idle connection before the app does. Node closes one after 5 s by default; the
+// app's fetch (undici) keeps an idle connection about as long, so on a loaded machine (W7f WebKit
+// loop, run 6) the app sent a request on a connection this server had just closed: "fetch failed:
+// other side closed" and a 503. A stand-in must not add failures of its own: with 10 minutes here
+// the app always closes an idle connection first.
+server.keepAliveTimeout = 600_000;
+server.listen(port, "127.0.0.1", () => console.log(`fake upstash on http://127.0.0.1:${port}`));

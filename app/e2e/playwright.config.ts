@@ -12,6 +12,13 @@ import { defineConfig, devices } from "@playwright/test";
 // virtual authenticator (context.credentials), which has no PRF, the local-key case it tests.
 const CROSS_BROWSER = /(browser-compat|language|receipt-png|upgrade-w7)\.spec\.ts/;
 
+// Failure evidence (W7f): every failed attempt keeps its trace, video and screenshot in its own folder
+// under the output directory; specs that start servers write their logs there too
+// (testInfo.outputPath). E2E_OUTPUT_DIR moves it out of the checkout, one folder per run, so a rerun
+// cannot overwrite the evidence of an earlier failure (Playwright empties the output directory when
+// a run starts).
+const OUTPUT_DIR = process.env.E2E_OUTPUT_DIR || "test-results";
+
 export default defineConfig({
   testDir: ".",
   testMatch: /.*\.spec\.ts/,
@@ -20,9 +27,11 @@ export default defineConfig({
   timeout: 10 * 60_000,
   expect: { timeout: 60_000 },
   reporter: [["list"]],
+  outputDir: OUTPUT_DIR,
   use: {
     baseURL: "http://localhost:3000",
     trace: "retain-on-failure",
+    video: "retain-on-failure",
     screenshot: "only-on-failure",
   },
   projects: [

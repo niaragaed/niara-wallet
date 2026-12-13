@@ -91,6 +91,17 @@ export function isShortLink(url: string, origin: string): boolean {
 }
 
 /**
+ * How long a short-link request may take. Its clock starts when the caller asks, not when the request
+ * reaches the network, so on a busy device it also covers the time before the request goes out. W7f:
+ * it was 4 s, and a page whose main thread was starved for seconds (the loaded e2e machine; equally a
+ * slow phone or a congested mobile network) gave up 463 ms after the request had left, falling back
+ * to the full link although the server would have answered.
+ */
+export const SHORT_LINK_TIMEOUT_MS = 15_000;
+/** The browser shows the full link while it waits (share.tsx), so it can wait longer than the connector. */
+export const SHORT_LINK_BROWSER_TIMEOUT_MS = 30_000;
+
+/**
  * Asks the app at `origin` for a short link to `fullLink`. Returns null on any
  * failure (no network, rate limited, older server): callers keep the full link.
  */
@@ -105,7 +116,7 @@ export async function requestShortLink(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ link: fullLink }),
-      signal: AbortSignal.timeout(opts.timeoutMs ?? 4000),
+      signal: AbortSignal.timeout(opts.timeoutMs ?? SHORT_LINK_TIMEOUT_MS),
     });
     if (!res.ok) return null;
     const body = (await res.json()) as { url?: unknown; expiresAt?: unknown };

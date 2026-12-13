@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { Keypair } from "@solana/web3.js";
 import { encodeProposal, type Proposal } from "../src/lib/approval.ts";
 import { encodeCosign } from "../src/lib/cosign.ts";
@@ -7,6 +8,8 @@ import { defaultCurrency } from "../src/lib/currencies.ts";
 const USDT_MINT = defaultCurrency().mint;
 import {
   SHORT_ID_RE,
+  SHORT_LINK_BROWSER_TIMEOUT_MS,
+  SHORT_LINK_TIMEOUT_MS,
   SHORT_MAX_TTL_SEC,
   ShortLinkError,
   fullPath,
@@ -115,4 +118,23 @@ test("requestShortLink: the server's answer, or null on any failure", async () =
       });
     })) as typeof fetch;
   assert.equal(await requestShortLink(ORIGIN, approveLink(), { fetch: hang, timeoutMs: 50 }), null);
+});
+
+test("W7f: the timeout also covers the time before the request leaves a busy page, so it has room for both", async () => {
+  // Scaled 1:100 from the e2e failure: the request reached the network 3.6 s after the page asked and
+  // the server needed a little longer than the 0.4 s that was left of the old 4 s budget.
+  const busyThenAnswer = ((_u: string, init: RequestInit) =>
+    new Promise<Response>((resolve, reject) => {
+      const left = setTimeout(() => resolve(new Response(JSON.stringify({ url: `${ORIGIN}/a/Ab3dE6gH`, expiresAt: "" }), { status: 200 })), 36 + 10);
+      init.signal!.addEventListener("abort", () => {
+        clearTimeout(left);
+        reject(new Error("aborted"));
+      });
+    })) as typeof fetch;
+  assert.equal(await requestShortLink(ORIGIN, approveLink(), { fetch: busyThenAnswer, timeoutMs: 40 }), null, "the old budget gives up although the server answers");
+  assert.equal((await requestShortLink(ORIGIN, approveLink(), { fetch: busyThenAnswer, timeoutMs: 150 }))?.url, `${ORIGIN}/a/Ab3dE6gH`);
+  assert.equal(SHORT_LINK_TIMEOUT_MS, 15_000);
+  assert.ok(SHORT_LINK_BROWSER_TIMEOUT_MS >= 2 * SHORT_LINK_TIMEOUT_MS, "the browser shows the full link while it waits, so it waits longer");
+  const share = readFileSync(new URL("../src/components/share.tsx", import.meta.url), "utf8");
+  assert.match(share, /requestShortLink\(window\.location\.origin, full, \{ timeoutMs: SHORT_LINK_BROWSER_TIMEOUT_MS \}\)/);
 });
