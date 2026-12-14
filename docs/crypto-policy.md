@@ -242,24 +242,41 @@ Alchemy URL in production carries its key in the path (`/v2/<key>`), which is ne
 userinfo, so it keeps working unchanged until the switch; after it, `SOLANA_RPC_URL` is the bare
 `https://devnet.helius-rpc.com` and the Alchemy key is revoked.
 
-**Switch steps (founder, W7h).** In this order; the Alchemy key is revoked last, so a rollback
-stays possible until the smoke test passes.
+**Switch steps (founder, W7h, corrected in W7i).** In this order; the Alchemy key is revoked last, so
+a rollback stays possible until the smoke test passes. Since W7i a `SOLANA_RPC_API_KEY` is accepted
+only with a Helius `SOLANA_RPC_URL`: a key next to any other URL fails the build (the live deployment
+stays) and every instance refuses to start, so the key and the URL always change together.
 
-1. Deploy the W7h code first, with the environment unchanged (the Alchemy path URL still passes the
-   check). Vercel's "Redeploy" rebuilds the same commit, so an old deployment redeployed with the new
-   variables would call Helius without the header and get 401.
+1. Deploy the W7i code first, with the environment unchanged: `SOLANA_RPC_URL` the Alchemy path URL
+   and **no** `SOLANA_RPC_API_KEY` (the build log reads `[rpc-config] ok host=solana-devnet.g.alchemy.com
+   no key header`). If `SOLANA_RPC_API_KEY` was already added ahead of time, delete it before this
+   deployment, or this build fails. Vercel's "Redeploy" rebuilds the same commit, so an old deployment
+   redeployed with the new variables would call Helius without the header and get 401.
 2. Vercel → Project → Settings → Environment Variables: add `SOLANA_RPC_API_KEY` = the Helius devnet
-   key, **Sensitive**, for Production and Preview.
+   key, **Sensitive**, for Production and Preview. Do not add `SOLANA_RPC_KEY_MODE` (the default,
+   `header`, is what is tested first).
 3. Edit `SOLANA_RPC_URL` to exactly `https://devnet.helius-rpc.com` (no path, no `?`) for Production
-   and Preview.
-4. Redeploy the W7h production deployment (and a preview). In the build log: `[rpc-config] ok
+   and Preview. Steps 2 and 3 both come before the redeploy.
+4. Redeploy the W7i production deployment (and a preview). In the build log: `[rpc-config] ok
    host=devnet.helius-rpc.com X-Api-Key header` and `[pq-tls-check] RESULT node=26.… openssl=3.5.…
    kv=…:pq-accepted rpc=devnet.helius-rpc.com:pq-accepted`.
 5. Smoke test: the app loads a wallet's balance and activity (through `/api/rpc`); `POST /api/rpc`
    with `{"jsonrpc":"2.0","id":1,"method":"getBlockHeight"}` answers 200 with a `result`; one relayed
    action (or a faucet claim) lands. Runtime logs show no `[rpc-config]` line and no 401/503 from
-   `/api/rpc`. Rollback if it fails: set `SOLANA_RPC_URL` back to the Alchemy URL and redeploy.
-6. Revoke the Alchemy key in Alchemy's dashboard; check the app once more.
+   `/api/rpc`.
+6. **If the smoke test gets 401 with the header** (Helius devnet refusing `X-Api-Key`: see "Plan B" above):
+   before considering a rollback, add `SOLANA_RPC_KEY_MODE` = `query` for Production and Preview
+   (not secret: it holds no key) and redeploy. The build log then reads `[rpc-config] ok
+   host=devnet.helius-rpc.com api-key query parameter (added by the server)`. Run the smoke test of
+   step 5 again.
+7. **Rollback, if the smoke test still fails:** set `SOLANA_RPC_URL` back to the Alchemy URL **and**
+   delete `SOLANA_RPC_API_KEY` **and** `SOLANA_RPC_KEY_MODE` (if set), then redeploy. All three, then
+   one redeploy: with the Helius key still present the rollback build is refused (the key must never
+   go to Alchemy) and the failing deployment stays live. In the build log: `[rpc-config] ok
+   host=solana-devnet.g.alchemy.com no key header` and no `note: SOLANA_RPC_KEY_MODE is set` line.
+   Check the app once more.
+8. Once the smoke test passes, revoke the Alchemy key in Alchemy's dashboard; check the app once
+   more. If query mode was needed, it stays until a later test shows the header works on devnet.
 
 The MCP connector (`NIARA_RPC_URL`, default `https://api.devnet.solana.com`, pq-accepted) runs on
 the user's machine with the user's Node.js; its websocket confirmations use the same host.

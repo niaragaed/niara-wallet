@@ -290,3 +290,28 @@ E2E_RPC_URL=https://api.devnet.solana.com npx playwright test
 
 The test airdrops SOL to a wallet and to the agent, so the public devnet
 faucet must not be rate-limited for your IP.
+
+## Smoke test after an RPC provider switch
+
+The full steps of the Helius switch are in [docs/crypto-policy.md §3.5.2](../../docs/crypto-policy.md);
+this is the check after each redeploy, against the deployed app (no local setup):
+
+```bash
+curl -s -X POST https://<deployment>/api/rpc -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"getBlockHeight"}' -w '\nHTTP %{http_code}\n'
+```
+
+It must answer `HTTP 200` with a `result`. Then load a wallet (balance and activity) and land one
+relayed action or a faucet claim. The order when it fails:
+
+1. **401 with the header** (`SOLANA_RPC_API_KEY` set, no `SOLANA_RPC_KEY_MODE`): set
+   `SOLANA_RPC_KEY_MODE=query` (Production and Preview) and redeploy, before considering a rollback;
+   the build log then reads `[rpc-config] ok host=devnet.helius-rpc.com api-key query parameter
+   (added by the server)`. Run the smoke test again.
+2. **Still failing: rollback.** Set `SOLANA_RPC_URL` back to the Alchemy URL **and** delete
+   `SOLANA_RPC_API_KEY` **and** `SOLANA_RPC_KEY_MODE`, then redeploy. All three: a Helius key next to
+   any other URL fails the build (the key goes only to `devnet.helius-rpc.com` or
+   `mainnet.helius-rpc.com`), so a rollback that keeps it leaves the failing deployment live.
+
+Never paste the key or a URL with `?api-key=` into a command, a log or an issue: the app adds the
+query parameter itself in query mode.
