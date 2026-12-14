@@ -444,7 +444,7 @@ The tool descriptions tell the model to confirm the amount and recipient with th
 
 ### Set up
 
-1. Install (Node.js 26.x). The connector reuses the app's and the client's libraries, so install all three:
+1. Install (Node.js 22.20+ or 24.5+, any release whose bundled OpenSSL 3.5 offers the post-quantum X25519MLKEM768 key exchange by default; [crypto-policy §3.5.3](crypto-policy.md)). The connector reuses the app's and the client's libraries, so install all three (on a Node.js other than 26, npm warns `EBADENGINE` for the root and `app/` packages, which pin the server's 26.x; the warning is expected):
 
    ```bash
    (cd /path/to/niara-wallet && npm ci) && (cd /path/to/niara-wallet/app && npm ci) && (cd /path/to/niara-wallet/mcp && npm ci)

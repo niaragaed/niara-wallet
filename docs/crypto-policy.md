@@ -241,7 +241,7 @@ the user's machine with the user's Node.js; its websocket confirmations use the 
 The post-quantum key exchange of every server-side link (§3.5, §3.5.2) comes from the Node.js
 runtime's OpenSSL: Node.js 26.15.0 ships OpenSSL 3.5.10 and offers X25519MLKEM768 in its default
 groups. So the Node.js major is part of the crypto policy. `engines.node` is **`26.x`** in
-`package.json`, `app/package.json` and `mcp/package.json` (and their lockfiles), and CI runs Node.js 26
+`package.json` and `app/package.json` (and their lockfiles, with `@types/node` 26), and CI runs Node.js 26
 (`.github/workflows/ci.yml`). Vercel: "Only major versions are available", the `engines` value
 overrides the Project Settings version, and a lower-bounded range such as `>=22.0.0` resolves to the
 newest available major ([Vercel docs, Node.js versions](https://vercel.com/docs/functions/runtimes/node-js/node-js-versions)):
@@ -250,9 +250,29 @@ With `26.x`, Vercel still rolls out minor and patch releases itself ("Vercel aut
 minor and patch updates when needed, such as to fix a security issue"), and "the exact minor version
 can differ between the build and the function runtime"; the `[pq-tls-check]` line of each build
 (§3.5.1) shows the version actually used. A move to another major is a reviewed commit that changes
-all of these places together and re-runs the check. The MCP connector runs on the user's machine:
-npm only warns (`EBADENGINE`) on another version, and the connector's own transport depends on
-that machine's Node.js.
+all of these places together and re-runs the check.
+
+**The MCP connector is not pinned to 26 (W7h).** It runs on the user's machine with the user's
+Node.js, where Vercel's reason for the pin does not apply. Its `engines.node` is
+**`^22.20.0 || >=24.5.0`**: every Node.js release whose default TLS 1.3 groups put X25519MLKEM768
+first. Node.js leaves the groups to OpenSSL (`tls.DEFAULT_ECDH_CURVE` is `'auto'`,
+https://nodejs.org/api/tls.html), and OpenSSL 3.5.0 made the default group list
+`?*X25519MLKEM768 / ?*X25519:?secp256r1 / ?X448:?secp384r1:?secp521r1 / ?ffdhe2048:?ffdhe3072`:
+"two key shares (X25519MLKEM768 and X25519) will be sent by default by the TLS client"
+(https://github.com/openssl/openssl/blob/openssl-3.5.0/CHANGES.md). Node.js bundles OpenSSL 3.5 from:
+
+- **22.20.0** (2025-09-24), the oldest major: "Node.js now bundles OpenSSL 3.5.2"
+  (https://nodejs.org/en/blog/release/v22.20.0); 22.19.0 and earlier bundle 3.0.x.
+- 24.5.0 (2025-07-31): "This release is distributed with OpenSSL 3.5.1"
+  (https://nodejs.org/en/blog/release/v24.5.0); 25.0.0 and 26.0.0 shipped with 3.5.x from the start.
+- 20.x and 23.x never left OpenSSL 3.0.x, which has no ML-KEM.
+
+The release index https://nodejs.org/dist/index.json (its `openssl` field, read 2026-12-14) agrees
+for every release, and no release inside the range bundles an older OpenSSL. Measured on the
+development machine: the ClientHello of Node.js 22.23.4 (OpenSSL 3.5.9) and 26.15.0 (OpenSSL 3.5.10)
+with default options lists `supported_groups` X25519MLKEM768, X25519, secp256r1, … and sends
+`key_share` X25519MLKEM768 then X25519. npm only warns (`EBADENGINE`) outside the range, so the
+connector's README says it too. `mcp/` keeps `@types/node` 22, the oldest runtime it supports.
 
 Pinning CI to Node.js 26 surfaced one difference from Node.js 22: Node.js 26 has its own WebCrypto
 `MLKEM768-X25519` (with `SubtleCrypto.supports`), and it passes `contacts-kem.ts`'s known-answer check

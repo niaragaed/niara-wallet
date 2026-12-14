@@ -2,6 +2,8 @@
 
 MCP server for the Niara Wallet on Solana devnet (testnet only). It lets an AI client pay from a wallet with an agent key and the limits the owner set on-chain.
 
+Runs on Node.js `^22.20.0 || >=24.5.0` (`engines`): every release whose bundled OpenSSL sends the post-quantum X25519MLKEM768 key share first by default ([crypto-policy §3.5.3](../docs/crypto-policy.md)). Older releases (Node.js 20, 23, 22.19 and earlier, 24.4 and earlier) connect with classical X25519 only.
+
 Setup, client configuration (Claude Desktop, Claude Code, Gemini CLI), the tools and the planned hosted connector are in the [technical reference](../docs/technical-reference.md#ai-agent-connector-mcp).
 
 ## Layout
