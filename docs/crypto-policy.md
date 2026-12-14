@@ -69,6 +69,7 @@ those dates for confidentiality, because harvested data does not expire.
 | `niara-wallet:charge-nonce:<nonce>` | wallet | no | 5 min, deleted on use | C-short |
 | `niara-wallet:lock:<name>:<key>` | a random token | no | seconds | — |
 | `niara-wallet:<limit>:<ip or wallet>:<window>` (rate limits) | a counter; **the key holds the client IP address** | **no** | the window (≤ 24 h) | C-short (personal data: IP) |
+| Vercel runtime logs: one `[client-error] {...}` line per browser error report (W7g, `app/src/lib/client-error.ts`, `POST /api/client-error`) | build id, route **pattern** (`/c/[reference]`, never the path; no query, no fragment), source, error name, message and stack sanitized twice (in the browser and on the server: quoted text, emails, URL queries and fragments, key=value pairs, base58 runs ≥ 32, base64url runs ≥ 22 with a digit or symbol, amounts, decimals and numbers of 9+ digits removed), engine and major version. Never a contact, amount, address, key, signature, cookie or user-agent string. Same-origin only, ≤ 8 KiB, 20 per IP per 10 min (counter `client-error:ip:<ip>`) | **no** (plaintext log line, sanitized) | Vercel's log retention for the plan **(unconfirmed)** | C-short (diagnostics). Residual risk: free text that app code puts in an error message *unquoted* is kept; no app message does (every interpolation in `src/lib` is a field name, a limit or a public value), keep it that way |
 
 ### 3.3 Server secrets (Vercel environment)
 

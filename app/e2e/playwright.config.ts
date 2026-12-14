@@ -10,9 +10,10 @@ import { defineConfig, devices } from "@playwright/test";
 // creates a wallet with a passkey first). Run one engine with `--project=firefox`.
 // upgrade-w7.spec.ts (W7d) runs in all three: its passkeys come from Playwright's cross-browser
 // virtual authenticator (context.credentials), which has no PRF, the local-key case it tests.
+// client-error.spec.ts (W7g) runs in all three: it needs no wallet.
 // loans.spec.ts runs in all three too: its page test needs no wallet, and its tab test makes one with
 // context.credentials, as nia-orb.spec.ts does.
-const CROSS_BROWSER = /(botid|browser-compat|language|loans|nia-orb|receipt-png|upgrade-w7)\.spec\.ts/;
+const CROSS_BROWSER = /(botid|browser-compat|client-error|language|loans|nia-orb|receipt-png|upgrade-w7)\.spec\.ts/;
 
 // Failure evidence (W7f): every failed attempt keeps its trace, video and screenshot in its own folder
 // under the output directory; specs that start servers write their logs there too

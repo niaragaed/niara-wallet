@@ -1,15 +1,18 @@
 "use client";
 
 // The last-resort error page (the root layout itself failed): it has no providers, so it reads the
-// `niara_lang` cookie directly. English on the server render and on a first visit.
-import { useSyncExternalStore } from "react";
+// `niara_lang` cookie directly. English on the server render and on a first visit. The error is
+// reported, sanitized, to /api/client-error (W7g).
+import { useEffect, useSyncExternalStore } from "react";
+import { reportClientError } from "@/lib/client-error-report";
 import { en } from "@/lib/i18n/en";
 import { pt } from "@/lib/i18n/pt";
 import { htmlLang, langFromCookieHeader, type Lang } from "@/lib/lang";
 
 const subscribe = () => () => {};
 
-export default function GlobalError({ reset }: { error: Error & { digest?: string }; reset: () => void }) {
+export default function GlobalError({ error, reset }: { error: Error & { digest?: string }; reset: () => void }) {
+  useEffect(() => reportClientError("global-boundary", error), [error]);
   const lang: Lang = useSyncExternalStore(subscribe, () => langFromCookieHeader(document.cookie), () => "en");
   const t = (lang === "pt" ? pt : en).errorPage;
   return (

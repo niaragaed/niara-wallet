@@ -36,6 +36,14 @@ languages (no sideways scroll, every tab whole and on screen, no overlaps, none 
 `E2E_SHOTS=<dir>` saves `loans-<engine>-<lang>-<width>.png`. The page test needs only the app; the tab test also
 the local validator and the fake store.
 
+`client-error.spec.ts` (W7g; Chromium, Firefox and WebKit, no wallet) checks client error reports: on the
+test page `/e2e/client-error` (a 404 unless the app runs with `NIARA_E2E_PAGES=1`) an error thrown during
+render shows the error page, and an unhandled rejection is caught by the window listener; each gives
+**exactly one** `[client-error]` line in the server's log, with the route pattern and the engine, and
+without the contact name, wallet address, signature, email, amount, long number or URL query the
+error carried. Start the app with `NIARA_E2E_PAGES=1` and its output in a file, then run
+`E2E_SERVER_LOG=<that file> npx playwright test client-error.spec.ts --project=<engine>`.
+
 `multi-device.spec.ts` uses separate virtual authenticators (separate
 devices): a wallet created with the default 1 device; a wallet created for 2
 devices, where the second device joins through `/join` and `/cosign` and the

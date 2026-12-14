@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { Space_Grotesk, Inter, JetBrains_Mono } from "next/font/google";
+import { ClientErrorReporter } from "@/components/ClientErrorReporter";
 import { Providers } from "@/components/providers";
 import { Shell } from "@/components/Shell";
 import { en } from "@/lib/i18n/en";
@@ -40,6 +41,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
   return (
     <html lang={htmlLang(lang)} className={`${spaceGrotesk.variable} ${inter.variable} ${jetbrainsMono.variable} h-full antialiased`}>
       <body className="flex min-h-full flex-col">
+        <ClientErrorReporter />
         <Providers initialLang={lang}>
           <Shell />
           <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-8 sm:px-6">{children}</main>
