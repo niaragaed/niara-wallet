@@ -118,8 +118,9 @@ fails), one with Node's default groups (what the app's `fetch` offers), and one 
 (the control). It prints hostnames, `process.versions.node` and `process.versions.openssl`, never a
 path, query, token or key, sends no HTTP request and always exits 0.
 
-It runs at the start of every Vercel build (`app/package.json`: `node ../scripts/pq-tls-check.mjs; next build`;
-the `;` means neither a failure nor a missing file stops the build). In the build log, look for:
+It runs at the start of every Vercel build (`app/package.json`: `node ../scripts/pq-tls-check.mjs; node
+scripts/check-rpc-config.ts && next build`; the `;` means neither a failure nor a missing file of the
+check stops the build, while a refused `SOLANA_RPC_URL` does, §3.5.2). In the build log, look for:
 
     [pq-tls-check] RESULT node=<version> openssl=<version> kv=<host>:<verdict> rpc=<host>:<verdict>
 
@@ -131,6 +132,18 @@ same Node.js version offers the same default groups is expected but **(unconfirm
 is still rolling X25519MLKEM768 out for outgoing TLS from its managed runtimes (blog, 3 Dec 2026). Local run (2026-12-13, Node.js 26.15.0, OpenSSL 3.5.10):
 `solana-devnet.g.alchemy.com` pq-refused; `api.devnet.solana.com` and `console.upstash.com`
 pq-accepted, default groups negotiated `X25519MLKEM768`.
+
+**Runtime parity (W7h).** Node.js bundles its own OpenSSL, so the build's verdict holds for the
+Functions if they run the same Node.js and OpenSSL. Every Function instance logs one line at cold
+start (`app/src/instrumentation.ts`, Next.js `register()`), with exactly these two fields:
+
+    [runtime] {"node":"<version>","openssl":"<version>"}
+
+In Vercel → Project → Logs (runtime logs), search `[runtime]` for the deployment and compare each
+line with the build's `[pq-tls-check] RESULT node=… openssl=…`. Same pair: the Functions offer the same
+default groups the build measured (the host's answer can still differ by network path). Another pair
+(Vercel says "the exact minor version can differ between the build and the function runtime"): any
+3.5.x still sends X25519MLKEM768 first (§3.5.3); a 3.0.x would not, and must be reported.
 
 ### 3.5.2 Solana RPC providers (W7g)
 
