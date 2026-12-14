@@ -135,7 +135,7 @@ pq-accepted, default groups negotiated `X25519MLKEM768`.
 
 **Runtime parity (W7h).** Node.js bundles its own OpenSSL, so the build's verdict holds for the
 Functions if they run the same Node.js and OpenSSL. Every Function instance logs one line at cold
-start (`app/src/instrumentation.ts`, Next.js `register()`), with exactly these two fields:
+start (`app/src/instrumentation.ts` → `app/src/lib/server/runtime-line.ts`, Next.js `register()`), with exactly these two fields:
 
     [runtime] {"node":"<version>","openssl":"<version>"}
 

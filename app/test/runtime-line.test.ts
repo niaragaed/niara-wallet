@@ -3,7 +3,8 @@
 // `[pq-tls-check] RESULT node=… openssl=…` line.
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
-import { register, runtimeLine } from "../src/instrumentation.ts";
+import { register } from "../src/instrumentation.ts";
+import { runtimeLine } from "../src/lib/server/runtime-line.ts";
 
 const LINE = /^\[runtime\] \{"node":"[^"]+","openssl":"[^"]+"\}$/;
 
