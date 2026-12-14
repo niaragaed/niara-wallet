@@ -5,7 +5,7 @@
   "description": "Niara Wallet web app (Solana devnet, testnet only)",
   "scripts": {
     "dev": "next dev --port 3000",
-    "build": "node ../scripts/pq-tls-check.mjs; next build",
+    "build": "node ../scripts/pq-tls-check.mjs; node scripts/check-rpc-config.ts && next build",
     "start": "next start --port 3000",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",

@@ -11,15 +11,19 @@
 //   default   Node's default groups, as the app's fetch() uses them: which group the server picked.
 //   classical offers ONLY X25519: the control, so a pq-only failure is not mistaken for "host down".
 //
-// It prints hostnames only: never a path, query, token or key (an RPC URL often carries an API key in
-// its path). It never sends an HTTP request, so no credential leaves this process. It always exits 0
+// It prints hostnames only: never a path, query, token or key (an RPC URL may still carry an API key in
+// its path until the move to Helius). SOLANA_RPC_URL is read with the server's own rule
+// (app/src/lib/server/rpc-config.ts, W7h): one with a query string or userinfo is refused, reported as
+// "rpc=refused-url" and never contacted; SOLANA_RPC_API_KEY is not needed (no HTTP request is made). It never sends an HTTP request, so no credential leaves this process. It always exits 0
 // (it runs inside the Vercel build, which it must never fail); the verdict is in the output.
 //
 // The line to look for in a build log:
 //   [pq-tls-check] RESULT node=<version> openssl=<version> <label>=<host>:<verdict> ...
 // where <verdict> is "pq-accepted", "pq-refused" (classical works, the hybrid does not),
-// "client-cannot-offer" (this OpenSSL lacks the group) or "unreachable".
+// "client-cannot-offer" (this OpenSSL lacks the group) or "unreachable"; and, for rpc only, "refused-url"
+// (SOLANA_RPC_URL carries credentials: the build fails right after, scripts/check-rpc-config.ts).
 import tls from "node:tls";
+import { RpcConfigError, parseRpcConfig } from "../app/src/lib/server/rpc-config.ts";
 
 const PORT = 443;
 const TIMEOUT_MS = 5000;
@@ -44,6 +48,21 @@ function hostOf(value) {
 export function parseHostArg(arg) {
   const m = /^(?:([a-z0-9][a-z0-9_-]{0,39})=)?([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)$/i.exec(String(arg));
   return m ? [m[1] ?? "host", m[2].toLowerCase()] : null;
+}
+
+const REFUSED = Symbol("refused");
+
+/** SOLANA_RPC_URL's host under the server's rule: null when unset or not https, REFUSED when it carries credentials. */
+function rpcHost() {
+  if (!process.env.SOLANA_RPC_URL?.trim()) return null;
+  try {
+    const { url, host } = parseRpcConfig({ SOLANA_RPC_URL: process.env.SOLANA_RPC_URL });
+    return url.startsWith("https:") ? host : null;
+  } catch (e) {
+    if (!(e instanceof RpcConfigError)) throw e;
+    console.log(`[pq-tls-check] rpc: refused, not contacted: ${e.message}`);
+    return REFUSED;
+  }
 }
 
 /** A short, safe description of a TLS error: its code and OpenSSL reason, nothing from the URL. */
@@ -103,8 +122,7 @@ const describe = (r) =>
 async function main() {
   const targets = [];
   const kv = hostOf(process.env.KV_REST_API_URL ?? process.env.UPSTASH_REDIS_REST_URL);
-  const rpc = hostOf(process.env.SOLANA_RPC_URL);
-  targets.push(["kv", kv], ["rpc", rpc]);
+  targets.push(["kv", kv], ["rpc", rpcHost()]);
   for (const arg of process.argv.slice(2)) {
     const t = parseHostArg(arg);
     if (t) targets.push(t);
@@ -114,6 +132,10 @@ async function main() {
   console.log(`[pq-tls-check] node=${process.versions.node} openssl=${process.versions.openssl} vercel=${process.env.VERCEL ? `yes (${process.env.VERCEL_ENV ?? "?"}, region ${process.env.VERCEL_REGION ?? "?"})` : "no"}`);
   const summary = [];
   for (const [label, host] of targets) {
+    if (host === REFUSED) {
+      summary.push(`${label}=refused-url`);
+      continue;
+    }
     if (!host) {
       console.log(`[pq-tls-check] ${label}: not set (or not an https URL), skipped`);
       summary.push(`${label}=unset`);

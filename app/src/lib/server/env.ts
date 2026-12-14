@@ -8,29 +8,46 @@ import { equalBytes } from "../bytes.ts";
 import { PROGRAM_ID } from "../niara.ts";
 import { retryingFetch } from "../rpc/backoff.ts";
 import { createDevnetCheck } from "./cluster.ts";
+import { parseRpcConfig, type RpcConfig } from "./rpc-config.ts";
 
-export const PUBLIC_DEVNET_RPC = "https://api.devnet.solana.com";
+export { PUBLIC_DEVNET_RPC } from "./rpc-config.ts";
 
 /**
- * The one RPC URL of the server: relayer, faucet, /api/pay and the /api/rpc
- * proxy. SOLANA_RPC_URL is server-only (it may hold an API key: a secret, never
- * NEXT_PUBLIC_*). The public devnet endpoint is only the fallback when it is
- * missing, and it rate-limits per method: set a private URL in production.
+ * The one RPC endpoint of the server: relayer (and its owner-order follow-up), faucet, /api/pay,
+ * charge verification and the /api/rpc proxy. SOLANA_RPC_URL holds the endpoint only and
+ * SOLANA_RPC_API_KEY the provider's key, sent as the X-Api-Key header (rpc-config.ts, W7h): both
+ * server-only, never NEXT_PUBLIC_*. A URL that carries a query string or userinfo is refused
+ * (RpcConfigError), so nothing reaches any RPC. The public devnet endpoint is only the fallback when
+ * SOLANA_RPC_URL is missing, and it rate-limits per method: set a private endpoint in production.
+ * Read on every call (cheap), so it always reflects the environment.
  */
+export function serverRpcConfig(): RpcConfig {
+  return parseRpcConfig(process.env);
+}
+
+/** The endpoint alone (no credential in it, see serverRpcConfig). */
 export function serverRpcUrl(): string {
-  const v = process.env.SOLANA_RPC_URL?.trim();
-  return v ? v : PUBLIC_DEVNET_RPC;
+  return serverRpcConfig().url;
 }
 
 let connection: Connection | null = null;
 export function serverConnection(): Connection {
-  // Our own 429/5xx retry (backoff + jitter) replaces web3.js's fixed-step one.
-  connection ??= new Connection(serverRpcUrl(), {
+  connection ??= createServerConnection(serverRpcConfig(), fetch);
+  return connection;
+}
+
+/**
+ * A web3.js Connection to `config`'s endpoint whose every request carries its headers (the API key).
+ * Our own 429/5xx retry (backoff + jitter) replaces web3.js's fixed-step one. The server never
+ * subscribes (no WebSocket: confirmations poll), so the key has no other way out.
+ */
+export function createServerConnection(config: RpcConfig, fetchImpl: typeof fetch): Connection {
+  return new Connection(config.url, {
     commitment: "confirmed",
     disableRetryOnRateLimit: true,
-    fetch: retryingFetch(fetch),
+    httpHeaders: { ...config.headers },
+    fetch: retryingFetch(fetchImpl),
   });
-  return connection;
 }
 
 const keys = new Map<string, Keypair>();
@@ -52,7 +69,7 @@ export function secretKeypair(name: "RELAYER_SECRET_KEY" | "FAUCET_SECRET_KEY"):
 export function localValidatorAllowed(): boolean {
   if (process.env.NIARA_ALLOW_LOCAL_VALIDATOR !== "1") return false;
   try {
-    const host = new URL(serverRpcUrl()).hostname;
+    const host = serverRpcConfig().host;
     return host === "127.0.0.1" || host === "localhost";
   } catch {
     return false;

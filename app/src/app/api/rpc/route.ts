@@ -1,7 +1,7 @@
 // POST /api/rpc: same-origin JSON-RPC proxy for the browser's chain reads. It
-// forwards to the server's private RPC (SOLANA_RPC_URL), so the browser never
-// talks to the public devnet endpoint and the private URL never leaves the
-// server. Only the read methods in lib/rpc/allowlist.ts pass, one request per
+// forwards to the server's private RPC (SOLANA_RPC_URL, with SOLANA_RPC_API_KEY in the X-Api-Key
+// header: rpc-config.ts), so the browser never talks to the public devnet endpoint and the key never
+// leaves the server. Only the read methods in lib/rpc/allowlist.ts pass, one request per
 // call (no batches), with a per-IP rate limit and a body size limit. The one send
 // (a charge payment of /api/pay's shape) has its own limits and an on-chain check
 // (lib/rpc/send-policy.ts, lib/server/rpc-send.ts): its payer's budget is counted only after the
@@ -10,8 +10,9 @@ import { NextResponse } from "next/server";
 import { checkRpcBody, MAX_RPC_BODY_BYTES } from "@/lib/rpc/allowlist";
 import { RpcBusyError, retryingFetch } from "@/lib/rpc/backoff";
 import { admitSend } from "@/lib/server/rpc-send";
-import { clientIp, ensureDevnet, serverConnection, serverRpcUrl } from "@/lib/server/env";
+import { clientIp, ensureDevnet, serverConnection, serverRpcConfig } from "@/lib/server/env";
 import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
+import { RpcConfigError, rpcPostInit } from "@/lib/server/rpc-config";
 import { STORE_MISSING_MESSAGE, hit, sharedStoreMissing } from "@/lib/server/rate-limit";
 import { IP_TIERS, ipLimit } from "@/lib/server/limits";
 import { verifiedRequest } from "@/lib/server/botid-pass";
@@ -50,19 +51,20 @@ export async function POST(request: Request) {
     } else {
       await ensureDevnet();
     }
-    const res = await upstream(serverRpcUrl(), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(checked.request),
-      cache: "no-store",
-      signal: AbortSignal.timeout(20_000),
-    });
+    const rpc = serverRpcConfig();
+    const res = await upstream(rpc.url, rpcPostInit(rpc, JSON.stringify(checked.request)));
     return new NextResponse(res.body, {
       status: res.status,
       headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
     });
   } catch (e) {
     if (e instanceof NotDevnetError) return rpcError(503, -32005, NOT_DEVNET_MESSAGE);
+    // A refused SOLANA_RPC_URL / SOLANA_RPC_API_KEY (the instance also refused to start): the error's
+    // message names the rule, never the value.
+    if (e instanceof RpcConfigError) {
+      console.error(`[rpc-config] ${e.message}`);
+      return rpcError(503, -32603, "The server's RPC is not configured");
+    }
     if (e instanceof RpcBusyError) return rpcError(503, -32005, "The RPC is busy", { "Retry-After": "3" });
     console.error("rpc proxy error", e);
     return rpcError(502, -32603, "The RPC could not be reached");

@@ -174,7 +174,8 @@ https://www.alchemy.com/docs/reference/solana-subscription-api-endpoints
 
 **Recommendation.**
 
-- **Devnet, now: Helius** (`https://devnet.helius-rpc.com/?api-key=…`). PQ on devnet and mainnet,
+- **Devnet, now: Helius** (`SOLANA_RPC_URL=https://devnet.helius-rpc.com`, key in
+  `SOLANA_RPC_API_KEY`, sent as `X-Api-Key`). PQ on devnet and mainnet,
   free plan large enough for the testnet (10 req/s against the proxy's own per-IP limits), a
   documented header option, websockets on the same host, and access rules in its dashboard
   (allowed domains, IPs, CIDRs: https://www.helius.dev/docs/rpc/protect-your-keys.md). The public
@@ -183,14 +184,54 @@ https://www.alchemy.com/docs/reference/solana-subscription-api-endpoints
 - **Mainnet, later: Helius** on a paid plan sized at launch (Developer, $49/month, is the floor),
   so the integration, the key handling and the PQ check stay the same; **Triton One** as the
   second provider for failover (PQ, `x-token` header, pay-as-you-go). Before mainnet, re-run the check
-  on the real endpoint hosts and move the key out of the URL into the provider's header
-  (`X-Api-Key` / `x-token`): TLS hides the URL on the wire either way, but a URL is more often
-  logged (open item: the app reads one URL today, `app/src/lib/server/env.ts`).
+  on the real endpoint hosts. The key already travels in the provider's header (W7h, below); a second
+  provider with `x-token` needs its header name added to `rpc-config.ts`.
 - Not acceptable today: Alchemy (refuses the hybrid on every Solana host), Chainstack, GetBlock.
 
 The measured verdicts are from one network; the one that counts is the Vercel build log line
 `rpc=<host>:pq-accepted` (§3.5.1). A Vercel Function's outgoing TLS uses the same Node.js major,
 but Vercel says its outgoing rollout is still in progress **(unconfirmed for Functions)**.
+
+**The key travels in a header, never in a URL (W7h).** TLS hides a URL on the wire, but a URL is
+logged, cached and copied far more often than a header. The server reads `SOLANA_RPC_URL` (the
+endpoint only) and `SOLANA_RPC_API_KEY`, sent as `X-Api-Key` on every server-side RPC request: the
+shared web3.js `Connection` of the relayer (and its owner-order follow-up), faucet, `/api/pay` and
+charge verification, and the `/api/rpc` proxy (`app/src/lib/server/rpc-config.ts`, `env.ts`). The
+server opens no RPC websocket (confirmations poll `getSignatureStatuses`), so no other path carries
+the key. A `SOLANA_RPC_URL` with a query string or userinfo is refused three times: the build fails
+(`app/scripts/check-rpc-config.ts`, before `next build`), every function instance refuses to start
+(`app/src/instrumentation.ts`), and every RPC call fails closed (503 on `/api/rpc`); the error names
+the rule, never the value. `scripts/pq-tls-check.mjs` applies the same rule and reports
+`rpc=refused-url` without contacting the host. Helius's authentication page documents the header:
+"Send your API key in the `X-Api-Key` header. This is the recommended method for HTTP requests", and
+for websockets "Server-side WebSocket clients should send `X-Api-Key` on the upgrade request instead
+of putting the key in the URL" ([3], read 2026-12-14; its examples use `mainnet.helius-rpc.com` and it
+names no network restriction). Two other Helius pages still show only `?api-key=` (the websocket
+quickstart, for devnet and mainnet, [4]; and the agent guide `https://www.helius.dev/auth.md`, which
+says to pass the key "as `?api-key=...`, not in a header"): **the header on `devnet.helius-rpc.com`
+is therefore confirmed by the founder's smoke test after the switch, not by a page.** Transition: the
+Alchemy URL in production carries its key in the path (`/v2/<key>`), which is neither a query nor
+userinfo, so it keeps working unchanged until the switch; after it, `SOLANA_RPC_URL` is the bare
+`https://devnet.helius-rpc.com` and the Alchemy key is revoked.
+
+**Switch steps (founder, W7h).** In this order; the Alchemy key is revoked last, so a rollback
+stays possible until the smoke test passes.
+
+1. Deploy the W7h code first, with the environment unchanged (the Alchemy path URL still passes the
+   check). Vercel's "Redeploy" rebuilds the same commit, so an old deployment redeployed with the new
+   variables would call Helius without the header and get 401.
+2. Vercel → Project → Settings → Environment Variables: add `SOLANA_RPC_API_KEY` = the Helius devnet
+   key, **Sensitive**, for Production and Preview.
+3. Edit `SOLANA_RPC_URL` to exactly `https://devnet.helius-rpc.com` (no path, no `?`) for Production
+   and Preview.
+4. Redeploy the W7h production deployment (and a preview). In the build log: `[rpc-config] ok
+   host=devnet.helius-rpc.com X-Api-Key header` and `[pq-tls-check] RESULT node=26.… openssl=3.5.…
+   kv=…:pq-accepted rpc=devnet.helius-rpc.com:pq-accepted`.
+5. Smoke test: the app loads a wallet's balance and activity (through `/api/rpc`); `POST /api/rpc`
+   with `{"jsonrpc":"2.0","id":1,"method":"getBlockHeight"}` answers 200 with a `result`; one relayed
+   action (or a faucet claim) lands. Runtime logs show no `[rpc-config]` line and no 401/503 from
+   `/api/rpc`. Rollback if it fails: set `SOLANA_RPC_URL` back to the Alchemy URL and redeploy.
+6. Revoke the Alchemy key in Alchemy's dashboard; check the app once more.
 
 The MCP connector (`NIARA_RPC_URL`, default `https://api.devnet.solana.com`, pq-accepted) runs on
 the user's machine with the user's Node.js; its websocket confirmations use the same host.
