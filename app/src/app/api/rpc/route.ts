@@ -1,18 +1,19 @@
 // POST /api/rpc: same-origin JSON-RPC proxy for the browser's chain reads. It
 // forwards to the server's private RPC (SOLANA_RPC_URL, with SOLANA_RPC_API_KEY in the X-Api-Key
-// header: rpc-config.ts), so the browser never talks to the public devnet endpoint and the key never
-// leaves the server. Only the read methods in lib/rpc/allowlist.ts pass, one request per
-// call (no batches), with a per-IP rate limit and a body size limit. The one send
-// (a charge payment of /api/pay's shape) has its own limits and an on-chain check
-// (lib/rpc/send-policy.ts, lib/server/rpc-send.ts): its payer's budget is counted only after the
-// payer's signature verified and the charge was found open on chain (W7f).
+// header, or in the api-key query parameter with SOLANA_RPC_KEY_MODE=query: rpc-config.ts), so the
+// browser never talks to the public devnet endpoint and the key never leaves the server: the upstream
+// request goes through rpcFetch, which removes the key from the body passed back and from any error.
+// Only the read methods in lib/rpc/allowlist.ts pass, one request per call (no batches), with a
+// per-IP rate limit and a body size limit. The one send (a charge payment of /api/pay's shape) has
+// its own limits and an on-chain check (lib/rpc/send-policy.ts, lib/server/rpc-send.ts): its payer's
+// budget is counted only after the payer's signature verified and the charge was found open on chain (W7f).
 import { NextResponse } from "next/server";
 import { checkRpcBody, MAX_RPC_BODY_BYTES } from "@/lib/rpc/allowlist";
 import { RpcBusyError, retryingFetch } from "@/lib/rpc/backoff";
 import { admitSend } from "@/lib/server/rpc-send";
 import { clientIp, ensureDevnet, serverConnection, serverRpcConfig } from "@/lib/server/env";
 import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
-import { RpcConfigError, rpcPostInit } from "@/lib/server/rpc-config";
+import { RpcConfigError, errorText, redactRpcKey, rpcFetch, rpcPostInit, type RpcConfig } from "@/lib/server/rpc-config";
 import { STORE_MISSING_MESSAGE, hit, sharedStoreMissing } from "@/lib/server/rate-limit";
 import { IP_TIERS, ipLimit } from "@/lib/server/limits";
 import { verifiedRequest } from "@/lib/server/botid-pass";
@@ -20,7 +21,8 @@ import { verifiedRequest } from "@/lib/server/botid-pass";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const upstream = retryingFetch(fetch, { retries: 3, baseMs: 300, capMs: 3_000 });
+/** The upstream fetch for one configuration: rpcFetch (key placement and redaction) under our retry. */
+const upstream = (rpc: RpcConfig) => retryingFetch(rpcFetch(rpc, fetch), { retries: 3, baseMs: 300, capMs: 3_000 });
 
 function rpcError(status: number, code: number, message: string, extra: Record<string, string> = {}) {
   return NextResponse.json(
@@ -52,7 +54,7 @@ export async function POST(request: Request) {
       await ensureDevnet();
     }
     const rpc = serverRpcConfig();
-    const res = await upstream(rpc.url, rpcPostInit(rpc, JSON.stringify(checked.request)));
+    const res = await upstream(rpc)(rpc.url, rpcPostInit(rpc, JSON.stringify(checked.request)));
     return new NextResponse(res.body, {
       status: res.status,
       headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
@@ -66,7 +68,8 @@ export async function POST(request: Request) {
       return rpcError(503, -32603, "The server's RPC is not configured");
     }
     if (e instanceof RpcBusyError) return rpcError(503, -32005, "The RPC is busy", { "Retry-After": "3" });
-    console.error("rpc proxy error", e);
+    // rpcFetch already removed the key from what it threw; redactRpcKey covers anything else.
+    console.error("rpc proxy error", redactRpcKey(errorText(e), process.env));
     return rpcError(502, -32603, "The RPC could not be reached");
   }
 }

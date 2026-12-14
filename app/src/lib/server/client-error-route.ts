@@ -3,9 +3,13 @@
 // logs. Same-origin requests only (the Origin header must be this URL's origin), JSON only, at most
 // MAX_REPORT_BYTES, and CLIENT_ERROR_PER_IP per IP. The report is checked and sanitized again here
 // (lib/client-error.ts): nothing the browser sends is logged as it came. Answers 204 with no body.
+// The server's RPC key never reaches the browser, but should an upstream text that echoed it ever end
+// up in a report, it is removed before parsing (so no sanitizer cut can leave a piece of it) and again
+// from the line logged (W7i task B, redactRpcKey).
 import "server-only";
 import { MAX_REPORT_BYTES, clientErrorLogLine, parseReport } from "../client-error.ts";
 import { clientIp } from "./env.ts";
+import { redactRpcKey } from "./rpc-config.ts";
 import { sameOrigin } from "./botid-pass.ts";
 import { STORE_MISSING_MESSAGE, hit, sharedStoreMissing } from "./rate-limit.ts";
 
@@ -47,8 +51,8 @@ export async function handleClientError(request: Request, log: (line: string) =>
     bytes.set(c, at);
     at += c.byteLength;
   }
-  const report = parseReport(new TextDecoder().decode(bytes));
+  const report = parseReport(redactRpcKey(new TextDecoder().decode(bytes), process.env));
   if (!report) return answer(400, { ok: false, code: "bad-request" });
-  log(clientErrorLogLine(report, SERVER_BUILD));
+  log(redactRpcKey(clientErrorLogLine(report, SERVER_BUILD), process.env));
   return answer(204);
 }

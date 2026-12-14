@@ -46,7 +46,8 @@ test("a bare endpoint plus SOLANA_RPC_API_KEY: the key goes in the X-Api-Key hea
 
 test("no key: no header; no URL: the public devnet endpoint", () => {
   assert.deepEqual(parseRpcConfig({ SOLANA_RPC_URL: HELIUS }).headers, {});
-  assert.deepEqual(parseRpcConfig({}), { url: PUBLIC_DEVNET_RPC, host: "api.devnet.solana.com", headers: {} });
+  const pub = parseRpcConfig({});
+  assert.deepEqual([pub.url, pub.host, pub.headers, pub.keyMode], [PUBLIC_DEVNET_RPC, "api.devnet.solana.com", {}, "none"]);
   assert.deepEqual(parseRpcConfig({ SOLANA_RPC_URL: "  " }).url, PUBLIC_DEVNET_RPC);
 });
 
@@ -119,9 +120,11 @@ test("every server-side RPC path goes through serverConnection / serverRpcConfig
   const env = src("lib/server/env.ts");
   assert.match(env, /connection \?\?= createServerConnection\(serverRpcConfig\(\), fetch\)/);
   assert.match(env, /httpHeaders: \{ \.\.\.config\.headers \}/);
+  assert.match(env, /fetch: retryingFetch\(rpcFetch\(config, fetchImpl\)\)/);
   // The /api/rpc proxy builds its upstream request with the key header.
   const proxy = src("app/api/rpc/route.ts");
-  assert.match(proxy, /upstream\(rpc\.url, rpcPostInit\(rpc, JSON\.stringify\(checked\.request\)\)\)/);
+  assert.match(proxy, /upstream\(rpc\)\(rpc\.url, rpcPostInit\(rpc, JSON\.stringify\(checked\.request\)\)\)/);
+  assert.match(proxy, /retryingFetch\(rpcFetch\(rpc, fetch\)/);
   assert.doesNotMatch(proxy, /serverRpcUrl/);
   // Nowhere in the server code is another RPC client built, a subscription opened or the env read directly.
   const server = ["lib/server/send.ts", "lib/server/charges-http.ts", "lib/server/charge-link.ts", "lib/server/rpc-send.ts", "app/api/relay/route.ts", "app/api/faucet/route.ts", "app/api/pay/route.ts", "app/api/short/used/route.ts"];

@@ -227,7 +227,17 @@ of putting the key in the URL" ([3], read 2026-12-14; its examples use `mainnet.
 names no network restriction). Two other Helius pages still show only `?api-key=` (the websocket
 quickstart, for devnet and mainnet, [4]; and the agent guide `https://www.helius.dev/auth.md`, which
 says to pass the key "as `?api-key=...`, not in a header"): **the header on `devnet.helius-rpc.com`
-is therefore confirmed by the founder's smoke test after the switch, not by a page.** Transition: the
+is therefore confirmed by the founder's smoke test after the switch, not by a page.** **Plan B, if the
+header gets 401 (W7i):** `SOLANA_RPC_KEY_MODE=query` (default `header`) makes the server append
+`?api-key=<key>` itself, for the allowlisted hosts only; `SOLANA_RPC_URL` stays the bare endpoint and
+a query in it is still refused. The keyed URL is built only inside `rpcFetch`
+(`app/src/lib/server/rpc-config.ts`), the one fetch of the shared `Connection` and of the `/api/rpc`
+proxy, and is never stored, returned or logged; `rpcFetch` removes the key (raw, percent-encoded,
+form-encoded, JSON-escaped) from every error it throws and every response body and status text it
+passes on, since web3.js copies the upstream's text into its error messages and the proxy forwards
+bodies to the browser; the client-error route removes it again. The build line then reads
+`[rpc-config] ok host=devnet.helius-rpc.com api-key query parameter (added by the server)`. A key in a
+URL is still a key in a URL, inside our process: query mode is the fallback, not the target. Transition: the
 Alchemy URL in production carries its key in the path (`/v2/<key>`), which is neither a query nor
 userinfo, so it keeps working unchanged until the switch; after it, `SOLANA_RPC_URL` is the bare
 `https://devnet.helius-rpc.com` and the Alchemy key is revoked.
