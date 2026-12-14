@@ -105,13 +105,13 @@ How Vercel encrypts environment variables at rest is the provider's responsibili
 | Program-derived addresses, markers, label commitments | SHA-256 | on-chain | Public. Note: the on-chain label hash is unsalted, so a short or guessable label can be confirmed by guessing |
 | Transport: browser → Vercel | TLS 1.3 with the hybrid **X25519MLKEM768** key exchange (draft-ietf-tls-ecdhe-mlkem): Vercel enables it by default for every deployment since 2025-11-07, and browsers that support it negotiate it automatically (Vercel's docs list Chrome 131+, Firefox 132+, Safari 26+; not when local policy or a TLS-inspecting proxy turns it off). Older browsers fall back to a classical group | providers | C-long, **protected** (hybrid PQ key exchange) for supporting browsers. Sources: [Vercel changelog, 7 Nov 2025](https://vercel.com/changelog/post-quantum-crypto); [Vercel docs, Encryption and TLS](https://vercel.com/docs/cdn-security/encryption); [Vercel blog, 3 Dec 2026](https://vercel.com/blog/vercels-response-to-the-nsa-guidance-on-post-quantum-cryptography) ("enabled X25519MLKEM768 by default since November 7, 2025"). Server authentication still uses classical certificates (class S) |
 | Transport: Vercel → Upstash (REST, `KV_REST_API_URL` / `UPSTASH_REDIS_REST_URL`) | TLS 1.3 | providers | C-long for what crosses it (the vault ciphertext is already end-to-end encrypted; the plaintext inventory of §3.2 is not). **Server side: supported.** Upstash states that "All Upstash products and APIs support X25519MLKEM768 today", that its servers prefer the hybrid, that TLS 1.2 connections stay classical, and that the client's runtime decides (Node.js 22.20 / 24.5 or later) ([Upstash blog, 8 Dec 2026](https://upstash.com/blog/post-quantum-tls-is-live-on-every-upstash-product)). **Client side:** the project runs Node.js 26.x (Vercel project setting); Node.js 26.15.0 (OpenSSL 3.5.10) offers X25519MLKEM768 in its default groups (`scripts/pq-tls-check.mjs`, 2026-12-13: with `console.upstash.com`, Upstash's console and not a database endpoint, pq-only accepted and the default groups negotiated `X25519MLKEM768`). The project's own Upstash host could not be probed from the development machine (`KV_REST_API_URL` is a Vercel *sensitive* variable, readable only by builds and functions), so the check runs in every Vercel build (below); **protected once that build log shows `kv=<host>:pq-accepted`** |
-| Transport: Vercel → Solana RPC (`SOLANA_RPC_URL`: Alchemy devnet in production; default `https://api.devnet.solana.com`) | TLS 1.3 | providers | Public data mostly (chain reads, signed transactions), but request patterns link IPs and wallets. **Not protected (classical X25519).** Alchemy's migration is partial: hybrid key exchange is live "on routes served through our edge provider, including our dashboard, sign-in and app APIs" and being extended "across the rest of our stack"; the post names no RPC host as migrated ([Alchemy blog, 19 Nov 2026](https://www.alchemy.com/blog/alchemy-post-quantum-cryptography)). The check confirms it for Solana devnet: on 2026-12-13, from Node.js 26.15.0 and 22.23.4, `solana-devnet.g.alchemy.com` refused a TLS 1.3 handshake offering only X25519MLKEM768 (handshake-failure alert) and negotiated X25519 with the default groups. For comparison, the public `api.devnet.solana.com` accepted X25519MLKEM768. The build log line names the configured host and its verdict; until Alchemy's RPC hosts accept the hybrid this link stays classical |
+| Transport: Vercel → Solana RPC (`SOLANA_RPC_URL`: Alchemy devnet in production; default `https://api.devnet.solana.com`) | TLS 1.3 | providers | Public data mostly (chain reads, signed transactions), but request patterns link IPs and wallets. **Not protected (classical X25519).** Alchemy's migration is partial: hybrid key exchange is live "on routes served through our edge provider, including our dashboard, sign-in and app APIs" and being extended "across the rest of our stack"; the post names no RPC host as migrated ([Alchemy blog, 19 Nov 2026](https://www.alchemy.com/blog/alchemy-post-quantum-cryptography)). The check confirms it for Solana devnet: on 2026-12-13, from Node.js 26.15.0 and 22.23.4, `solana-devnet.g.alchemy.com` refused a TLS 1.3 handshake offering only X25519MLKEM768 (handshake-failure alert) and negotiated X25519 with the default groups. For comparison, the public `api.devnet.solana.com` accepted X25519MLKEM768. The build log line names the configured host and its verdict; until Alchemy's RPC hosts accept the hybrid this link stays classical. **W7g: Alchemy mainnet (`solana-mainnet.g.alchemy.com`) and its Solana websocket hosts (`solana-{devnet,mainnet}.streaming.alchemy.com`) refuse it too. Decision: move `SOLANA_RPC_URL` to Helius (devnet now, mainnet later), §3.5.2; the Alchemy key is revoked because it travelled under classical TLS** |
 
 ### 3.5.1 Checking the server-side links (W7f)
 
 `scripts/pq-tls-check.mjs` opens three TLS 1.3 handshakes to port 443 of the hosts of
 `KV_REST_API_URL` (or `UPSTASH_REDIS_REST_URL`) and `SOLANA_RPC_URL`, and of any hostname given as an
-argument: one offering **only** X25519MLKEM768 (success proves this Node.js can offer it and the server
+argument (`host` or `label=host`; a URL is refused, so a key cannot be passed in): one offering **only** X25519MLKEM768 (success proves this Node.js can offer it and the server
 accepts it: a server that does not would ask for a group that was not offered and the handshake
 fails), one with Node's default groups (what the app's `fetch` offers), and one offering only X25519
 (the control). It prints hostnames, `process.versions.node` and `process.versions.openssl`, never a
@@ -130,6 +130,69 @@ same Node.js version offers the same default groups is expected but **(unconfirm
 is still rolling X25519MLKEM768 out for outgoing TLS from its managed runtimes (blog, 3 Dec 2026). Local run (2026-12-13, Node.js 26.15.0, OpenSSL 3.5.10):
 `solana-devnet.g.alchemy.com` pq-refused; `api.devnet.solana.com` and `console.upstash.com`
 pq-accepted, default groups negotiated `X25519MLKEM768`.
+
+### 3.5.2 Solana RPC providers (W7g)
+
+Rule: every RPC host Niara's servers or agents talk to must accept X25519MLKEM768 (pq-only handshake
+succeeds and the default groups negotiate it). Measured on 2026-12-13 with
+`scripts/pq-tls-check.mjs label=host ...` from the development machine, Node.js 26.15.0 (OpenSSL
+3.5.10), repeated for the main hosts on Node.js 22.23.4 (OpenSSL 3.5.9) with the same verdicts. No
+key is needed: the script only performs the TLS handshake. QuickNode and Triton give every customer
+their own subdomain, so a placeholder subdomain (`example.…`) was probed: it resolves to the
+provider's shared TLS edge, but a real endpoint's host should be re-checked before use. A websocket
+upgrade runs over the same TLS handshake as HTTPS on the same host, so the verdict covers
+`wss://` too when the provider serves websockets on that host (Alchemy does not; its websocket hosts
+were probed separately).
+
+| Provider | Hosts probed (devnet / mainnet) | PQ (X25519MLKEM768) | Free tier | Cheapest paid | API key travels in | Websocket |
+|---|---|---|---|---|---|---|
+| **Helius** | `devnet.helius-rpc.com` / `mainnet.helius-rpc.com` (also `beta.`, `mainnet.global.z2.`) | **pq-accepted** both | Free: 1M credits/month, 10 req/s [1][2] | Developer: $49/month, 10M credits, 50 req/s [1][2] | URL query `?api-key=`, **or header `X-Api-Key`** ("the recommended method for HTTP requests") [3] | yes, devnet and mainnet, `wss://<host>/?api-key=`; a server client can send `X-Api-Key` on the upgrade [3][4]. Standard methods on Free [2] |
+| **QuickNode** | `<name>.solana-devnet.quiknode.pro` / `<name>.solana-mainnet.quiknode.pro` | **pq-accepted** both (placeholder subdomain) | not confirmed (pricing page returned 404 on 2026-12-13) | not confirmed | URL path `/<token>/`, **or header `x-token`** ("Token in Header (Recommended)") [5] | yes, devnet and mainnet, `wss://…/<token>/` [6] |
+| **Triton One** | `<name>.devnet.rpcpool.com` / `<name>.mainnet.rpcpool.com` | **pq-accepted** both (placeholder subdomain) | no free trial; devnet and testnet free on every subscription [7] | pay-as-you-go: $50 minimum deposit, $10 per million calls + $0.08/GB; no tier gating [8] | URL path `/<token>`, **or header `x-token`** [9] | yes, `wss://<name>.mainnet.rpcpool.com/<token>`; devnet websocket supported, URL format not confirmed [10] |
+| **Ankr** | `rpc.ankr.com` (`/solana_devnet`, `/solana`) | **pq-accepted** | Public/Freemium: ≈1800 req/min; Freemium 200M API credits/month; HTTPS only. Devnet on free: not confirmed [11] | pay-as-you-go: $10 minimum deposit, $0.10 per 1M credits, Solana 500 credits per request, up to ≈4k req/s [11] | URL path only (`/<chain>/<token>`); header: not found [12] | Premium only [11]. Keeps ≈16 h of transaction history [13] |
+| **Solana public** | `api.devnet.solana.com` / `api.mainnet-beta.solana.com`, `api.mainnet.solana.com` | **pq-accepted** all | free: 100 req/10 s per IP, 40 req/10 s per IP for one method, 40 connections, 100 MB/30 s [14] | — | no key | yes (`slotSubscribe` answered on both, 2026-12-13); not on the cited page. "Not intended for production applications" [14] |
+| **Alchemy** | `solana-devnet.g.alchemy.com` / `solana-mainnet.g.alchemy.com`; websockets `solana-{devnet,mainnet}.streaming.alchemy.com` | **pq-refused** all four (handshake-failure alert; X25519 negotiated) | Free: 30M CU/month, 15 req/s [15] | pay-as-you-go: $0.50 per 1M CU, $0.45 after 300M [15] (the docs page says $0.525/M [16]: not settled) | URL path `/v2/<key>`, or header `Authorization: Bearer` [17] (examples are Ethereum; Solana not confirmed) | yes, on separate `streaming` hosts [18] |
+| Others (not asked; for the record) | Chainstack `solana-{devnet,mainnet}.core.chainstack.com`, GetBlock `go.getblock.io`, Shyft devnet `devnet-rpc.shyft.to` | **pq-refused** | — | — | — | — |
+| | dRPC `solana-devnet.drpc.org` / `solana.drpc.org`, Shyft mainnet `rpc.shyft.to` | pq-accepted | not researched | | | |
+
+Sources (read 2026-12-13): [1] https://www.helius.dev/pricing (its footer says last updated
+2025-01-20) · [2] https://www.helius.dev/docs/billing/plans.md · [3]
+https://www.helius.dev/docs/api-reference/authentication.md · [4]
+https://www.helius.dev/docs/rpc/websocket.md · [5] https://www.quicknode.com/docs/solana/endpoint-security
+· [6] https://www.quicknode.com/docs/solana/endpoints · [7] https://docs.triton.one/faq/billing-and-payments.md
+· [8] https://triton.one/pricing · [9] https://docs.triton.one/security/authentication.md · [10]
+https://docs.triton.one/solana/real-time-streaming/whirligig-websockets.md · [11]
+https://www.ankr.com/docs/rpc-service/service-plans/ · [12]
+https://www.ankr.com/docs/rpc-service/getting-started/basics-premium/ · [13]
+https://www.ankr.com/docs/rpc-service/chains/chains-api/solana/ · [14] https://solana.com/docs/references/clusters
+(read from its source, `apps/docs/content/docs/en/references/clusters.mdx` in
+github.com/solana-foundation/solana-com, because solana.com answered 429) · [15] https://www.alchemy.com/pricing
+· [16] https://www.alchemy.com/docs/reference/pricing-plans · [17]
+https://www.alchemy.com/docs/how-to-use-api-keys-in-http-headers.md · [18]
+https://www.alchemy.com/docs/reference/solana-subscription-api-endpoints
+
+**Recommendation.**
+
+- **Devnet, now: Helius** (`https://devnet.helius-rpc.com/?api-key=…`). PQ on devnet and mainnet,
+  free plan large enough for the testnet (10 req/s against the proxy's own per-IP limits), a
+  documented header option, websockets on the same host, and access rules in its dashboard
+  (allowed domains, IPs, CIDRs: https://www.helius.dev/docs/rpc/protect-your-keys.md). The public
+  `api.devnet.solana.com` is PQ too, but its 100 req/10 s per IP is shared by every caller behind
+  Vercel's egress addresses and it is "not intended for production"; it stays the fallback only.
+- **Mainnet, later: Helius** on a paid plan sized at launch (Developer, $49/month, is the floor),
+  so the integration, the key handling and the PQ check stay the same; **Triton One** as the
+  second provider for failover (PQ, `x-token` header, pay-as-you-go). Before mainnet, re-run the check
+  on the real endpoint hosts and move the key out of the URL into the provider's header
+  (`X-Api-Key` / `x-token`): TLS hides the URL on the wire either way, but a URL is more often
+  logged (open item: the app reads one URL today, `app/src/lib/server/env.ts`).
+- Not acceptable today: Alchemy (refuses the hybrid on every Solana host), Chainstack, GetBlock.
+
+The measured verdicts are from one network; the one that counts is the Vercel build log line
+`rpc=<host>:pq-accepted` (§3.5.1). A Vercel Function's outgoing TLS uses the same Node.js major,
+but Vercel says its outgoing rollout is still in progress **(unconfirmed for Functions)**.
+
+The MCP connector (`NIARA_RPC_URL`, default `https://api.devnet.solana.com`, pq-accepted) runs on
+the user's machine with the user's Node.js; its websocket confirmations use the same host.
 
 ### 3.6 On-chain (public by design)
 
@@ -150,7 +213,7 @@ integrity rests on ES256 and Ed25519 signatures (class S).
 | WebAuthn ES256 | the only passkey algorithm browsers and authenticators ship | follow W3C WebAuthn and FIDO Alliance work on post-quantum (e.g. ML-DSA in COSE, draft-ietf-cose-dilithium); no deployable standard confirmed **(unconfirmed)** | when authenticators ship it |
 | Solana Ed25519 | the chain's signature scheme | follow Solana's post-quantum work (e.g. Winternitz-signature vaults); no adopted standard confirmed **(unconfirmed)** | when the chain supports it |
 | Niara server signatures (future) | none yet besides HMAC | ML-DSA-65 + Ed25519 hybrid (FIPS 204) | first server-signed artifact |
-| TLS | browser → Vercel: X25519MLKEM768 by default since 2025-11-07 (§3.5); Vercel → Upstash: supported by Upstash and offered by Node.js 26, to be confirmed by the Vercel build log; Vercel → Alchemy devnet RPC: classical (refused the hybrid on 2026-12-13) | read the `[pq-tls-check] RESULT` line of the next production build (§3.5.1); for the RPC, a provider whose RPC hosts negotiate X25519MLKEM768, or Alchemy completing its migration | before mainnet |
+| TLS | browser → Vercel: X25519MLKEM768 by default since 2025-11-07 (§3.5); Vercel → Upstash: supported by Upstash and offered by Node.js 26, to be confirmed by the Vercel build log; Vercel → Alchemy devnet RPC: classical (refused the hybrid on 2026-12-13) | read the `[pq-tls-check] RESULT` line of the next production build (§3.5.1); RPC: switch `SOLANA_RPC_URL` to Helius devnet (§3.5.2, pq-accepted on 2026-12-13), then revoke the Alchemy key; Node.js pinned to 26.x so the TLS stack changes only by a commit (§3.5.3) | RPC: now (founder action, §3.5.2 steps); the rest before mainnet |
 
 ## 5. Algorithm ids (registry)
 

@@ -3,7 +3,8 @@
 // hybrid post-quantum key exchange X25519MLKEM768?
 //
 // For the hosts of KV_REST_API_URL (or UPSTASH_REDIS_REST_URL) and SOLANA_RPC_URL, plus any host given
-// as an argument, it opens three TLS 1.3 connections to port 443:
+// as an argument ("host" or "label=host", W7g: e.g. to compare RPC providers without any key), it
+// opens three TLS 1.3 connections to port 443:
 //   pq-only   offers ONLY X25519MLKEM768. Success proves both sides: this Node/OpenSSL can offer the
 //             group and the server accepts it (a server that does not would answer with a
 //             HelloRetryRequest for a group we did not offer, and the handshake fails).
@@ -33,6 +34,16 @@ function hostOf(value) {
   } catch {
     return null;
   }
+}
+
+/**
+ * An extra target from the command line (W7g): "host" or "label=host", e.g. "helius-devnet=devnet.helius-rpc.com".
+ * Only bare hostnames are accepted (letters, digits, dots, dashes): a URL is refused, so an API key that
+ * travels in a URL's path or query can never be passed in, let alone printed. Returns [label, host] or null.
+ */
+export function parseHostArg(arg) {
+  const m = /^(?:([a-z0-9][a-z0-9_-]{0,39})=)?([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)$/i.exec(String(arg));
+  return m ? [m[1] ?? "host", m[2].toLowerCase()] : null;
 }
 
 /** A short, safe description of a TLS error: its code and OpenSSL reason, nothing from the URL. */
@@ -95,9 +106,9 @@ async function main() {
   const rpc = hostOf(process.env.SOLANA_RPC_URL);
   targets.push(["kv", kv], ["rpc", rpc]);
   for (const arg of process.argv.slice(2)) {
-    // Extra hosts: a bare hostname only (letters, digits, dots, dashes).
-    if (/^[a-z0-9.-]+$/i.test(arg)) targets.push(["host", arg.toLowerCase()]);
-    else console.log(`[pq-tls-check] ignored an argument that is not a bare hostname`);
+    const t = parseHostArg(arg);
+    if (t) targets.push(t);
+    else console.log(`[pq-tls-check] ignored an argument that is not a bare hostname or label=hostname`);
   }
 
   console.log(`[pq-tls-check] node=${process.versions.node} openssl=${process.versions.openssl} vercel=${process.env.VERCEL ? `yes (${process.env.VERCEL_ENV ?? "?"}, region ${process.env.VERCEL_REGION ?? "?"})` : "no"}`);
@@ -119,4 +130,5 @@ async function main() {
   console.log(`[pq-tls-check] RESULT node=${process.versions.node} openssl=${process.versions.openssl} ${summary.join(" ")}`);
 }
 
-main().catch((e) => console.log(`[pq-tls-check] RESULT check-error ${why(e)}`)).finally(() => process.exit(0));
+// Run only as a script, so a unit test can import parseHostArg without opening connections.
+if (process.argv[1]?.endsWith("pq-tls-check.mjs")) main().catch((e) => console.log(`[pq-tls-check] RESULT check-error ${why(e)}`)).finally(() => process.exit(0));
