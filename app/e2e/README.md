@@ -26,6 +26,8 @@ the "Agent added" event in Activity (and not on other events), and on the receip
 `w6c-<engine>-<light|dark>-<desktop|mobile>-<what>.png`. `receipt-png.spec.ts` also draws the PNG receipt of a
 real devnet agent transfer (`test/fixtures/devnet-agent-transfer.json`) and checks the orb's pixels.
 
+`w6d.spec.ts` (W6d; Chromium, Firefox and WebKit, passkeys from `context.credentials`) runs with the browser locale pt-BR and the app in English, then in Portuguese, at phone (390) and desktop (1280) width: Activity holds only value movements and agent acts (no sparkle anywhere, no account event), Settings > Account history holds the account events newest first with their icons, the paying wallet's row and receipt say "Paid by your agent", the receiving wallet's say "@alias's agent" / "Agente da @alias" with the orb (receipt screen and PNG), the agent is renewed (same limits, later expiry) and shown as such, every date is in the app language and whole, and the agent's key is whole and monospace, exactly 2 lines at 320 px, 1 line at 1280. Screenshots go to `E2E_SHOTS` (default `~/niara-logs/e2e-local`) as `w6d-<engine>-<lang>-<size>-<what>.png`.
+
 `loans.spec.ts` (Niara Loans task B; Chromium, Firefox and WebKit) checks the honest `/loans` page and its
 header tab (`docs/lending-design.md`). Without a wallet: the page in English by default and in Portuguese with
 the `niara_lang` cookie (also in the server's HTML), "Under construction" / "Em construção", what the product

@@ -110,7 +110,8 @@ function policySource(wallet: PublicKey, agentKey: PublicKey, history: { signatu
   const policy = agentPda(wallet, agentKey).toBase58();
   return {
     asked: [] as string[],
-    async getSignaturesForAddress(address: PublicKey, o: { before?: string }) {
+    async getSignaturesForAddress(address: PublicKey, o: { before?: string; limit: number }) {
+      assert.ok(o.limit >= 1 && o.limit <= 25, "the app's RPC proxy refuses a limit above 25 (lib/rpc/allowlist.ts)");
       this.asked.push(`${address.toBase58()}<${o.before}`);
       assert.equal(address.toBase58(), policy, "the policy account's own history is read");
       return history.map((h) => ({ signature: h.signature, err: null }));
@@ -140,6 +141,26 @@ test("a limits update that only moves the expiry later is shown as renewed; any 
   const failing = { getSignaturesForAddress: async () => { throw new Error("rpc down"); } };
   assert.ok((await markRenewals([row(1_900_000_000)], wallet, failing as never))[0]!.type === "agentConfig", "an RPC error leaves the row as it was");
   assert.equal((await previousLimits(src as never, wallet, agentKey, "sig-now"))!.expiresAt, 1_800_000_000);
+});
+
+test("a busy agent: its own payments fill the first page, the previous limits are found on the next one", async () => {
+  const wallet = k();
+  const agentKey = k();
+  const pay = (i: number) => ({ signature: `pay-${i}`, kind: "pay" as const });
+  const pages = [Array.from({ length: 25 }, (_, i) => pay(i)), [{ signature: "older", kind: "update" as const }]];
+  const asked: (string | undefined)[] = [];
+  const src = {
+    async getSignaturesForAddress(_a: PublicKey, o: { before?: string; limit: number }) {
+      assert.ok(o.limit <= 25);
+      asked.push(o.before);
+      return (o.before === "sig-now" ? pages[0]! : pages[1]!).map((s) => ({ signature: s.signature, err: null }));
+    },
+    async getTransaction(signature: string) {
+      return signature === "older" ? executeTx(wallet, { kind: "updateAgentLimits", agent: agentKey, limits: limits(1_800_000_000) }) : fakeTx({ keys: [wallet] });
+    },
+  };
+  assert.equal((await previousLimits(src as never, wallet, agentKey, "sig-now"))!.expiresAt, 1_800_000_000);
+  assert.deepEqual(asked, ["sig-now", "pay-24"]);
 });
 
 test("a charges session closed (close_charge_session, no event) is an account event of the wallet it names", () => {
@@ -218,4 +239,58 @@ test("the receiving side is titled with the payer's payment key, else its short 
   assert.equal(pt.receipt.byAgent, "Pago pelo seu agente");
   assert.equal(en.activity.paidByAgent, "Paid by your agent");
   assert.equal(pt.activity.paidByAgent, "Pago pelo seu agente");
+});
+
+// ---- the PNG: the layout carries the orb and the right label on each side
+
+test("the receipt PNG draws the orb on both sides: 'Paid by your agent' for the payer, the '@alias's agent' title and 'Paid by an AI agent' for the payee", async () => {
+  const { layoutReceipt } = await import("../src/lib/receipt-image.ts");
+  const { TESTNET_MARK } = await import("../src/lib/receipt.ts");
+  const payer = k();
+  const me = k();
+  const book: NameBook = { contacts: [], paymentKeys: new Map([[payer.toBase58(), "maria.silva"]]) };
+  const row = (type: "received" | "agent") =>
+    ({ signature: "s".repeat(88), time: 1_800_000_000, ok: true, type, mint, amount: 1_000_000n, counterparty: payer, reference: k(), agent: k() }) as TransferItem;
+  for (const lang of ["en", "pt"] as const) {
+    const d = lang === "en" ? en : pt;
+    const texts = (side: "received" | "agent") => {
+      const layout = layoutReceipt(buildReceipt(row(side), ctx(me, book, lang)), { ...d.receipt, testnetMark: TESTNET_MARK });
+      return { texts: layout.ops.flatMap((o) => (o.op === "text" ? [o.text] : [])), orbs: layout.ops.filter((o) => o.op === "orb").length };
+    };
+    const payee = texts("received");
+    assert.equal(payee.orbs, 1, `${lang}: the orb on the receiving side`);
+    assert.ok(payee.texts.includes(d.activity.agentOf("@maria.silva")), `${lang}: the title`);
+    assert.ok(payee.texts.includes(d.receipt.byAgentOther) && !payee.texts.includes(d.receipt.byAgent));
+    const own = texts("agent");
+    assert.equal(own.orbs, 1, `${lang}: the orb on the paying side`);
+    assert.ok(own.texts.includes(d.receipt.byAgent) && !own.texts.includes(d.receipt.byAgentOther));
+    assert.ok(own.texts.includes("@maria.silva"), "the counterparty as today");
+    // The date is whole, in the app's language, never cut.
+    const when = buildReceipt(row("agent"), ctx(me, book, lang)).when;
+    assert.ok(own.texts.includes(when) && !when.includes("…"));
+  }
+});
+
+test("Account history reads the wallet's own signatures in pages the RPC proxy accepts, and keeps only account events, newest first", async () => {
+  const { fetchAccountHistory } = await import("../src/lib/activity.ts");
+  const wallet = k();
+  const ownerAction = (kind: (typeof ACTION_KINDS)[number]) => withEvent(fakeTx({ keys: [wallet] }), OWNER_ACTION(wallet, kind));
+  const transfer = withEvent(fakeTx({ keys: [wallet] }), cat(DISC.ownerTransfer, wallet.toBytes(), mint.toBytes(), k().toBytes(), u64(1n), k().toBytes()));
+  const txs: Record<string, ReturnType<typeof fakeTx>> = { s0: ownerAction("setPolicy"), s1: transfer, s2: ownerAction("addPasskey") };
+  const names = Object.keys(txs);
+  const asked: { limit: number; before?: string }[] = [];
+  const src = {
+    async getSignaturesForAddress(_a: PublicKey, o: { limit: number; before?: string }) {
+      assert.ok(o.limit <= 25, "the app's RPC proxy refuses a limit above 25");
+      asked.push(o);
+      const rest = o.before ? names.slice(names.indexOf(o.before) + 1) : names;
+      return rest.slice(0, o.limit).map((signature) => ({ signature, err: null }));
+    },
+    async getTransaction(signature: string) {
+      return txs[signature]!;
+    },
+  };
+  const rows = await fetchAccountHistory(wallet, 50, src as never);
+  assert.deepEqual(rows.map((r) => r.type === "action" && r.kind), ["setPolicy", "addPasskey"], "a transfer is not an account event; newest first");
+  assert.equal(asked[0]!.limit, 25);
 });

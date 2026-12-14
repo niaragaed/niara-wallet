@@ -81,13 +81,24 @@ export function isRenewal(previous: AgentLimitsData | null, current: AgentLimits
  * agent on its policy account (the account's own history, a few calls and only for update rows).
  */
 export async function previousLimits(c: Connection, wallet: PublicKey, agent: PublicKey, signature: string): Promise<AgentLimitsData | null> {
-  const sigs = await c.getSignaturesForAddress(agentPda(wallet, agent), { before: signature, limit: 30 });
-  for (const s of sigs) {
-    if (s.err) continue;
-    const tx = await c.getTransaction(s.signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
-    if (!tx || tx.meta?.err) continue;
-    const found = agentActionsOf(tx).find((a) => a.agent.equals(agent) && a.limits);
-    if (found?.limits) return found.limits;
+  const policy = agentPda(wallet, agent);
+  let before = signature;
+  // The app's RPC proxy allows at most 25 signatures per call (lib/rpc/allowlist.ts); a busy agent's own
+  // payments sit between its updates, so look back a few pages.
+  for (let page = 0; page < PREVIOUS_PAGES; page++) {
+    const sigs = await c.getSignaturesForAddress(policy, { before, limit: PAGE });
+    for (const s of sigs) {
+      if (s.err) continue;
+      const tx = await c.getTransaction(s.signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
+      if (!tx || tx.meta?.err) continue;
+      const found = agentActionsOf(tx).find((a) => a.agent.equals(agent) && a.limits);
+      if (found?.limits) return found.limits;
+    }
+    if (sigs.length < PAGE) break;
+    before = sigs[sigs.length - 1]!.signature;
   }
   return null;
 }
+
+const PAGE = 25;
+const PREVIOUS_PAGES = 3;

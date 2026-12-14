@@ -15,10 +15,11 @@ import { normalizeHandle, type AgentLimits } from "@/lib/niara";
 import { NeedsApproval, runOwnerAction } from "@/lib/owner";
 import { formatUnits, toBaseUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
+import { formatWhen } from "@/lib/display-name";
 import { useI18n } from "./providers";
 import { CosignPanel } from "./share";
 import { NiaOrb, NiaOrbLarge } from "./icons/NiaOrb";
-import { Button, Card, Field, Input, Mono, Notice, PageTitle, TextArea, TxLink, short } from "./ui";
+import { Button, Card, Field, Input, Mono, Notice, PageTitle, SplitKey, TextArea, TxLink, short } from "./ui";
 
 /** The program allows 8; the app offers 4 so the owner transaction stays under 1232 bytes. */
 export const MAX_UI_RECIPIENTS = 4;
@@ -150,7 +151,7 @@ export function AgentsScreen({ session }: { session: Session }) {
     const d = decimals.get(mint.toBase58());
     return d === undefined ? "…" : formatAsset(v, d, mint, lang);
   };
-  const date = (sec: bigint) => new Date(Number(sec) * 1000).toLocaleString(lang === "pt" ? "pt-BR" : "en-US");
+  const date = (sec: bigint) => formatWhen(sec, lang);
 
   function edit(a: AgentEntry) {
     const m = a.policy.mints[0]!;
@@ -375,7 +376,7 @@ export function AgentsScreen({ session }: { session: Session }) {
                           “{names.get(p.agent.toBase58())}” <span className="text-xs font-normal text-text-muted">({t.agents.yourLabel})</span>
                         </span>
                       ) : null}
-                      <Mono className="text-sm">{p.agent.toBase58()}</Mono>
+                      <SplitKey value={p.agent.toBase58()} data-testid="agent-address" />
                     </span>
                     <span className={`text-xs font-semibold uppercase ${tone}`}>{t.agents.status[status]}</span>
                   </div>

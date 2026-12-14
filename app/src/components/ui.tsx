@@ -109,6 +109,22 @@ export function CopyButton({ value, label }: { value: string; label?: string }) 
   );
 }
 
+/**
+ * A long key in monospace, complete and copyable whole (no ellipsis, no character added to the text):
+ * on one line where it fits, otherwise in exactly 2 lines, broken in the middle (the only break
+ * opportunity is the <wbr> between the halves, so it can never wrap into 3 lines).
+ */
+export function SplitKey({ value, className = "", ...rest }: { value: string; className?: string } & Omit<HTMLAttributes<HTMLSpanElement>, "children">) {
+  const mid = Math.ceil(value.length / 2);
+  return (
+    <Mono {...rest} className={`min-w-0 max-w-full text-xs sm:text-sm [overflow-wrap:normal] [word-break:normal] ${className}`}>
+      {value.slice(0, mid)}
+      <wbr />
+      {value.slice(mid)}
+    </Mono>
+  );
+}
+
 export function Mono({ children, className = "", ...rest }: HTMLAttributes<HTMLSpanElement>) {
   return (
     <span {...rest} className={`font-mono tabular-nums text-text-primary ${className}`}>

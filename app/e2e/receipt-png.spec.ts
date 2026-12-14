@@ -105,7 +105,8 @@ test("the receipt PNG of a real devnet agent transfer shows the Nia-Orb in a rea
     lang: "en",
     you: "You",
     unknown: "Unknown sender",
-    locale: "en-US",
+    agentOf: en.activity.agentOf,
+    timeZone: "UTC",
   });
   expect(receipt.byAgent).toBe(true);
   const layout = layoutReceipt(receipt, { ...en.receipt, testnetMark: TESTNET_MARK });

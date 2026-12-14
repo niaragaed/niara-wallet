@@ -218,14 +218,22 @@ export async function markRenewals(items: ActivityItem[], wallet: PublicKey, c: 
  * creation), newest first, for Settings > Account history. Read from the wallet's own signatures only:
  * these events never touch a token account.
  */
-export async function fetchAccountHistory(wallet: PublicKey, limit = 40, c: Connection = connection()): Promise<Extract<ActivityItem, { type: "action" | "created" }>[]> {
-  const sigs = await c.getSignaturesForAddress(wallet, { limit });
+export async function fetchAccountHistory(wallet: PublicKey, max = 50, c: Connection = connection()): Promise<Extract<ActivityItem, { type: "action" | "created" }>[]> {
   const out: Extract<ActivityItem, { type: "action" | "created" }>[] = [];
-  for (const s of sigs) {
-    if (s.err) continue;
-    const tx = await c.getTransaction(s.signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
-    if (!tx || tx.meta?.err) continue;
-    for (const i of describeTransaction(tx, s.signature, wallet, [])) if (i.type === "action" || i.type === "created") out.push(i);
+  let before: string | undefined;
+  // The app's RPC proxy allows at most 25 signatures per call (lib/rpc/allowlist.ts): read pages of 25.
+  for (let read = 0; read < max; read += SIGNATURE_PAGE) {
+    const sigs = await c.getSignaturesForAddress(wallet, { limit: SIGNATURE_PAGE, ...(before ? { before } : {}) });
+    for (const s of sigs) {
+      if (s.err) continue;
+      const tx = await c.getTransaction(s.signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
+      if (!tx || tx.meta?.err) continue;
+      for (const i of describeTransaction(tx, s.signature, wallet, [])) if (i.type === "action" || i.type === "created") out.push(i);
+    }
+    if (sigs.length < SIGNATURE_PAGE) break;
+    before = sigs[sigs.length - 1]!.signature;
   }
   return out;
 }
+
+const SIGNATURE_PAGE = 25;

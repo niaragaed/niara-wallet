@@ -23,9 +23,9 @@ import { SetupBanner } from "./policy";
 import { AllowanceRenewalBanner } from "./TradingAllowanceScreen";
 import { Button, Card, CopyButton, Mono, Notice, TxLink } from "./ui";
 
-/** Activity on Home: value movements and agent acts only (account events are in Settings), newest 15 of the last 25 transactions. */
+/** Activity on Home: value movements and agent acts only (account events are in Settings), newest 15 of the last 20 transactions. */
 async function homeActivity(wallet: PublicKey, accounts: PublicKey[]): Promise<ActivityItem[]> {
-  return (await fetchActivity(wallet, accounts, 25)).filter(isActivityRow).slice(0, 15);
+  return (await fetchActivity(wallet, accounts, 20)).filter(isActivityRow).slice(0, 15);
 }
 
 export function HomeScreen({ session }: { session: Session }) {

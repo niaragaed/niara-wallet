@@ -165,12 +165,12 @@ test("the Nia-Orb marks Agents, agent transfers, agent events and their receipt;
   expect((await rowOrb.boundingBox())!.width).toBeGreaterThanOrEqual(28);
   // its own colors: the cream of the orb's shell, not the red of a sent transfer
   await expect(transfer.locator(".text-negative svg")).toHaveCount(0);
-  const added = pa.locator("[data-testid=activity-item][data-type=action]").filter({ hasText: "Agent added" });
+  const added = pa.locator("[data-testid=activity-item][data-type=agentConfig]").filter({ hasText: "Agent created" });
   await expect(added).toHaveCount(1);
   await expect(added.getByTestId("activity-agent")).toBeVisible();
   expect((await added.getByTestId("activity-agent").boundingBox())!.width).toBeGreaterThanOrEqual(28);
-  const unrelated = pa.locator("[data-testid=activity-item][data-type=action]").filter({ hasNotText: "Agent" });
-  for (const row of await unrelated.all()) await expect(row.getByTestId("activity-agent")).toHaveCount(0);
+  // W6d: account events (Payment key registered, Wallet created, ...) are not in Activity at all.
+  await expect(pa.locator("[data-testid=activity-item][data-type=action], [data-testid=activity-item][data-type=created]")).toHaveCount(0);
   await expect(pa.locator("[data-testid=activity-item][data-type=sent], [data-testid=activity-item][data-type=received]").getByTestId("activity-agent")).toHaveCount(0);
   await noRobot(pa, "/ with activity");
   const activity = pa.locator("section", { has: pa.getByTestId("refresh") });
