@@ -6,6 +6,8 @@ A smart wallet on Solana where the account is an on-chain program account (a PDA
 
 Built for the Solana Brasil + Dev3pack hackathon (Nov 27-29, 2026).
 
+Who the product is for, how the Nia-Orb serves lay users, the testnet-only simulation agents and the Activity rules: [docs/product-principles.md](docs/product-principles.md).
+
 ## Live demo (devnet)
 
 - Web app: https://wallet.niaraglobal.com
@@ -191,7 +193,7 @@ client/                  TypeScript helpers: PDAs, action encoding, instruction 
 app/                     Next.js web app and relayer (devnet), see app/README.md
 mcp/                     MCP server niara-agent, see mcp/README.md
 scripts/                 build and test wrappers, init-config.ts, create-test-mints.ts (the app's faucet top-up is app/scripts/fund-faucet.ts), payload_vectors.py
-docs/                    technical-reference.md (program, threat model, connector), devnet-deploy.md
+docs/                    technical-reference.md (program, threat model, connector), devnet-deploy.md, product-principles.md
 ```
 
 To run the tests, see [Run it locally](#run-it-locally): `bash scripts/test.sh all` for the program, `npm test` in the repository root, `app/` and `mcp/` for the TypeScript tests. The signed-payload hash is pinned by vectors shared by the Rust tests, the TypeScript client and an independent Python script (`python3 scripts/payload_vectors.py`).
