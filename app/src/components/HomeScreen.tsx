@@ -6,13 +6,14 @@ import { Droplets, RefreshCw } from "lucide-react";
 import { SOL_DECIMALS, explorerAddress } from "@/lib/config";
 import { chargeCurrencies, defaultCurrency, formatMoney, type CurrencyCode } from "@/lib/currencies";
 import { aliasesOf, fetchBalances, invalidateChainCache, requestFaucet, type Balances } from "@/lib/chain";
+import type { PublicKey } from "@solana/web3.js";
 import { fetchActivity, type ActivityItem } from "@/lib/activity";
 import { errorText, isRpcBusy } from "@/lib/error-text";
 import { backoffDelay } from "@/lib/rpc/backoff";
 import { pollDelay, startPolling } from "@/lib/rpc/poll";
 import { WALLET_CHANGED_EVENT, balanceFingerprint, balancesBeforeLastChange, lastSeenBalances, lastWalletChangeAt, refreshUntilChanged } from "@/lib/rpc/refresh";
 import { formatUnits } from "@/lib/units";
-import type { Decimals } from "@/lib/activity-view";
+import { isActivityRow, type Decimals } from "@/lib/activity-view";
 import type { AliasAccount } from "@/lib/accounts";
 import type { Session } from "@/lib/session";
 import { useI18n } from "./providers";
@@ -21,6 +22,11 @@ import { LegacyAliasPanel } from "./AliasWarning";
 import { SetupBanner } from "./policy";
 import { AllowanceRenewalBanner } from "./TradingAllowanceScreen";
 import { Button, Card, CopyButton, Mono, Notice, TxLink } from "./ui";
+
+/** Activity on Home: value movements and agent acts only (account events are in Settings), newest 15 of the last 25 transactions. */
+async function homeActivity(wallet: PublicKey, accounts: PublicKey[]): Promise<ActivityItem[]> {
+  return (await fetchActivity(wallet, accounts, 25)).filter(isActivityRow).slice(0, 15);
+}
 
 export function HomeScreen({ session }: { session: Session }) {
   const { t, lang } = useI18n();
@@ -44,7 +50,7 @@ export function HomeScreen({ session }: { session: Session }) {
 
   const fetchHome = useCallback(async () => {
     const b = await fetchBalances(session.wallet);
-    const [a, act] = await Promise.all([aliasesOf(session.wallet).catch(() => []), fetchActivity(session.wallet, b.tokens.map((x) => x.account))]);
+    const [a, act] = await Promise.all([aliasesOf(session.wallet).catch(() => []), homeActivity(session.wallet, b.tokens.map((x) => x.account))]);
     return { b, a, act };
   }, [session.wallet]);
 
@@ -101,7 +107,7 @@ export function HomeScreen({ session }: { session: Session }) {
         );
         if (!alive.current) return;
         showBalances(r.value);
-        const act = await fetchActivity(session.wallet, r.value.tokens.map((x) => x.account));
+        const act = await homeActivity(session.wallet, r.value.tokens.map((x) => x.account));
         if (!alive.current) return;
         setActivity(act);
         setUpdating(!r.changed);

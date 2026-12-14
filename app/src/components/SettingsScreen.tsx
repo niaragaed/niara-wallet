@@ -22,7 +22,9 @@ import { MAX_PASSKEYS, type WalletAction } from "@/lib/niara";
 import { NeedsApproval, prepareRemoval, runOwnerAction } from "@/lib/owner";
 import { rotateAfterRemoval } from "@/lib/contacts-client";
 import type { Session } from "@/lib/session";
+import { formatWhen } from "@/lib/display-name";
 import { useI18n } from "./providers";
+import { AccountHistory } from "./AccountHistory";
 import { PolicyForm, SetupBanner, type SetPolicy } from "./policy";
 import { CosignPanel, ShareLink } from "./share";
 import { Button, Card, Mono, Notice, PageTitle, TxLink, buttonClass, short } from "./ui";
@@ -40,7 +42,7 @@ export function SettingsScreen({ session }: { session: Session }) {
   const [contactsRotation, setContactsRotation] = useState<"rotated" | "deferred" | "none" | null>(null);
   /** The on-chain device history (spec §7): devices removed from the wallet, with when. */
   const [history, setHistory] = useState<DeviceHistoryEntry[] | null>(null);
-  const date = (sec: number) => new Date(sec * 1000).toLocaleString(lang === "pt" ? "pt-BR" : "en-US");
+  const date = (sec: number) => formatWhen(sec, lang);
 
   const apply = useCallback(
     (w: WalletAccount | null) => {
@@ -216,6 +218,8 @@ export function SettingsScreen({ session }: { session: Session }) {
           {t.allowance.open}
         </Link>
       </Card>
+
+      <AccountHistory key={version} wallet={session.wallet} />
     </div>
   );
 }

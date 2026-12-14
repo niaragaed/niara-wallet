@@ -23,6 +23,7 @@ import { ChargesApiError, createCharge, fetchAgentNames, fetchCharges, openCharg
 import { errorText } from "@/lib/error-text";
 import { startPolling } from "@/lib/rpc/poll";
 import type { Session } from "@/lib/session";
+import { formatWhen } from "@/lib/display-name";
 import { useI18n } from "./providers";
 import { Button, Card, CopyButton, Mono, Notice, PageTitle, TxLink, short } from "./ui";
 import { ReceiveTabs } from "./ReceiveTabs";
@@ -203,7 +204,7 @@ export function ChargesScreen({ session }: { session: Session }) {
     const currency = currencyOfMint(s.mint);
     return currency && decimals !== null ? formatMoney(s.amount, decimals, currency, lang) : t.charges.notAccepted;
   };
-  const date = (sec: number) => new Date(sec * 1000).toLocaleString(lang === "pt" ? "pt-BR" : "en-US");
+  const date = (sec: number) => formatWhen(sec, lang);
 
   return (
     <div className="mx-auto max-w-2xl space-y-6">

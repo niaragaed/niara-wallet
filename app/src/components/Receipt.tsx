@@ -8,7 +8,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { PublicKey } from "@solana/web3.js";
 import { Share2, X } from "lucide-react";
-import { byAgent, isOutgoing, paymentKeyOf, type Decimals, type TransferItem } from "@/lib/activity-view";
+import { isOutgoing, paymentKeyOf, type Decimals, type TransferItem } from "@/lib/activity-view";
 import { aliasesOf } from "@/lib/chain";
 import type { NameBook } from "@/lib/display-name";
 import { buildReceipt, TESTNET_MARK } from "@/lib/receipt";
@@ -56,7 +56,7 @@ export function ReceiptDialog({
 
   const known: NameBook =
     looked && looked.key && address === looked.address ? { contacts: book.contacts, paymentKeys: new Map(book.paymentKeys).set(looked.address, looked.key) } : book;
-  const receipt = buildReceipt(item, { wallet, ownKey, book: known, decimals, lang, you: t.receipt.you, unknown: t.activity.unknownSender });
+  const receipt = buildReceipt(item, { wallet, ownKey, book: known, decimals, lang, you: t.receipt.you, unknown: t.activity.unknownSender, agentOf: t.activity.agentOf });
 
   useEffect(() => {
     closeRef.current?.focus();
@@ -134,10 +134,10 @@ export function ReceiptDialog({
                 {receipt.counterpartyName}
               </p>
             ) : null}
-            {byAgent(item) ? (
-              <p className="mt-1 flex items-center gap-2 text-sm text-text-secondary" data-testid="receipt-agent">
+            {receipt.agentSide ? (
+              <p className="mt-1 flex items-center gap-2 text-sm text-text-secondary" data-testid="receipt-agent" data-side={receipt.agentSide}>
                 <NiaOrb title={t.activity.agent} className="h-9 w-9" data-testid="receipt-agent-orb" />
-                {t.receipt.byAgent}
+                {receipt.agentSide === "payee" ? t.receipt.byAgentOther : t.receipt.byAgent}
               </p>
             ) : null}
           </div>

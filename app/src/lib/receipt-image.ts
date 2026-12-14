@@ -12,6 +12,8 @@ export interface ReceiptLabels {
   sent: string;
   received: string;
   byAgent: string;
+  /** Under money another wallet's agent paid. */
+  byAgentOther: string;
   from: string;
   to: string;
   date: string;
@@ -71,13 +73,13 @@ export function layoutReceipt(r: ReceiptData, labels: ReceiptLabels): ReceiptLay
   ops.push({ op: "text", text: clip(r.amount, 26), x: 40, y, font: `700 44px ${SANS}`, fill: r.direction === "sent" ? NEGATIVE : POSITIVE });
   y += 46;
   if (r.counterpartyName) {
-    ops.push({ op: "text", text: clip(r.counterpartyName, 40), x: 40, y, font: `600 26px ${SANS}`, fill: INK });
+    ops.push({ op: "text", text: clip(r.counterpartyName, 44), x: 40, y, font: `600 26px ${SANS}`, fill: INK });
     y += 40;
   }
   if (r.byAgent) {
     // The Nia-Orb in its own colors at a size where the face reads, then the label beside it.
     ops.push({ op: "orb", svg: NIA_ORB_ICON_SVG, x: 40, y: y - 20, size: 44 });
-    ops.push({ op: "text", text: labels.byAgent, x: 96, y: y + 8, font: `500 18px ${SANS}`, fill: MUTED });
+    ops.push({ op: "text", text: r.agentSide === "payee" ? labels.byAgentOther : labels.byAgent, x: 96, y: y + 8, font: `500 18px ${SANS}`, fill: MUTED });
     y += 50;
   }
   y += 14;

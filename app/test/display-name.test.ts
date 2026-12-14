@@ -1,6 +1,7 @@
 // W6 task 4: the counterparty's display name is the contact's nickname, else the payment key, else the short address.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { Keypair } from "@solana/web3.js";
 import { EMPTY_BOOK, displayName, formatWhen, shortAddress, type NameBook } from "../src/lib/display-name.ts";
 
@@ -36,10 +37,19 @@ test("an unknown counterparty has no name (the caller words it)", () => {
   assert.deepEqual(displayName(undefined, book), { text: "", source: "unknown" });
 });
 
-test("date and time follow the given locale, empty when there is no time", () => {
+test("date and time follow the app's language (not the browser's), whole, empty when there is no time", () => {
   const t = Date.UTC(2026, 11, 7, 17, 5) / 1000;
-  assert.match(formatWhen(t, "en-US"), /Dec 7, 2026/);
-  assert.match(formatWhen(t, "pt-BR"), /7 de dez\. de 2026/);
-  assert.notEqual(formatWhen(t, "en-US"), formatWhen(t, "pt-BR"));
-  assert.equal(formatWhen(null, "en-US"), "");
+  assert.equal(formatWhen(t, "en", "UTC"), "Dec 7, 2026, 5:05 PM");
+  assert.equal(formatWhen(t, "pt", "UTC").replace(/\u202f/g, " "), "7 de dez. de 2026, 17:05");
+  assert.equal(formatWhen(t, "pt", "America/Sao_Paulo"), "7 de dez. de 2026, 14:05");
+  assert.equal(formatWhen(BigInt(t), "en", "UTC"), formatWhen(t, "en", "UTC"), "a bigint (an on-chain i64) works too");
+  assert.equal(formatWhen(null, "en"), "");
+  for (const lang of ["en", "pt"] as const) assert.doesNotMatch(formatWhen(t, lang, "UTC"), /…|\.\.\./, "never cut with an ellipsis");
+});
+
+test("no component formats a date with the browser's locale or its own locale string", () => {
+  for (const f of readdirSync(new URL("../src/components/", import.meta.url)).filter((x) => x.endsWith(".tsx"))) {
+    const src = readFileSync(new URL(`../src/components/${f}`, import.meta.url), "utf8");
+    assert.doesNotMatch(src, /toLocale(Date|Time)?String|new Intl\.DateTimeFormat/, f);
+  }
 });

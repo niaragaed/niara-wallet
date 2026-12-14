@@ -21,6 +21,7 @@ import { PROGRAM_ID, agentPda } from "@/lib/niara";
 import { NeedsApproval, OwnerActionError, prepareOwnerAction, runOwnerAction, tokenTransferPlan, type PreparedOwnerAction } from "@/lib/owner";
 import type { Session } from "@/lib/session";
 import type { PublicKey } from "@solana/web3.js";
+import { formatWhen } from "@/lib/display-name";
 import { useI18n } from "./providers";
 import { NiaOrb } from "./icons/NiaOrb";
 import { CosignPanel, ShareLink } from "./share";
@@ -120,7 +121,7 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
     };
   }, [proposal, session, planRound, t]);
 
-  const date = (sec: bigint) => new Date(Number(sec) * 1000).toLocaleString(lang === "pt" ? "pt-BR" : "en-US");
+  const date = (sec: bigint) => formatWhen(sec, lang);
 
   async function approve() {
     if (!proposal) return;

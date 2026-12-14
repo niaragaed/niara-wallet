@@ -30,6 +30,7 @@ export const DISC = {
   ixCreateCharge: fromHex("5e02235210589950"),
   ixRevokeCharge: fromHex("a11757118feee809"),
   ixPayCharge: fromHex("0b82c0d2f57fad34"),
+  ixCloseChargeSession: fromHex("329b703e73a2427a"),
   /** Anchor's EVENT_IX_TAG_LE: prefix of event-CPI instruction data. */
   eventIxTag: fromHex("e445a52e51cb9a1d"),
 } as const;

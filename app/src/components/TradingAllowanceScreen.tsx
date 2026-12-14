@@ -30,6 +30,7 @@ import {
   tradingAllowances,
 } from "@/lib/trading-allowance";
 import { toBaseUnits } from "@/lib/units";
+import { formatWhen } from "@/lib/display-name";
 import { useI18n } from "./providers";
 import { CosignPanel } from "./share";
 import { Button, Card, Field, Input, Mono, Notice, PageTitle, TxLink, short } from "./ui";
@@ -70,7 +71,7 @@ export function AllowanceRenewalBanner({ session }: { session: Session }) {
     };
   }, [session.wallet]);
   if (due.length === 0) return null;
-  const date = (sec: number) => new Date(sec * 1000).toLocaleString(lang === "pt" ? "pt-BR" : "en-US");
+  const date = (sec: number) => formatWhen(sec, lang);
   return (
     <Notice kind="warning">
       <span className="block space-y-1" data-testid="allowance-renew-banner">
@@ -105,7 +106,7 @@ export function TradingAllowanceScreen({ session, fragment }: { session: Session
   const [done, setDone] = useState<{ text: string; sig: string } | null>(null);
   const [pending, setPending] = useState<NeedsApproval | null>(null);
   const [openedAt] = useState(nowSec);
-  const date = (sec: number) => new Date(sec * 1000).toLocaleString(lang === "pt" ? "pt-BR" : "en-US");
+  const date = (sec: number) => formatWhen(sec, lang);
 
   const refresh = useCallback(async () => {
     const r = await load(session.wallet);

@@ -1,17 +1,21 @@
 "use client";
 
-// The activity list on Home. A transfer row shows who the other side is (the contact's nickname, else
-// the payment key, else the short address: lib/display-name.ts), the date and time in the user's
-// locale, and the amount with its sign and colour (+ received, − sent). Direction is shown by the
-// arrow icon, never by a word. A transfer an AI agent executed carries the Nia-Orb instead of the
-// arrow. System events (charges session opened, agent limits updated, ...) keep their descriptive
-// titles.
+// The activity list on Home: movements of value (money sent or received by the user or by an agent,
+// tokenized assets, currency exchange) and agent acts (an agent created, its limits changed, renewed
+// or revoked). Account events (passkeys, approval policy, payment keys, charges sessions) are not
+// listed here: they live in Settings > Account history (components/AccountHistory.tsx).
+// A transfer row shows who the other side is (the contact's nickname, else the payment key, else the
+// short address: lib/display-name.ts), the date and time in the APP's language (whole, wrapped when
+// narrow, never cut), and the amount with its sign and colour (+ received, − sent). Direction is shown
+// by the arrow icon, never by a word. Every agent act wears the Nia-Orb instead of the arrow: money the
+// user's own agent paid (with "Paid by your agent"), money another wallet's agent paid the user (titled
+// "@alias's agent"), and the agent's configuration.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownLeft, ArrowUpRight, Sparkles } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { aliasesOf } from "@/lib/chain";
 import type { ActivityItem } from "@/lib/activity";
-import { amountText, byAgent, isAgentRelated, isOutgoing, isTransfer, signOf, type Decimals, type TransferItem } from "@/lib/activity-view";
+import { agentPayerTitle, amountText, byAgent, isActivityRow, isAgentConfig, isOutgoing, isTransfer, receivedFromAgent, signOf, type Decimals, type TransferItem } from "@/lib/activity-view";
 import { EMPTY_BOOK, displayName, formatWhen, type NameBook } from "@/lib/display-name";
 import type { ContactFields } from "@/lib/contacts";
 import type { Session } from "@/lib/session";
@@ -54,32 +58,29 @@ export function useNameBook(synced: readonly ContactFields[] | null, items: read
 
 export function ActivityRow({ item, decimals, book, onOpen }: { item: ActivityItem; decimals: Decimals; book: NameBook; onOpen?: (item: TransferItem, trigger: HTMLElement) => void }) {
   const { t, lang } = useI18n();
-  const when = formatWhen(item.time);
+  const when = formatWhen(item.time, lang);
   if (!isTransfer(item)) {
-    // A system event: its descriptive title, with the date and time.
-    const title = item.type === "action" ? t.activity.actions[item.kind] : t.activity.created;
+    // An agent act (its configuration): the Nia-Orb, a descriptive title and the date.
+    if (!isAgentConfig(item)) return null;
     return (
-      <li className="flex items-center gap-3 border-b border-border/60 py-3 last:border-0" data-testid="activity-item" data-type={item.type}>
-        {isAgentRelated(item) ? (
-          <span className="flex h-10 w-10 shrink-0 items-center justify-center">
-            <NiaOrb title={t.activity.agent} className="h-9 w-9" data-testid="activity-agent" />
-          </span>
-        ) : (
-          <span className="flex h-10 w-10 shrink-0 items-center justify-center">
-            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-bg-elevated">
-              <Sparkles className="h-4 w-4 text-accent-violet" aria-hidden="true" />
-            </span>
-          </span>
-        )}
+      <li className="flex items-center gap-3 border-b border-border/60 py-3 last:border-0" data-testid="activity-item" data-type={item.type} data-kind={item.kind}>
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center">
+          <NiaOrb title={t.activity.agent} className="h-9 w-9" data-testid="activity-agent" />
+        </span>
         <div className="min-w-0 flex-1">
-          <p className="text-sm text-text-primary">{title}</p>
-          <p className="truncate text-xs text-text-muted">{when}</p>
+          <p className="text-sm text-text-primary" data-testid="activity-name">
+            {t.activity.agentConfig[item.kind]}
+          </p>
+          <p className="text-xs text-text-muted" data-testid="activity-when">
+            {when}
+          </p>
         </div>
       </li>
     );
   }
   const out = isOutgoing(item);
-  const name = item.counterparty ? displayName(item.counterparty.toBase58(), book).text : t.activity.unknownSender;
+  const payer = item.counterparty?.toBase58();
+  const name = !payer ? t.activity.unknownSender : receivedFromAgent(item) ? agentPayerTitle(payer, book, t.activity.agentOf) : displayName(payer, book).text;
   const amount = amountText(item.mint, item.amount, decimals, lang);
   const tone = out ? "text-negative" : "text-positive";
   const direction = out ? t.activity.sent : t.activity.received;
@@ -108,7 +109,12 @@ export function ActivityRow({ item, decimals, book, onOpen }: { item: ActivityIt
         <p className="truncate text-sm text-text-primary" data-testid="activity-name">
           {name}
         </p>
-        <p className="truncate text-xs text-text-muted" data-testid="activity-when">
+        {item.type !== "received" && byAgent(item) ? (
+          <p className="text-xs text-text-secondary" data-testid="activity-paid-by-agent">
+            {t.activity.paidByAgent}
+          </p>
+        ) : null}
+        <p className="text-xs text-text-muted" data-testid="activity-when">
           {when}
         </p>
       </div>
@@ -135,7 +141,7 @@ export function ActivityList({ items, decimals, session, ownKey }: { items: read
   return (
     <>
       <ul>
-        {items.map((item, i) => (
+        {items.filter(isActivityRow).map((item, i) => (
           <ActivityRow
             key={`${item.signature}-${i}`}
             item={item}

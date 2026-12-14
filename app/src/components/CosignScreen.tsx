@@ -23,6 +23,7 @@ import { settlementAuthority, type WalletAction } from "@/lib/niara";
 import type { Session } from "@/lib/session";
 import Link from "next/link";
 import { usePendingSetup } from "@/lib/setup";
+import { formatWhen } from "@/lib/display-name";
 import { useI18n } from "./providers";
 import { CosignPanel } from "./share";
 import { Button, Card, Mono, Notice, PageTitle, Row, TxLink, short } from "./ui";
@@ -71,7 +72,7 @@ export function ActionDetails({ action, wallet, mint }: { action: WalletAction; 
     const i = wallet?.passkeys.findIndex((p) => equalBytes(p.pubkey, pubkey)) ?? -1;
     return i >= 0 ? `${t.settings.device(i + 1)} (${short(hex(pubkey), 6)})` : short(hex(pubkey), 6);
   };
-  const date = (sec: bigint) => new Date(Number(sec) * 1000).toLocaleString(lang === "pt" ? "pt-BR" : "en-US");
+  const date = (sec: bigint) => formatWhen(sec, lang);
 
   const a = action;
   return (
@@ -276,7 +277,7 @@ export function CosignScreen({ session, fragment }: { session: Session; fragment
             </Row>
           ) : null}
           {req.note ? <Row label={t.cosign.note}>“{req.note}”</Row> : null}
-          <Row label={t.cosign.expires}>{new Date(Number(req.expiresAt) * 1000).toLocaleString(lang === "pt" ? "pt-BR" : "en-US")}</Row>
+          <Row label={t.cosign.expires}>{formatWhen(req.expiresAt, lang)}</Row>
         </dl>
 
         <div className="mt-5 space-y-3">

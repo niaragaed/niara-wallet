@@ -31,12 +31,19 @@ export function displayName(address: string | null | undefined, book: NameBook):
   return { text: shortAddress(address), source: "address" };
 }
 
-/** Date and time in the user's own locale ("7 de dez. de 2026 14:05", "Dec 7, 2026, 2:05 PM"); `locale` undefined = the browser's. */
-export function formatWhen(unixSec: number | null, locale?: string): string {
+/** The BCP 47 locale of each app language: the date follows the APP's language, never the browser's. */
+export const DATE_LOCALE = { en: "en-US", pt: "pt-BR" } as const;
+
+/**
+ * Date and time in the app's language ("Dec 7, 2026, 2:05 PM" / "7 de dez. de 2026 14:05"), in the
+ * device's time zone unless `timeZone` is given (tests). Complete, never abbreviated with an ellipsis.
+ */
+export function formatWhen(unixSec: number | bigint | null, lang: "en" | "pt", timeZone?: string): string {
   if (unixSec === null) return "";
+  const ms = Number(unixSec) * 1000;
   try {
-    return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(unixSec * 1000));
+    return new Intl.DateTimeFormat(DATE_LOCALE[lang], { dateStyle: "medium", timeStyle: "short", timeZone }).format(new Date(ms));
   } catch {
-    return new Date(unixSec * 1000).toISOString();
+    return new Date(ms).toISOString();
   }
 }

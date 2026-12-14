@@ -8,6 +8,8 @@ export interface FakeTx {
   /** programId: the token program the RPC names for the balance (left out when undefined). */
   tokens?: { index: number; mint: PublicKey; owner: PublicKey; pre: bigint; post: bigint; programId?: PublicKey }[];
   blockTime?: number;
+  /** Top-level instructions (compiledInstructions), when a test needs them. */
+  instructions?: { programIdIndex: number; accountKeyIndexes: number[]; data: Uint8Array }[];
 }
 
 export function fakeTx(t: FakeTx): VersionedTransactionResponse {
@@ -23,7 +25,7 @@ export function fakeTx(t: FakeTx): VersionedTransactionResponse {
   return {
     slot: 1,
     blockTime: t.blockTime ?? 1_800_000_000,
-    transaction: { message: { staticAccountKeys: t.keys }, signatures: [] },
+    transaction: { message: { staticAccountKeys: t.keys, compiledInstructions: t.instructions ?? [] }, signatures: [] },
     meta: {
       err: t.err ?? null,
       fee: 5000,

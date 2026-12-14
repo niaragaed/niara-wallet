@@ -24,6 +24,7 @@ import { equalBytes, toBase64Url } from "@/lib/bytes";
 import { configInfo, connection, fetchMint, fetchWallet } from "@/lib/chain";
 import { acceptedRpIds } from "@/lib/config";
 import { currencyOfMint, formatAsset } from "@/lib/currencies";
+import { formatWhen } from "@/lib/display-name";
 import { fetchDelegations } from "@/lib/delegations";
 import { errorText } from "@/lib/error-text";
 import { SignTextError, parseSignText, signChallenge, wireSignature, type ParsedIntent, type ParsedText } from "@/lib/exchange-sign";
@@ -447,7 +448,7 @@ function IntentSummary({ intent, lang }: { intent: ParsedIntent; lang: "en" | "p
       </Row>
       <Row label={t.sign.timeInForce}>{intent.timeInForce === "GTC" ? t.sign.gtc : t.sign.ioc}</Row>
       {intent.displayQuantity !== null && <Row label={t.sign.display}>{fmt(intent.displayQuantity, intent.asset)}</Row>}
-      <Row label={t.sign.expires}>{new Date(intent.expiresAt * 1000).toLocaleString(lang === "pt" ? "pt-BR" : "en-US")}</Row>
+      <Row label={t.sign.expires}>{formatWhen(intent.expiresAt, lang)}</Row>
       <Row label={t.sign.wallet}>
         <Mono className="break-all">{intent.wallet}</Mono>
       </Row>
@@ -493,7 +494,7 @@ function AllowanceCheck({ intent, wallet }: { intent: ParsedIntent; wallet: Publ
       if (!live) return;
       if (mine.length === 0) return setWarning(t.sign.allowanceMissing(token));
       const until = Math.max(...mine.map((d) => d.record.expiresAt));
-      if (until < intent.expiresAt) setWarning(t.sign.allowanceShort(token, new Date(until * 1000).toLocaleString(lang === "pt" ? "pt-BR" : "en-US")));
+      if (until < intent.expiresAt) setWarning(t.sign.allowanceShort(token, formatWhen(until, lang)));
     })().catch(() => {}); // advisory: a read failure shows nothing
     return () => {
       live = false;

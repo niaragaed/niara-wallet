@@ -19,7 +19,7 @@ const decimals = new Map([[usdt.toBase58(), 6]]);
 const book: NameBook = { contacts: [{ kind: "alias", name: "Maria da Padaria", target: "maria.silva", address: maria.toBase58() }], paymentKeys: new Map() };
 const base = { signature: SIG, time: 1_800_000_000, ok: true };
 const sent = { ...base, type: "sent", mint: usdt, amount: 12_500_000n, counterparty: maria, reference: null } as TransferItem;
-const ctx = { wallet: wallet.toBase58(), ownKey: "joao.p" as string | null, book, decimals, lang: "en" as const, you: "You", unknown: "Unknown sender", locale: "en-US" };
+const ctx = { wallet: wallet.toBase58(), ownKey: "joao.p" as string | null, book, decimals, lang: "en" as const, you: "You", unknown: "Unknown sender", agentOf: en.activity.agentOf, timeZone: "UTC" };
 
 test("receipt data: amount with formatAsset and its sign, name, both sides, date, network, signature and explorer link", () => {
   const r = buildReceipt(sent, ctx);
@@ -55,7 +55,7 @@ test("receipt data: an agent payment is marked, and the receipt holds nothing be
   assert.ok(isTransfer(agent));
   const r = buildReceipt(agent, ctx);
   assert.equal(r.byAgent, true);
-  assert.deepEqual(Object.keys(r).sort(), ["amount", "byAgent", "counterpartyName", "direction", "explorerUrl", "from", "network", "signature", "testnet", "to", "when"]);
+  assert.deepEqual(Object.keys(r).sort(), ["agentSide", "amount", "byAgent", "counterpartyName", "direction", "explorerUrl", "from", "network", "signature", "testnet", "to", "when"]);
 });
 
 const labels = (d: typeof en.receipt): ReceiptLabels => ({ ...d, testnetMark: TESTNET_MARK });

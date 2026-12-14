@@ -237,6 +237,16 @@ export const en = {
     created: "Wallet created",
     agent: "AI agent",
     unknownSender: "Unknown sender",
+    /** Title of money another wallet's agent paid this wallet: the payer's payment key, else its short address. */
+    agentOf: (who: string) => `${who}'s agent`,
+    /** Under a payment this wallet's own agent made. */
+    paidByAgent: "Paid by your agent",
+    agentConfig: {
+      created: "Agent created",
+      limits: "Agent limits changed",
+      renewed: "Agent renewed",
+      revoked: "Agent revoked",
+    },
     actions: {
       transferSol: "SOL transfer",
       transferToken: "Token transfer",
@@ -255,6 +265,7 @@ export const en = {
       payCharge: "Charge paid",
       openChargeSession: "Charges session opened",
       approveDelegation: "Delegation granted",
+      closeChargeSession: "Charges session closed",
     },
   },
   shortLink: {
@@ -283,7 +294,8 @@ export const en = {
     open: "Open receipt",
     sent: "Payment sent",
     received: "Payment received",
-    byAgent: "Executed by an AI agent",
+    byAgent: "Paid by your agent",
+    byAgentOther: "Paid by an AI agent",
     from: "From",
     to: "To",
     you: "You",
@@ -523,6 +535,10 @@ export const en = {
     historyAdded: (when: string) => `added ${when}`,
     historyBefore: "added before the history existed",
     historyRemoved: (when: string) => `removed ${when}`,
+    accountHistory: "Account history",
+    accountHistoryIntro: "What changed on this wallet that is not a payment: devices, approval policy, payment keys, charges sessions. Newest first.",
+    accountHistoryEmpty: "Nothing to show yet.",
+    accountHistoryFailed: "The account history could not be loaded.",
   },
   allowance: {
     title: "Trading allowance",

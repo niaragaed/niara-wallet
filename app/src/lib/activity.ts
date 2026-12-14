@@ -3,7 +3,8 @@
 // and SOL transfers (balance changes) that carry no program event.
 import { PublicKey, type Connection, type VersionedTransactionResponse } from "@solana/web3.js";
 import { connection } from "./chain.ts";
-import { ACTION_KINDS, DISC, decodeEvent, type ProgramEvent } from "./accounts.ts";
+import { ACTION_KINDS, DISC, decodeEvent, type ActionKindName, type ProgramEvent } from "./accounts.ts";
+import { agentActionsOf, isRenewal, ixBytes, previousLimits, type AgentLimitsData } from "./agent-actions.ts";
 import { base58Decode, equalBytes, fromBase64 } from "./bytes.ts";
 import { PROGRAM_ID } from "./niara.ts";
 
@@ -15,9 +16,21 @@ export type ActivityItem = {
   | { type: "sent"; mint: PublicKey | null; amount: bigint; counterparty: PublicKey; reference: PublicKey | null; viaAgent?: true }
   | { type: "received"; mint: PublicKey | null; amount: bigint; counterparty: PublicKey | null; reference: PublicKey | null; agent?: PublicKey; viaAgent?: true }
   | { type: "agent"; mint: PublicKey; amount: bigint; counterparty: PublicKey; reference: PublicKey; agent: PublicKey }
-  | { type: "action"; kind: (typeof ACTION_KINDS)[number] }
+  | { type: "action"; kind: AccountEventKind }
+  | {
+      // The owner configured an agent. `limits` is what an add / update signed (a renewal is decided from it in `markRenewals`).
+      type: "agentConfig";
+      kind: AgentConfigKind;
+      agent: PublicKey | null;
+      limits: AgentLimitsData | null;
+    }
   | { type: "created" }
 );
+
+/** Account events with no program event of their own: a charges session closed (instruction `close_charge_session`). */
+export type AccountEventKind = ActionKindName | "closeChargeSession";
+export type AgentConfigKind = "created" | "limits" | "renewed" | "revoked";
+const AGENT_CONFIG_KINDS: Partial<Record<ActionKindName, AgentConfigKind>> = { addAgent: "created", updateAgentLimits: "limits", revokeAgent: "revoked" };
 
 /** `ChargePaid.path` of a charge an agent paid (programs/niara_wallet/src/state.rs `pay_path::AGENT`). */
 export const CHARGE_PAID_BY_AGENT = 2;
@@ -58,6 +71,18 @@ export function programEvents(tx: VersionedTransactionResponse): ProgramEvent[] 
     }
   }
   return out;
+}
+
+/** `close_charge_session` ran on one of this wallet's sessions (anyone may send it; the program emits no event). */
+function closedSessionOf(tx: VersionedTransactionResponse, wallet: PublicKey): boolean {
+  const keys = accountKeys(tx);
+  return (tx.transaction.message.compiledInstructions ?? []).some((ix) => {
+    const data = ixBytes(ix.data);
+    if (!keys[ix.programIdIndex]?.equals(PROGRAM_ID) || data.length < 8 || !equalBytes(data.subarray(0, 8), DISC.ixCloseChargeSession)) return false;
+    // Accounts: session, wallet, rent_payer.
+    const w = ix.accountKeyIndexes[1];
+    return w !== undefined && !!keys[w]?.equals(wallet);
+  });
 }
 
 function accountKeys(tx: VersionedTransactionResponse): PublicKey[] {
@@ -103,9 +128,15 @@ export function describeTransaction(
     }
     if (ev.name === "OwnerActionExecuted" && ev.wallet.equals(wallet)) {
       const kind = ACTION_KINDS[ev.kind];
-      if (kind && kind !== "transferSol" && kind !== "transferToken" && kind !== "payCharge") items.push({ ...base, type: "action", kind });
+      const config = kind ? AGENT_CONFIG_KINDS[kind] : undefined;
+      if (config && kind) {
+        // The event does not name the agent; the instruction the owner signed does.
+        const acted = agentActionsOf(tx).find((a) => a.kind === kind);
+        items.push({ ...base, type: "agentConfig", kind: config, agent: acted?.agent ?? null, limits: acted?.limits ?? null });
+      } else if (kind && kind !== "transferSol" && kind !== "transferToken" && kind !== "payCharge") items.push({ ...base, type: "action", kind });
     }
   }
+  if (closedSessionOf(tx, wallet)) items.push({ ...base, type: "action", kind: "closeChargeSession" });
   if (items.some((i) => i.type === "sent" || i.type === "received" || i.type === "agent")) return items;
 
   // No transfer event: an incoming transfer from outside the program (faucet,
@@ -161,6 +192,40 @@ export async function fetchActivity(
     const tx = await c.getTransaction(s.signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
     if (!tx || tx.meta?.err) continue;
     out.push(...describeTransaction(tx, s.signature, wallet, tokenAccounts));
+  }
+  return markRenewals(out, wallet, c);
+}
+
+/** An agent update that keeps the limits and moves the expiry later is a renewal: decided against the agent's previous limits (a few extra reads, only for update rows). */
+export async function markRenewals(items: ActivityItem[], wallet: PublicKey, c: Connection): Promise<ActivityItem[]> {
+  const out: ActivityItem[] = [];
+  for (const i of items) {
+    if (i.type !== "agentConfig" || i.kind !== "limits" || !i.agent || !i.limits) {
+      out.push(i);
+      continue;
+    }
+    try {
+      out.push(isRenewal(await previousLimits(c, wallet, i.agent, i.signature), i.limits) ? { ...i, kind: "renewed" } : i);
+    } catch {
+      out.push(i);
+    }
+  }
+  return out;
+}
+
+/**
+ * The wallet's account events (passkeys, approval policy, payment keys, charges sessions, delegations,
+ * creation), newest first, for Settings > Account history. Read from the wallet's own signatures only:
+ * these events never touch a token account.
+ */
+export async function fetchAccountHistory(wallet: PublicKey, limit = 40, c: Connection = connection()): Promise<Extract<ActivityItem, { type: "action" | "created" }>[]> {
+  const sigs = await c.getSignaturesForAddress(wallet, { limit });
+  const out: Extract<ActivityItem, { type: "action" | "created" }>[] = [];
+  for (const s of sigs) {
+    if (s.err) continue;
+    const tx = await c.getTransaction(s.signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
+    if (!tx || tx.meta?.err) continue;
+    for (const i of describeTransaction(tx, s.signature, wallet, [])) if (i.type === "action" || i.type === "created") out.push(i);
   }
   return out;
 }

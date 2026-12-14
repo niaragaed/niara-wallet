@@ -24,10 +24,62 @@ export const isTransfer = (i: ActivityItem): i is TransferItem => i.type === "se
 /** An AI agent executed it: the wallet's own agent paid, or the payer's agent paid this wallet. */
 export const byAgent = (i: TransferItem): boolean => i.type === "agent" || ("viaAgent" in i && !!i.viaAgent) || (i.type === "received" && !!i.agent);
 
-/** System events about an agent (added, limits changed, revoked). The program has no event for an agent renewing or expiring, so there is none to list. */
-export const AGENT_ACTION_KINDS: readonly string[] = ["addAgent", "updateAgentLimits", "revokeAgent"];
+/** An agent's configuration changed (created, limits changed, revoked, renewed): an agent act, shown with the Nia-Orb. */
+export type AgentConfigItem = Extract<ActivityItem, { type: "agentConfig" }>;
+export const isAgentConfig = (i: ActivityItem): i is AgentConfigItem => i.type === "agentConfig";
+
+/**
+ * Where a row belongs. "value": money moved (sent, received, an agent's payment) in Activity. "agent":
+ * an agent's configuration, in Activity with the Nia-Orb. "account": everything else the wallet logged
+ * (passkeys, approval policy, payment keys, charges sessions, delegations, wallet created), which lives in
+ * Settings > Account history and never in Activity.
+ */
+export type RowClass = "value" | "agent" | "account";
+export function classifyRow(i: ActivityItem): RowClass {
+  if (isTransfer(i)) return "value";
+  if (isAgentConfig(i)) return "agent";
+  return "account";
+}
+/** The rows Activity lists: value movements and agent acts. */
+export const isActivityRow = (i: ActivityItem): boolean => classifyRow(i) !== "account";
+/** The rows of Settings > Account history. */
+export const isAccountEvent = (i: ActivityItem): i is Extract<ActivityItem, { type: "action" | "created" }> => classifyRow(i) === "account";
+/** Which icon an account event wears in Account history (components/AccountHistory.tsx picks the glyph). */
+export type AccountIcon = "key" | "shield" | "at" | "charges" | "delegation" | "wallet" | "other";
+export function accountIcon(i: Extract<ActivityItem, { type: "action" | "created" }>): AccountIcon {
+  if (i.type === "created") return "wallet";
+  switch (i.kind) {
+    case "addPasskey":
+    case "removePasskey":
+      return "key";
+    case "setPolicy":
+      return "shield";
+    case "registerAlias":
+    case "releaseAlias":
+      return "at";
+    case "createCharge":
+    case "revokeCharge":
+    case "payCharge":
+    case "openChargeSession":
+    case "closeChargeSession":
+      return "charges";
+    case "approve":
+    case "revoke":
+    case "approveDelegation":
+      return "delegation";
+    default:
+      return "other";
+  }
+}
 /** Any act related to an agent: wears the Nia-Orb in Activity. */
-export const isAgentRelated = (i: ActivityItem): boolean => (isTransfer(i) ? byAgent(i) : i.type === "action" && AGENT_ACTION_KINDS.includes(i.kind));
+export const isAgentRelated = (i: ActivityItem): boolean => (isTransfer(i) ? byAgent(i) : isAgentConfig(i));
+/** This wallet received money that another wallet's agent paid. */
+export const receivedFromAgent = (i: ActivityItem): i is Extract<TransferItem, { type: "received" }> => i.type === "received" && byAgent(i);
+/** "@alias's agent" for money another wallet's agent paid: the payer's payment key, else its short address. */
+export function agentPayerTitle(payer: string, book: NameBook, agentOf: (who: string) => string): string {
+  const key = paymentKeyOf(payer, book);
+  return agentOf(key ? `@${key}` : shortAddress(payer));
+}
 /** Money left the wallet (sent by the owner or by the owner's agent). */
 export const isOutgoing = (i: TransferItem): boolean => i.type !== "received";
 /** "+" for money in, "−" (a real minus sign) for money out. */

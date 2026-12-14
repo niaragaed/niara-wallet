@@ -238,6 +238,14 @@ export const pt: Dictionary = {
     created: "Carteira criada",
     agent: "Agente de IA",
     unknownSender: "Remetente desconhecido",
+    agentOf: (who: string) => `Agente ${who.startsWith("@") ? "da" : "de"} ${who}`,
+    paidByAgent: "Pago pelo seu agente",
+    agentConfig: {
+      created: "Agente criado",
+      limits: "Limites do agente alterados",
+      renewed: "Agente renovado",
+      revoked: "Agente revogado",
+    },
     actions: {
       transferSol: "Transferência de SOL",
       transferToken: "Transferência de token",
@@ -256,6 +264,7 @@ export const pt: Dictionary = {
       payCharge: "Cobrança paga",
       openChargeSession: "Sessão de cobranças aberta",
       approveDelegation: "Delegação concedida",
+      closeChargeSession: "Sessão de cobranças encerrada",
     },
   },
   shortLink: {
@@ -284,7 +293,8 @@ export const pt: Dictionary = {
     open: "Abrir comprovante",
     sent: "Pagamento enviado",
     received: "Pagamento recebido",
-    byAgent: "Executado por agente de IA",
+    byAgent: "Pago pelo seu agente",
+    byAgentOther: "Pago por um agente de IA",
     from: "De",
     to: "Para",
     you: "Você",
@@ -524,6 +534,10 @@ export const pt: Dictionary = {
     historyAdded: (when: string) => `adicionado em ${when}`,
     historyBefore: "adicionado antes de o histórico existir",
     historyRemoved: (when: string) => `removido em ${when}`,
+    accountHistory: "Histórico da conta",
+    accountHistoryIntro: "O que mudou nesta carteira e não é um pagamento: aparelhos, política de aprovação, chaves de pagamento, sessões de cobranças. Mais recente primeiro.",
+    accountHistoryEmpty: "Nada para mostrar ainda.",
+    accountHistoryFailed: "Não foi possível carregar o histórico da conta.",
   },
   allowance: {
     title: "Allowance de negociação",
