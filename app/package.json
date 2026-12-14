@@ -2,6 +2,7 @@
   "name": "niara-wallet-app",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "description": "Niara Wallet web app (Solana devnet, testnet only)",
   "scripts": {
     "dev": "next dev --port 3000",
