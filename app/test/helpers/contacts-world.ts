@@ -222,6 +222,38 @@ export async function enrollment(w: World, signer: Device, key: DeviceKey | Uint
 // Shared by every install, so a key made under one install still works under the next.
 const secrets = new WeakMap<object, { seed?: Uint8Array; pub: Uint8Array }>();
 
+// ------------------------------------------------------------------ the KEM backend of the test world
+
+// The test world starts on the JS path whatever Node.js runs it (W7g): Node 22 has no native
+// MLKEM768-X25519, Node 26 has one (SubtleCrypto.supports and the algorithm, and it passes
+// contacts-kem.ts's known-answer check). So SubtleCrypto.supports answers "no" for MLKEM768-X25519
+// unless a test installs the shim below or asks for the runtime's own implementation (realNativeKem).
+type Supports = (op: string, alg: unknown) => boolean;
+const SubtleCtor = globalThis.SubtleCrypto as unknown as { supports?: Supports };
+const runtimeSupports = Object.getOwnPropertyDescriptor(SubtleCtor, "supports");
+const algName = (a: unknown) => (typeof a === "string" ? a : (a as { name?: string })?.name);
+function setSupports(fn: Supports | undefined): void {
+  if (fn) Object.defineProperty(SubtleCtor, "supports", { value: fn, writable: true, configurable: true, enumerable: false });
+  else delete SubtleCtor.supports;
+  resetKemBackend();
+}
+const jsOnlySupports: Supports | undefined = runtimeSupports
+  ? (op, alg) => algName(alg) !== KEM_ALG && (runtimeSupports.value as Supports).call(SubtleCtor, op, alg)
+  : undefined;
+setSupports(jsOnlySupports);
+
+/** Whether the Node.js running the tests has its own MLKEM768-X25519 (Node 26: yes; Node 22: no). */
+export function runtimeHasNativeKem(): boolean {
+  const fn = runtimeSupports?.value as Supports | undefined;
+  return typeof fn === "function" && ["generateKey", "importKey", "encapsulateBits", "decapsulateBits"].every((op) => fn.call(SubtleCtor, op, KEM_ALG));
+}
+
+/** Lets contacts-kem.ts see the runtime's own MLKEM768-X25519 until `restore` (the JS path again). */
+export function realNativeKem(): { restore: () => void } {
+  setSupports(runtimeSupports?.value as Supports | undefined);
+  return { restore: () => setSupports(jsOnlySupports) };
+}
+
 /**
  * Installs on Node's WebCrypto the parts of the WICG Modern Algorithms draft contacts-kem.ts uses
  * (SubtleCrypto.supports, importKey "raw-seed"/"jwk", generateKey, getPublicKey, exportKey "jwk" of
@@ -231,7 +263,6 @@ const secrets = new WeakMap<object, { seed?: Uint8Array; pub: Uint8Array }>();
  */
 export function installNativeKem(): { uninstall: () => void; calls: Record<string, number> } {
   const s = globalThis.crypto.subtle as unknown as Record<string, unknown>;
-  const S = globalThis.SubtleCrypto as unknown as Record<string, unknown>;
   const orig = { importKey: s.importKey as (...a: unknown[]) => Promise<unknown>, generateKey: s.generateKey as (...a: unknown[]) => Promise<unknown>, exportKey: s.exportKey as (...a: unknown[]) => Promise<unknown> };
   const calls: Record<string, number> = {};
   const count = (k: string) => (calls[k] = (calls[k] ?? 0) + 1);
@@ -242,7 +273,7 @@ export function installNativeKem(): { uninstall: () => void; calls: Record<strin
     return k;
   };
   const ab = (u: Uint8Array) => u.slice().buffer;
-  S.supports = (op: string, a: unknown) => isX(a) && ["generateKey", "importKey", "exportKey", "getPublicKey", "encapsulateBits", "decapsulateBits"].includes(op);
+  setSupports((op: string, a: unknown) => isX(a) && ["generateKey", "importKey", "exportKey", "getPublicKey", "encapsulateBits", "decapsulateBits"].includes(op));
   s.importKey = function (this: unknown, ...a: unknown[]) {
     const [format, data, alg, ext, usages] = a as [string, unknown, unknown, boolean, string[]];
     if (!isX(alg)) return orig.importKey.apply(this, a);
@@ -292,8 +323,8 @@ export function installNativeKem(): { uninstall: () => void; calls: Record<strin
       delete s.getPublicKey;
       delete s.encapsulateBits;
       delete s.decapsulateBits;
-      delete S.supports;
-      resetKemBackend();
+      // Back to the test world's JS path: never delete the runtime's own SubtleCrypto.supports (Node 26 has one).
+      setSupports(jsOnlySupports);
     },
   };
 }

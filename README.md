@@ -108,7 +108,7 @@ The git history does not show the devnet deployment of the program or of the web
 
 ## Run it locally
 
-Requirements: Node 22.18 or later. The program also needs Anchor 1.2.2 (avm), Rust 1.99.1 and Solana CLI 4.x (see `rust-toolchain.toml` and `Anchor.toml`).
+Requirements: Node.js 26.x (pinned in `engines`; see docs/crypto-policy.md §3.5.3). The program also needs Anchor 1.2.2 (avm), Rust 1.99.1 and Solana CLI 4.x (see `rust-toolchain.toml` and `Anchor.toml`).
 
 **Program and client**
 

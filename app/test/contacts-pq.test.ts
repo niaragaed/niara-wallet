@@ -55,7 +55,7 @@ const flip = (b64: string, i: number) => {
 // ------------------------------------------------------------------ X-Wing wraps: JS and native
 
 test("JS path: X-Wing device keys (1216-byte public key: ML-KEM-768 then X25519) wrap and unwrap the data key; PRF keys are the same on every device", async () => {
-  assert.equal(await kemBackend(), "js", "Node 22 has no native MLKEM768-X25519");
+  assert.equal(await kemBackend(), "js", "the test world starts on the JS path (helpers/contacts-world.ts)");
   const wallet = Keypair.generate().publicKey;
   const local = await newLocalDeviceKey();
   assert.equal(local.alg, LOCAL_KEM_ALG, "W7d: a local key is X-Wing + P-256");

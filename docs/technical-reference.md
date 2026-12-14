@@ -444,7 +444,7 @@ The tool descriptions tell the model to confirm the amount and recipient with th
 
 ### Set up
 
-1. Install (Node 22.18 or later). The connector reuses the app's and the client's libraries, so install all three:
+1. Install (Node.js 26.x). The connector reuses the app's and the client's libraries, so install all three:
 
    ```bash
    (cd /path/to/niara-wallet && npm ci) && (cd /path/to/niara-wallet/app && npm ci) && (cd /path/to/niara-wallet/mcp && npm ci)
@@ -552,7 +552,7 @@ scripts/                 build and test wrappers (memory-capped), init-config.ts
 
 ## Build and test
 
-Toolchain: Anchor 1.2.2 (avm), Rust 1.99.1, Solana CLI 4.x, Node >= 22.18.
+Toolchain: Anchor 1.2.2 (avm), Rust 1.99.1, Solana CLI 4.x, Node.js 26.x (pinned in `engines`).
 
 ```bash
 bash scripts/build.sh                 # program .so, IDL and types (memory-capped)

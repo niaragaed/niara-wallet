@@ -194,6 +194,31 @@ but Vercel says its outgoing rollout is still in progress **(unconfirmed for Fun
 The MCP connector (`NIARA_RPC_URL`, default `https://api.devnet.solana.com`, pq-accepted) runs on
 the user's machine with the user's Node.js; its websocket confirmations use the same host.
 
+### 3.5.3 Node.js is pinned (W7g)
+
+The post-quantum key exchange of every server-side link (§3.5, §3.5.2) comes from the Node.js
+runtime's OpenSSL: Node.js 26.15.0 ships OpenSSL 3.5.10 and offers X25519MLKEM768 in its default
+groups. So the Node.js major is part of the crypto policy. `engines.node` is **`26.x`** in
+`package.json`, `app/package.json` and `mcp/package.json` (and their lockfiles), and CI runs Node.js 26
+(`.github/workflows/ci.yml`). Vercel: "Only major versions are available", the `engines` value
+overrides the Project Settings version, and a lower-bounded range such as `>=22.0.0` resolves to the
+newest available major ([Vercel docs, Node.js versions](https://vercel.com/docs/functions/runtimes/node-js/node-js-versions)):
+the former `>=22.18` would have moved the app to the next major, and its OpenSSL, without a commit.
+With `26.x`, Vercel still rolls out minor and patch releases itself ("Vercel automatically rolls out
+minor and patch updates when needed, such as to fix a security issue"), and "the exact minor version
+can differ between the build and the function runtime"; the `[pq-tls-check]` line of each build
+(§3.5.1) shows the version actually used. A move to another major is a reviewed commit that changes
+all of these places together and re-runs the check. The MCP connector runs on the user's machine:
+npm only warns (`EBADENGINE`) on another version, and the connector's own transport depends on
+that machine's Node.js.
+
+Pinning CI to Node.js 26 surfaced one difference from Node.js 22: Node.js 26 has its own WebCrypto
+`MLKEM768-X25519` (with `SubtleCrypto.supports`), and it passes `contacts-kem.ts`'s known-answer check
+and the three X-Wing draft-11 vectors (`app/test/xwing-vectors.test.ts`, run against the runtime's
+implementation when it has one). The unit tests' contacts world (`app/test/helpers/contacts-world.ts`)
+now starts on the JS path on every Node.js version and no longer deletes the runtime's
+`SubtleCrypto.supports` when its shim is removed.
+
 ### 3.6 On-chain (public by design)
 
 Wallet accounts (device public keys, credential id hashes, policy, agents), charges (amount,

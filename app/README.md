@@ -213,7 +213,7 @@ Vercel project settings:
 
 - Root Directory: `app`.
 - Keep "Include files outside the Root Directory" on. The app imports `../client` (the program client and its IDL).
-- Framework: Next.js. Node 22 or later.
+- Framework: Next.js. Node.js 26.x: `engines` in `app/package.json` pins the major and overrides the project setting.
 
 ## Develop and test
 
