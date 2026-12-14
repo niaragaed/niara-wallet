@@ -10,11 +10,12 @@ import { fileURLToPath } from "node:url";
 import {
   PUBLIC_DEVNET_RPC,
   RPC_API_KEY_HEADER,
+  RPC_KEY_HOSTS,
   RpcConfigError,
   parseRpcConfig,
   rpcPostInit,
 } from "../src/lib/server/rpc-config.ts";
-import { createServerConnection } from "../src/lib/server/env.ts";
+import { createServerConnection, serverConnection, serverRpcConfig } from "../src/lib/server/env.ts";
 import { register } from "../src/instrumentation.ts";
 
 const SECRET = "SeCrEt-0123456789abcdef";
@@ -193,6 +194,112 @@ test("pq-tls-check: a SOLANA_RPC_URL with credentials is reported refused-url, n
     });
     assert.doesNotMatch(out, new RegExp(SECRET));
     assert.doesNotMatch(out, /devnet\.helius-rpc\.com/, "not even its host: it was not contacted");
+    assert.match(out, /RESULT node=\S+ openssl=\S+ kv=unset rpc=refused-url$/m);
+  }
+});
+
+// ------------------------------------------------------------ W7i task A: the key goes only to its provider
+
+const ALCHEMY = "https://solana-devnet.g.alchemy.com/v2/alchemy-path-key-0000";
+const KEY_RULE = /^SOLANA_RPC_API_KEY may only be sent to https:\/\/devnet\.helius-rpc\.com or https:\/\/mainnet\.helius-rpc\.com/;
+
+test("W7i: the key's allowlist is Helius devnet and mainnet, in code", () => {
+  assert.deepEqual([...RPC_KEY_HOSTS], ["devnet.helius-rpc.com", "mainnet.helius-rpc.com"]);
+  assert.equal(parseRpcConfig({ SOLANA_RPC_URL: "https://mainnet.helius-rpc.com", SOLANA_RPC_API_KEY: SECRET }).headers[RPC_API_KEY_HEADER], SECRET);
+  // Case and the explicit default port normalize to the same host.
+  assert.equal(parseRpcConfig({ SOLANA_RPC_URL: "https://DEVNET.Helius-RPC.com:443/", SOLANA_RPC_API_KEY: SECRET }).host, "devnet.helius-rpc.com");
+});
+
+test("W7i: Alchemy rollback that forgot the Helius key: refused, and the error names neither the key nor the URL", () => {
+  for (const url of [ALCHEMY, "https://solana-devnet.g.alchemy.com", PUBLIC_DEVNET_RPC]) {
+    const e = refusal({ SOLANA_RPC_URL: url, SOLANA_RPC_API_KEY: SECRET });
+    assert.match(e.message, KEY_RULE);
+    assert.match(e.message, /delete SOLANA_RPC_API_KEY/);
+    assert.doesNotMatch(`${e.message}\n${e.stack}`, new RegExp(SECRET));
+    assert.doesNotMatch(`${e.message}\n${e.stack}`, /alchemy|alchemy-path-key|api\.devnet\.solana/i);
+  }
+  // Without the key, the same Alchemy URL is still accepted (the rollback itself works).
+  assert.deepEqual(parseRpcConfig({ SOLANA_RPC_URL: ALCHEMY }).headers, {});
+});
+
+test("W7i: lookalike and neighbouring hosts never get the key", () => {
+  for (const url of [
+    "https://devnet.helius-rpc.com.evil.tld",
+    "https://devnet.helius-rpc.com.",
+    "https://evil-devnet.helius-rpc.com",
+    "https://x.devnet.helius-rpc.com",
+    "https://devnet-helius-rpc.com",
+    "https://helius-rpc.com",
+    "https://devnet.helius-rpc.co",
+    "https://evil.tld/devnet.helius-rpc.com",
+    "https://devnet.helius-rpc.com:8443",
+    "https://devnet.hеlius-rpc.com", // Cyrillic "е": punycode after parsing
+    "https://127.0.0.1",
+  ]) {
+    const e = refusal({ SOLANA_RPC_URL: url, SOLANA_RPC_API_KEY: SECRET });
+    assert.match(e.message, KEY_RULE, url);
+    assert.doesNotMatch(`${e.message}\n${e.stack}`, new RegExp(SECRET));
+    assert.doesNotMatch(e.message, /evil|8443|127\.0\.0\.1|xn--/, `${url}: the configured host is not echoed`);
+  }
+  // A local validator over http takes no key either (plain http is refused first, for the same reason).
+  assert.match(refusal({ SOLANA_RPC_URL: "http://127.0.0.1:8899", SOLANA_RPC_API_KEY: SECRET }).message, /SOLANA_RPC_API_KEY may only|https/);
+});
+
+test("W7i: fails closed on every call: serverRpcConfig and serverConnection throw before any request", async () => {
+  const saved = { SOLANA_RPC_URL: process.env.SOLANA_RPC_URL, SOLANA_RPC_API_KEY: process.env.SOLANA_RPC_API_KEY };
+  const fetchSpy = mock.method(globalThis, "fetch", async () => Response.json({}));
+  try {
+    process.env.SOLANA_RPC_URL = ALCHEMY;
+    process.env.SOLANA_RPC_API_KEY = SECRET;
+    assert.throws(() => serverRpcConfig(), (e: unknown) => e instanceof RpcConfigError && KEY_RULE.test(e.message));
+    assert.throws(() => serverConnection(), (e: unknown) => e instanceof RpcConfigError && !e.message.includes(SECRET));
+    assert.equal(fetchSpy.mock.callCount(), 0, "nothing was sent to the other host");
+  } finally {
+    fetchSpy.mock.restore();
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
+
+test("W7i: cold start refuses the Alchemy URL with the Helius key", async () => {
+  const saved = { ...process.env };
+  const logs = [mock.method(console, "log", () => {}), mock.method(console, "error", () => {})];
+  try {
+    process.env.NEXT_RUNTIME = "nodejs";
+    process.env.SOLANA_RPC_URL = ALCHEMY;
+    process.env.SOLANA_RPC_API_KEY = SECRET;
+    await assert.rejects(register(), (e: unknown) => e instanceof RpcConfigError && KEY_RULE.test(e.message) && !e.message.includes(SECRET));
+    process.env.SOLANA_RPC_URL = "https://devnet.helius-rpc.com.evil.tld";
+    await assert.rejects(register(), (e: unknown) => e instanceof RpcConfigError && KEY_RULE.test(e.message));
+    for (const m of logs) for (const c of m.mock.calls) assert.doesNotMatch(JSON.stringify(c.arguments), new RegExp(SECRET));
+  } finally {
+    for (const m of logs) m.mock.restore();
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+});
+
+test("W7i: the build fails on the Alchemy rollback and on a lookalike host while the key is set, printing neither", () => {
+  for (const url of [ALCHEMY, "https://devnet.helius-rpc.com.evil.tld"]) {
+    const r = runScript("scripts/check-rpc-config.ts", { SOLANA_RPC_URL: url, SOLANA_RPC_API_KEY: SECRET });
+    assert.equal(r.status, 1, url);
+    assert.match(r.stderr, /\[rpc-config\] refused: SOLANA_RPC_API_KEY may only be sent to/);
+    assert.doesNotMatch(r.stdout + r.stderr, new RegExp(SECRET));
+    assert.doesNotMatch(r.stdout + r.stderr, /alchemy-path-key|evil/);
+  }
+});
+
+test("W7i: pq-tls-check reports refused-url for a key on another host and never contacts or prints it", () => {
+  const script = fileURLToPath(new URL("../../scripts/pq-tls-check.mjs", import.meta.url));
+  for (const url of [ALCHEMY, "https://devnet.helius-rpc.com.evil.tld"]) {
+    const out = execFileSync(process.execPath, [script], {
+      env: Object.fromEntries(Object.entries({ ...process.env, SOLANA_RPC_URL: url, SOLANA_RPC_API_KEY: SECRET, KV_REST_API_URL: "", UPSTASH_REDIS_REST_URL: "" }).filter(([, v]) => v !== undefined)) as NodeJS.ProcessEnv,
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    assert.doesNotMatch(out, new RegExp(SECRET));
+    assert.doesNotMatch(out, /alchemy|evil/i, "the host was not contacted, nor printed");
+    assert.match(out, /rpc: refused, not contacted: SOLANA_RPC_API_KEY may only be sent to/);
     assert.match(out, /RESULT node=\S+ openssl=\S+ kv=unset rpc=refused-url$/m);
   }
 });

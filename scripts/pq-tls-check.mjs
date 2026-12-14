@@ -14,14 +14,17 @@
 // It prints hostnames only: never a path, query, token or key (an RPC URL may still carry an API key in
 // its path until the move to Helius). SOLANA_RPC_URL is read with the server's own rule
 // (app/src/lib/server/rpc-config.ts, W7h): one with a query string or userinfo is refused, reported as
-// "rpc=refused-url" and never contacted; SOLANA_RPC_API_KEY is not needed (no HTTP request is made). It never sends an HTTP request, so no credential leaves this process. It always exits 0
+// "rpc=refused-url" and never contacted; so is one with a SOLANA_RPC_API_KEY whose host is not one the key
+// may go to (W7i task A). The key itself is only checked, never sent or printed: it never sends an HTTP
+// request, so no credential leaves this process. It always exits 0
 // (it runs inside the Vercel build, which it must never fail); the verdict is in the output.
 //
 // The line to look for in a build log:
 //   [pq-tls-check] RESULT node=<version> openssl=<version> <label>=<host>:<verdict> ...
 // where <verdict> is "pq-accepted", "pq-refused" (classical works, the hybrid does not),
 // "client-cannot-offer" (this OpenSSL lacks the group) or "unreachable"; and, for rpc only, "refused-url"
-// (SOLANA_RPC_URL carries credentials: the build fails right after, scripts/check-rpc-config.ts).
+// (SOLANA_RPC_URL carries credentials, or SOLANA_RPC_API_KEY is set for a host it may not go to: the build
+// fails right after, scripts/check-rpc-config.ts).
 import tls from "node:tls";
 import { RpcConfigError, parseRpcConfig } from "../app/src/lib/server/rpc-config.ts";
 
@@ -52,11 +55,14 @@ export function parseHostArg(arg) {
 
 const REFUSED = Symbol("refused");
 
-/** SOLANA_RPC_URL's host under the server's rule: null when unset or not https, REFUSED when it carries credentials. */
-function rpcHost() {
-  if (!process.env.SOLANA_RPC_URL?.trim()) return null;
+/**
+ * SOLANA_RPC_URL's host under the server's rule (the whole RPC configuration, key included): null when
+ * unset or not https, REFUSED when the server would refuse it. Prints the rule only, never a value.
+ */
+export function rpcHost(env = process.env) {
+  if (!env.SOLANA_RPC_URL?.trim()) return null;
   try {
-    const { url, host } = parseRpcConfig({ SOLANA_RPC_URL: process.env.SOLANA_RPC_URL });
+    const { url, host } = parseRpcConfig(env);
     return url.startsWith("https:") ? host : null;
   } catch (e) {
     if (!(e instanceof RpcConfigError)) throw e;
@@ -64,6 +70,7 @@ function rpcHost() {
     return REFUSED;
   }
 }
+export { REFUSED };
 
 /** A short, safe description of a TLS error: its code and OpenSSL reason, nothing from the URL. */
 function why(e) {

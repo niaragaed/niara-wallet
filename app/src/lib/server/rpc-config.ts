@@ -14,11 +14,24 @@
 // unchanged until the switch. After it, SOLANA_RPC_URL is https://devnet.helius-rpc.com, a bare
 // host with no secret in it at all.
 //
+// The key goes only to its provider (W7i task A): a SOLANA_RPC_API_KEY is accepted only with a
+// SOLANA_RPC_URL whose host is in RPC_KEY_HOSTS (Helius devnet and mainnet), exactly, over https, on the
+// default port. Any other host (a rollback to the Alchemy URL that forgot to delete the key, a lookalike
+// such as devnet.helius-rpc.com.evil.tld) is refused at build, at cold start and on every call, so the
+// key is never sent to anyone else.
+//
 // Pure and free of "server-only" so the build check can import it. Nothing here ever returns, logs
 // or puts in an error message the URL's path, the URL itself or the key.
 
 export const PUBLIC_DEVNET_RPC = "https://api.devnet.solana.com";
 export const RPC_API_KEY_HEADER = "X-Api-Key";
+
+/**
+ * The only hosts SOLANA_RPC_API_KEY may be sent to (W7i task A), compared with the URL's parsed
+ * hostname exactly: no suffix or subdomain match. A new provider is added here, in code, never
+ * through the environment.
+ */
+export const RPC_KEY_HOSTS: ReadonlySet<string> = new Set(["devnet.helius-rpc.com", "mainnet.helius-rpc.com"]);
 
 /** A refused configuration. The message names the variable and the rule, never its value. */
 export class RpcConfigError extends Error {
@@ -92,6 +105,14 @@ export function parseRpcConfig(env: RpcEnv): RpcConfig {
   // key can never cross a network in clear.
   if (!(u.protocol === "https:" || (u.protocol === "http:" && LOOPBACK.has(u.hostname)))) {
     throw new RpcConfigError("SOLANA_RPC_URL must be an https:// URL (http:// only for a local validator on this machine)");
+  }
+  // The key goes only to its provider. URL parsing has already lowercased the hostname and turned
+  // a Unicode lookalike into punycode (xn--...), so an exact match is enough. The message lists the
+  // allowed hosts (constants of this file), never the configured one.
+  if (key && (!RPC_KEY_HOSTS.has(u.hostname) || u.port !== "" || u.protocol !== "https:")) {
+    throw new RpcConfigError(
+      `SOLANA_RPC_API_KEY may only be sent to https://${[...RPC_KEY_HOSTS].join(" or https://")} (default port), and SOLANA_RPC_URL points elsewhere: when SOLANA_RPC_URL is another provider's, delete SOLANA_RPC_API_KEY`,
+    );
   }
 
   return { url: raw, host: u.hostname, headers: key ? { [RPC_API_KEY_HEADER]: key } : {} };

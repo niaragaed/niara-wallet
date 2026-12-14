@@ -214,7 +214,12 @@ server opens no RPC websocket (confirmations poll `getSignatureStatuses`), so no
 the key. A `SOLANA_RPC_URL` with a query string or userinfo is refused three times: the build fails
 (`app/scripts/check-rpc-config.ts`, before `next build`), every function instance refuses to start
 (`app/src/instrumentation.ts`), and every RPC call fails closed (503 on `/api/rpc`); the error names
-the rule, never the value. `scripts/pq-tls-check.mjs` applies the same rule and reports
+the rule, never the value. **The key goes only to its provider (W7i):** `SOLANA_RPC_API_KEY` is
+accepted only with a `SOLANA_RPC_URL` whose host is exactly `devnet.helius-rpc.com` or
+`mainnet.helius-rpc.com` (https, default port; the allowlist `RPC_KEY_HOSTS` is in code, not in the
+environment), so a rollback to the Alchemy URL that forgets to delete the key, or a lookalike host
+such as `devnet.helius-rpc.com.evil.tld`, is refused the same three times instead of sending the
+Helius key to another host. `scripts/pq-tls-check.mjs` applies the same rules and reports
 `rpc=refused-url` without contacting the host. Helius's authentication page documents the header:
 "Send your API key in the `X-Api-Key` header. This is the recommended method for HTTP requests", and
 for websockets "Server-side WebSocket clients should send `X-Api-Key` on the upgrade request instead
