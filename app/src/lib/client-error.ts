@@ -10,8 +10,9 @@
 //
 // What the sanitizer removes (sanitizeText): the query and fragment of every URL, quoted text (where
 // a name, a JSON value or a property read shows up in a message), email addresses, query-like
-// key=value pairs, base58 runs of 32+ characters (addresses, keys, signatures), base64url runs of
-// 22+ characters with a digit or a symbol (blobs, tokens), amounts with a currency, decimal
+// key=value pairs, base58 runs of 32+ characters (addresses, keys, signatures), runs of 22+
+// characters of the standard or url-safe base64 alphabet (hex included) with a digit or a symbol,
+// removed whole (blobs, tokens, signatures; inside a URL, path segment by segment), amounts with a currency, decimal
 // numbers and numbers of 9+ digits. App code never puts user data in an error message unquoted
 // (every interpolation in src/lib is a field name, a limit or a public value): keep it that way.
 
@@ -78,9 +79,28 @@ export function routePattern(pathname: string): string {
 }
 
 const BASE58_RUN = /[1-9A-HJ-NP-Za-km-z]{32,}/g;
-// 22 characters: a 128-bit token in unpadded base64url. "/" is left out so a URL path is judged
-// segment by segment (a chunk name such as 0f3e8c9b5d2a1e47.js stays readable).
-const B64_RUN = /[A-Za-z0-9_+-]{22,}={0,2}/g;
+const BASE58_ONLY = /^[1-9A-HJ-NP-Za-km-z]{32,}$/;
+// Blobs (W7h task D): one maximal run of the standard and the url-safe base64 alphabets together
+// ("+", "/", "-", "_", "=" padding; hex and base58 are subsets), judged WHOLE, at 22 characters or
+// more (a 128-bit token in unpadded base64url). Before W7h "/" was left out, so standard base64
+// split at every "/" into pieces under 22 characters that survived, and the base58 rule ran first
+// and cut hex and base64 at every 0, O, I and l, leaving short pieces too.
+// The price: a bare path (no scheme) with a digit or a symbol, 22+ characters between dots, is a
+// blob too ("/_next/static/chunks/x" becomes "[blob]"); browsers report chunks and frames as URLs.
+const BLOB_RUN = /[A-Za-z0-9+/_-]{22,}={0,2}/;
+// Inside a URL, "/" separates path segments, judged one by one: a chunk name such as
+// 0f3e8c9b5d2a1e47.js and the path stay readable, a token segment goes.
+const URL_RUN = /\b(?:https?|wss?|blob|file):\/\/[^\s"'`<>()]*/;
+const URL_TOKEN = /^(?:https?|wss?|blob|file):\/\//i;
+const SEGMENT_RUN = /[A-Za-z0-9+_-]{22,}={0,2}/g;
+
+/** One run: a base58 run of 32+ is [base58]; one with a digit or a symbol is a [blob]; letters only (and "/") are kept. */
+function judgeRun(run: string): string {
+  if (BASE58_ONLY.test(run)) return "[base58]";
+  // "/" alone is not a sign of a blob: a letters-only path such as components/ContactSearch is kept.
+  if (/[0-9_+=-]/.test(run)) return "[blob]";
+  return run.replace(BASE58_RUN, "[base58]");
+}
 
 const RULES: Array<[RegExp, string | ((m: string, ...groups: string[]) => string)]> = [
   // URLs keep their scheme, host and path; the query and the fragment go.
@@ -92,9 +112,12 @@ const RULES: Array<[RegExp, string | ((m: string, ...groups: string[]) => string
   [/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g, "[email]"],
   // A query or fragment outside a URL (e.g. "?api-key=…", "#k=…").
   [/[?#&;][A-Za-z0-9_.[\]-]+=[^\s"'`<>()&]*/g, "[query]"],
-  [BASE58_RUN, "[base58]"],
+  // URLs (their query and fragment are gone already) segment by segment; any other text by whole runs.
   // A run with neither a digit nor a symbol is a long identifier (a function name): kept.
-  [B64_RUN, (m) => (/[0-9_+=-]/.test(m) ? "[blob]" : m)],
+  [
+    new RegExp(`${URL_RUN.source}|${BLOB_RUN.source}`, "gi"),
+    (m) => (URL_TOKEN.test(m) ? m.replace(SEGMENT_RUN, judgeRun) : judgeRun(m)),
+  ],
   [/\b\d+(?:[.,]\d+)?\s?(?:SOL|USDC|USDT|EURC|EURCV|BRS|BRL|USD|EUR|BTC|cbBTC|lamports?)\b/gi, "[amount]"],
   [/\d+[.,]\d+/g, "[number]"],
   [/\d{9,}/g, "[number]"],

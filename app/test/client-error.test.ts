@@ -2,6 +2,7 @@
 // not survive, nor an email, an amount, a long number, a URL query or a blob), the route patterns
 // (checked against the app directory), the engine, the server's validation, and the route itself
 // (same-origin, JSON only, size cap, per-IP limit, exactly one log line).
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, statSync } from "node:fs";
@@ -76,6 +77,55 @@ test("sanitizeText: what makes a report useful survives (names, engine messages,
     "at useSyncExternalStoreWithSelector (https://wallet.example/_next/static/chunks/0f3e8c9b5d2a1e47.js:1:23456)",
   );
   assert.equal(sanitizeText("Failed to fetch", 300), "Failed to fetch");
+});
+
+// W7h task D: a 64-byte signature (an Ed25519 signature's size), fixed so its standard base64 has
+// "+" and splits at "/" into pieces all shorter than 22 characters (11, 21, 7, 10, 16, 18): each piece
+// alone used to survive.
+const SIG64 = createHash("sha512").update("w7h-task-d-116").digest();
+const SIG64_ENCODINGS = {
+  base64: SIG64.toString("base64"),
+  base64url: SIG64.toString("base64url"),
+  hex: SIG64.toString("hex"),
+};
+
+test("sanitizeText: a 64-byte signature in standard base64, base64url or hex is removed whole", () => {
+  assert.equal(SIG64.length, 64);
+  const std = SIG64_ENCODINGS.base64;
+  assert.ok(std.includes("+") && std.endsWith("=="), "the vector exercises + and padding");
+  assert.ok(std.split("/").every((p) => p.replace(/=+$/, "").length < 22), "every piece between slashes is under 22 characters");
+  for (const [name, enc] of Object.entries(SIG64_ENCODINGS)) {
+    for (const [input, expected] of [
+      [`signature ${enc} rejected`, "signature [blob] rejected"],
+      [`Error: verify(${enc}) failed`, "Error: verify([blob]) failed"],
+      [`sig=${enc}`, "sig=[blob]"],
+      [`${enc}`, "[blob]"],
+      [`at check (https://wallet.example/_next/static/chunks/0f3e8c9b5d2a1e47.js:1:2) ${enc}`, "at check (https://wallet.example/_next/static/chunks/0f3e8c9b5d2a1e47.js:1:2) [blob]"],
+    ]) {
+      const out = sanitizeText(input, MAX_MESSAGE_CHARS);
+      assert.equal(out, expected, `${name}: ${input}`);
+      // Nothing of it survives: no 6-character piece of the encoding is left anywhere.
+      for (let i = 0; i + 6 <= enc.length; i++) assert.ok(!out.includes(enc.slice(i, i + 6)), `${name}: a piece survived in ${out}`);
+    }
+  }
+  // A data: URL is not a URL whose path is kept: its payload is a blob.
+  assert.equal(sanitizeText(`img data:image/png;base64,${SIG64_ENCODINGS.base64} bad`, 300), "img data:image/png;base64,[blob] bad");
+});
+
+test("sanitizeText: with '/' in the blob alphabet, paths and stack frames stay readable", () => {
+  assert.equal(sanitizeText("at render (src/components/ContactSearch.tsx:12:3)", 300), "at render (src/components/ContactSearch.tsx:12:3)");
+  assert.equal(
+    sanitizeText("Failed to load https://wallet.example/_next/static/chunks/app/contacts/page.js", 300),
+    "Failed to load https://wallet.example/_next/static/chunks/app/contacts/page.js",
+  );
+  // The price of judging runs whole: a bare path with a digit or a symbol (here "_") is a blob too.
+  assert.equal(sanitizeText("Failed to load /_next/static/chunks/app/contacts/page.js", 300), "Failed to load [blob].js");
+  assert.equal(sanitizeText("GET /api/rpc/getBlockHeight 503", 300), "GET /api/rpc/getBlockHeight 503");
+  // Inside a URL, each path segment is judged alone: a token segment goes, the rest stays.
+  assert.equal(
+    sanitizeText(`at https://wallet.example/c/${SIG64_ENCODINGS.base64url}/view:1:2`, 300),
+    "at https://wallet.example/c/[blob]/view:1:2",
+  );
 });
 
 test("sanitizeText: control characters go and the length is capped", () => {
