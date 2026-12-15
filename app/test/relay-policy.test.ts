@@ -6,7 +6,7 @@ import { createAtaIdempotentIx } from "../src/lib/spl.ts";
 import { COMPUTE_BUDGET_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "../src/lib/config.ts";
 import { defaultCurrency } from "../src/lib/currencies.ts";
 const USDT_MINT = defaultCurrency().mint;
-import { createChargeIx, createWalletIx, delegationPda, executeIx, expireDelegationIx, revokeChargeIx, secp256r1Instruction, walletPda, type WalletAction } from "../src/lib/niara.ts";
+import { agentPda, createChargeIx, createWalletIx, delegationPda, executeIx, expireDelegationIx, revokeChargeIx, secp256r1Instruction, walletPda, type WalletAction } from "../src/lib/niara.ts";
 
 const relayer = Keypair.generate().publicKey;
 const passkey = Uint8Array.from([2, ...new Uint8Array(32).fill(7)]);
@@ -26,10 +26,11 @@ function precompile(n = 1) {
   );
 }
 
-async function execute(action: WalletAction, wallet = existingWallet, payer = relayer) {
+async function execute(action: WalletAction, wallet = existingWallet, payer = relayer, origin: PublicKey | null = null) {
   return executeIx({
     payer,
     wallet,
+    origin,
     action,
     nonce: 0n,
     expiresAt: 0n,
@@ -97,6 +98,35 @@ test("execute with exactly one precompile is accepted; rent-paying actions are f
     ctx,
   );
   assert.equal(agent.rentPaying, true);
+});
+
+test("execute_proposal (W7j): relayed as the owner's request, with the named agent's policy, for a payment or a limits change only", async () => {
+  const agent = Keypair.generate().publicKey;
+  const plan = await planRelay([precompile(), await execute(sol, existingWallet, relayer, agent)], ctx);
+  assert.deepEqual([plan.kind, plan.action, plan.rentPaying], ["execute", "transferSol", false]);
+  assert.ok(plan.wallet.equals(existingWallet));
+  const limits = await execute({ kind: "updateAgentLimits", agent, limits: { mints: [], recipients: [], expiresAt: 0n } }, existingWallet, relayer, agent);
+  assert.equal((await planRelay([precompile(), limits], ctx)).action, "updateAgentLimits");
+  // Anything an agent may not propose is refused before it reaches the program.
+  for (const a of [
+    { kind: "registerAlias", handle: "maria" },
+    { kind: "addAgent", agent, limits: { mints: [], recipients: [], expiresAt: 0n } },
+    { kind: "setPolicy", threshold: 1, solDailyAllowance: 0n, allowances: [] },
+  ] as WalletAction[]) {
+    await rejects([precompile(), await execute(a, existingWallet, relayer, agent)], "bad-execute");
+  }
+  // The sixth account must be the policy of the agent named in the data, read only.
+  const exec = await execute(sol, existingWallet, relayer, agent);
+  const swap = (i: number, k: { pubkey: PublicKey; isSigner: boolean; isWritable: boolean }) =>
+    new TransactionInstruction({ programId: exec.programId, keys: exec.keys.map((x, j) => (j === i ? k : x)), data: exec.data });
+  await rejects([precompile(), swap(5, { pubkey: agentPda(existingWallet, Keypair.generate().publicKey), isSigner: false, isWritable: false })], "bad-accounts");
+  await rejects([precompile(), swap(5, { ...exec.keys[5]!, isWritable: true })], "bad-accounts");
+  await rejects([precompile(), new TransactionInstruction({ programId: exec.programId, keys: exec.keys.slice(0, 5), data: exec.data })], "bad-execute");
+  // Same payer, wallet and precompile rules as execute.
+  await rejects([precompile(), await execute(sol, existingWallet, Keypair.generate().publicKey, agent)], "bad-payer");
+  await rejects([precompile(), await execute(sol, Keypair.generate().publicKey, relayer, agent)], "not-a-wallet");
+  await rejects([exec], "bad-precompile");
+  await rejects([precompile(), exec, await execute(sol)], "too-many-wallet-instructions");
 });
 
 test("compute budget is accepted within bounds only", async () => {

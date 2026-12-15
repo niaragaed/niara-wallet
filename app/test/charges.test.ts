@@ -36,7 +36,7 @@ const u64 = (n: bigint) => {
   new DataView(b.buffer).setBigInt64(0, n, true);
   return b;
 };
-const walletData = concat(DISC.wallet, new Uint8Array(32), u32(1), passkey, new Uint8Array(32), u64(0n), Uint8Array.of(255), Uint8Array.of(1), u64(0n), u64(0n), u64(0n), u32(0));
+const walletData = concat(DISC.wallet, new Uint8Array(32), u32(1), passkey, new Uint8Array(32), u64(0n), Uint8Array.of(255), Uint8Array.of(1), u64(0n), new Uint8Array(64), u32(0)); // threshold, SOL allowance, its 24-hour window (W7j), no mint allowances
 
 const chargeData = (p: { reference: PublicKey; amount: bigint; label: Uint8Array; creatorKind?: number; rentPayer?: PublicKey }) =>
   concat(
@@ -280,7 +280,7 @@ test("the session delegation is the execute that registered the key on-chain, ch
 
 /** The wallet after `passkey` was removed (only otherDevice left), and its on-chain device history. */
 function chainAfterRemoval(addedAt: number, removedAt: number): Connection {
-  const now = concat(DISC.wallet, new Uint8Array(32), u32(1), otherDevice, new Uint8Array(32), u64(0n), Uint8Array.of(255), Uint8Array.of(1), u64(0n), u64(0n), u64(0n), u32(0));
+  const now = concat(DISC.wallet, new Uint8Array(32), u32(1), otherDevice, new Uint8Array(32), u64(0n), Uint8Array.of(255), Uint8Array.of(1), u64(0n), new Uint8Array(64), u32(0)); // threshold, SOL allowance, its 24-hour window (W7j), no mint allowances
   const entry = (k: Uint8Array, a: number, r: number) => concat(k, u64(BigInt(a)), u64(BigInt(r)));
   const history = concat(DISC.deviceHistory, Uint8Array.of(1), wallet.toBytes(), Uint8Array.of(255), u32(2), entry(passkey, addedAt, removedAt), entry(otherDevice, 0, 0));
   return {

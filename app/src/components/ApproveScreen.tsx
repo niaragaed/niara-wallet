@@ -108,18 +108,24 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
   }, [proposal, session.wallet, t]);
 
   // The exact request the passkey will sign, rebuilt when the owner must review it again.
+  // An agent of this wallet that may act is recorded on-chain as the origin (execute_proposal, W7j): the
+  // program checks it is active and the passkey signs it. A key that is not an agent of this wallet is
+  // only warned about, and its request runs as the owner's own (no origin). Revoked and expired agents
+  // are blocked (approveBlock). So the plan waits for the agent's status.
+  const origin = agentStatus === "registered" ? proposal?.agent ?? null : null;
+  const statusKnown = agentStatus !== null;
   useEffect(() => {
-    if (!proposal) return;
+    if (!proposal || !statusKnown) return;
     let live = true;
     (async () => {
-      const prepared = await prepareOwnerAction(session, proposal.action);
-      const view = await buildApprovalView(proposal, { wallet: session.wallet, chainTag: prepared.chainTag, nonce: prepared.nonce, expiresAt: prepared.expiresAt });
+      const prepared = await prepareOwnerAction(session, proposal.action, origin);
+      const view = await buildApprovalView(proposal, { wallet: session.wallet, chainTag: prepared.chainTag, nonce: prepared.nonce, expiresAt: prepared.expiresAt, origin: prepared.origin });
       if (live) setSigning({ prepared, view });
     })().catch((e) => live && setError(errorText(e, t)));
     return () => {
       live = false;
     };
-  }, [proposal, session, planRound, t]);
+  }, [proposal, session, planRound, t, origin, statusKnown]);
 
   const date = (sec: bigint) => formatWhen(sec, lang);
 
@@ -134,9 +140,9 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
       let sig: string;
       if (a.kind === "transferToken") {
         const plan = await tokenTransferPlan(session.wallet, a.recipient, a.mint);
-        sig = await runOwnerAction(session, a, { accounts: plan.accounts, before: plan.before, prepared });
+        sig = await runOwnerAction(session, a, { accounts: plan.accounts, before: plan.before, prepared, origin: prepared.origin });
       } else {
-        sig = await runOwnerAction(session, a, { prepared });
+        sig = await runOwnerAction(session, a, { prepared, origin: prepared.origin });
       }
       setResult({ kind: "approved", sig });
       if (reference) {
@@ -301,6 +307,11 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
               </Row>
               <Row label={t.approve.chainTag}>
                 <Mono data-testid="approve-chain-tag">{signing.prepared.chainTag}</Mono>
+              </Row>
+              <Row label={t.approve.origin}>
+                <span data-testid="approve-origin" data-origin={signing.prepared.origin?.toBase58() ?? ""}>
+                  {signing.prepared.origin ? t.approve.originAgent : t.approve.originNone}
+                </span>
               </Row>
               <Row label={t.approve.challenge}>
                 <Mono className="break-all" data-testid="approve-challenge">

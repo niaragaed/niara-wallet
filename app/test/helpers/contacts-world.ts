@@ -89,7 +89,7 @@ export class World {
       getAccountInfo: async (key: PublicKey) => {
         if (key.equals(this.wallet)) {
           const keys = this.devices.flatMap((d) => [d.pubkey, d.cred]);
-          const data = concat(DISC.wallet, new Uint8Array(32), u32(this.devices.length), ...keys, i64(0n), Uint8Array.of(255), Uint8Array.of(1), i64(0n), i64(0n), i64(0n), u32(0));
+          const data = concat(DISC.wallet, new Uint8Array(32), u32(this.devices.length), ...keys, i64(0n), Uint8Array.of(255), Uint8Array.of(1), i64(0n), new Uint8Array(64), u32(0)); // threshold, SOL allowance, its 24-hour window (W7j), no mint allowances
           return { owner: PROGRAM_ID, data: Buffer.from(data), lamports: 1, executable: false };
         }
         if (key.equals(deviceHistoryPda(this.wallet)) && this.history.length > 0) {

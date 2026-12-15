@@ -57,7 +57,7 @@ pub fn agent_transfer_handler(ctx: Context<AgentTransfer>, amount: u64, recipien
         .authorize_payment(now, &mint_key, amount, &recipient)?;
 
     let wallet_info = ctx.accounts.wallet.to_account_info();
-    let (wallet, _) = Wallet::load(&wallet_info)?;
+    let (wallet, _) = Wallet::load(&wallet_info, now)?;
     let bump = [wallet.bump];
     let seeds: &[&[u8]] = &[WALLET_SEED, &wallet.id, &bump];
     token_interface::transfer_checked(

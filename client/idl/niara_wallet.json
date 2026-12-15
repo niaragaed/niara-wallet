@@ -476,6 +476,122 @@
       ]
     },
     {
+      "name": "execute_proposal",
+      "docs": [
+        "Owner path for an action an agent proposed (approval link): as",
+        "`execute`, with the agent's key (`origin`) in the passkey challenge; the agent",
+        "must be active on this wallet, and may only propose a payment or a",
+        "change of its own limits. Emits `AgentProposalExecuted`."
+      ],
+      "discriminator": [
+        186,
+        60,
+        116,
+        133,
+        108,
+        128,
+        111,
+        28
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "wallet",
+          "writable": true
+        },
+        {
+          "name": "instructions",
+          "address": "Sysvar1nstructions1111111111111111111111111"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "agent_policy",
+          "docs": [
+            "The proposing agent's policy on this wallet: read only."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  103,
+                  101,
+                  110,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              },
+              {
+                "kind": "arg",
+                "path": "origin"
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "origin",
+          "type": "pubkey"
+        },
+        {
+          "name": "action",
+          "type": {
+            "defined": {
+              "name": "WalletAction"
+            }
+          }
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "expires_at",
+          "type": "i64"
+        },
+        {
+          "name": "client_data",
+          "type": {
+            "vec": {
+              "defined": {
+                "name": "ClientDataJson"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "expire_delegation",
       "docs": [
         "Anyone ends a token delegation once its expiry has passed (or its SPL",
@@ -844,6 +960,19 @@
   ],
   "events": [
     {
+      "name": "AgentProposalExecuted",
+      "discriminator": [
+        206,
+        229,
+        56,
+        243,
+        239,
+        206,
+        208,
+        37
+      ]
+    },
+    {
       "name": "AgentTransfer",
       "discriminator": [
         195,
@@ -1049,7 +1178,7 @@
     {
       "code": 6009,
       "name": "ExecuteCount",
-      "msg": "Exactly one execute instruction per transaction"
+      "msg": "Exactly one execute or execute_proposal instruction per transaction"
     },
     {
       "code": 6010,
@@ -1375,6 +1504,11 @@
       "code": 6074,
       "name": "ReservedHandle",
       "msg": "This payment key is reserved: it looks like a bank, a payment brand, Niara or a support account"
+    },
+    {
+      "code": 6075,
+      "name": "ProposalNotAllowed",
+      "msg": "An agent can only propose a payment or a change of its own limits"
     }
   ],
   "types": [
@@ -1474,6 +1608,36 @@
       }
     },
     {
+      "name": "AgentProposalExecuted",
+      "docs": [
+        "`execute_proposal`: the owner approved with the passkey an action that an",
+        "active agent of the wallet proposed (approval link). Emitted right after",
+        "the same nonce's `OwnerActionExecuted`; `agent` was covered by the passkey",
+        "challenge and checked active on-chain."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "nonce",
+            "type": "u64"
+          },
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "agent",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
       "name": "AgentTransfer",
       "type": {
         "kind": "struct",
@@ -1516,8 +1680,8 @@
     {
       "name": "AllowanceState",
       "docs": [
-        "A daily allowance as stored on the wallet, with today's single-approval",
-        "spending (on `Wallet::day_index`)."
+        "A daily allowance as stored on the wallet, with its single-approval",
+        "spending over the last 24 hours."
       ],
       "type": {
         "kind": "struct",
@@ -1531,8 +1695,12 @@
             "type": "u64"
           },
           {
-            "name": "spent_today",
-            "type": "u64"
+            "name": "window",
+            "type": {
+              "defined": {
+                "name": "SpendWindow"
+              }
+            }
           }
         ]
       }
@@ -1861,7 +2029,7 @@
       "docs": [
         "A daily allowance as the owners sign it in `SetPolicy`: transfers of",
         "`mint` approved by fewer than `approval_threshold` passkeys may total at",
-        "most `amount` (base units) per UTC day."
+        "most `amount` (base units) in any 24 hours (`SPEND_WINDOW_SECS`)."
       ],
       "type": {
         "kind": "struct",
@@ -2168,6 +2336,59 @@
       }
     },
     {
+      "name": "SpendEntry",
+      "docs": [
+        "One recorded single-approval spend: `amount` base units at chain time `at`",
+        "(or later, once merged). `amount` 0 = an empty entry."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "at",
+            "type": "i64"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "SpendWindow",
+      "docs": [
+        "Single-approval spending of one asset over the last `SPEND_WINDOW_SECS`,",
+        "in `SPEND_WINDOW_ENTRIES` entries (64 bytes).",
+        "",
+        "A spend counts while `now - at < SPEND_WINDOW_SECS`. When every entry is",
+        "taken, the two oldest are merged into one that keeps the LATER time: a",
+        "spend may then count longer than 24 hours, never shorter. So at every",
+        "spend, everything spent in the 24 hours before it is counted, and no 86 400",
+        "consecutive seconds ever hold more single-approval spending than the",
+        "allowance (the property test in this file, and docs/program-v2-spec.md",
+        "§\"Sliding daily allowance\")."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "entries",
+            "type": {
+              "array": [
+                {
+                  "defined": {
+                    "name": "SpendEntry"
+                  }
+                },
+                4
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
       "name": "Wallet",
       "docs": [
         "Wallet PDA: [\"wallet\", id], id = sha256(first passkey pubkey). The id is",
@@ -2221,23 +2442,20 @@
             "type": "u8"
           },
           {
-            "name": "day_index",
-            "docs": [
-              "unix_ts / 86400 of the day the `*spent_today` counters refer to."
-            ],
-            "type": "i64"
-          },
-          {
             "name": "sol_daily_allowance",
             "docs": [
-              "Lamports per UTC day that transfers approved by fewer than",
-              "`approval_threshold` passkeys may move (0 = none)."
+              "Lamports that transfers approved by fewer than `approval_threshold`",
+              "passkeys may move in any 24 hours (0 = none)."
             ],
             "type": "u64"
           },
           {
-            "name": "sol_spent_today",
-            "type": "u64"
+            "name": "sol_window",
+            "type": {
+              "defined": {
+                "name": "SpendWindow"
+              }
+            }
           },
           {
             "name": "allowances",

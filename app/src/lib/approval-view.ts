@@ -3,6 +3,8 @@
 //
 // The owner's passkey signs the execute payload hash (client/src/program.ts, executePayloadHash):
 //   sha256("niara-wallet:execute:v2" | chain tag | program id | wallet | borsh(action) | nonce | expiresAt)
+// or, when the proposing agent is recorded as the origin (`execute_proposal`, W7j):
+//   sha256("niara-wallet:execute-origin:v1" | chain tag | program id | wallet | agent | borsh(action) | nonce | expiresAt)
 // buildApprovalView encodes the proposal's action to borsh, decodes those bytes back (the decoder
 // refuses trailing bytes), and recomputes that hash with the nonce, expiry and chain tag the page
 // will sign with. Every line the page shows comes from the decoded action and that plan; Approve
@@ -11,7 +13,7 @@ import type { PublicKey } from "@solana/web3.js";
 import type { Proposal } from "./approval.ts";
 import { hex } from "./bytes.ts";
 import { decodeAction } from "./cosign.ts";
-import { encodeAction, executePayloadHash, type WalletAction } from "./niara.ts";
+import { PROGRAM_ID, encodeAction, executePayloadHash, type WalletAction } from "./niara.ts";
 
 /** What the passkey signs besides the action: read from the wallet and the program's config just before. */
 export interface SigningPlan {
@@ -20,6 +22,8 @@ export interface SigningPlan {
   chainTag: string;
   nonce: bigint;
   expiresAt: bigint;
+  /** The proposing agent when it is recorded on-chain (an active agent of the wallet), else null. */
+  origin?: PublicKey | null;
 }
 
 export interface ApprovalView {
@@ -62,11 +66,12 @@ export async function buildApprovalView(p: Proposal, plan: SigningPlan): Promise
   } catch {
     action = null;
   }
-  const challenge = await executePayloadHash(plan.chainTag, plan.wallet, p.action, plan.nonce, plan.expiresAt);
+  const challenge = await executePayloadHash(plan.chainTag, plan.wallet, p.action, plan.nonce, plan.expiresAt, PROGRAM_ID, plan.origin ?? null);
   const matches =
     action !== null &&
     AGENT_KINDS.includes(action.kind) &&
     plan.wallet.equals(p.wallet) &&
+    (!plan.origin || plan.origin.equals(p.agent)) &&
     canonicalAction(action) === canonicalAction(p.action);
   return { bytes, action, challenge, matches };
 }

@@ -12,6 +12,13 @@ payload = sha256("niara-wallet:execute:v2"
                  || u32 LE len(action) || borsh(action)
                  || u64 LE nonce || i64 LE expires_at)
 
+execute_proposal (W7j) signs the proposing agent too:
+payload = sha256("niara-wallet:execute-origin:v1"
+                 || u32 LE len(chain_tag) || chain_tag
+                 || program id || wallet || origin agent
+                 || u32 LE len(action) || borsh(action)
+                 || u64 LE nonce || i64 LE expires_at)
+
 Usage: python3 scripts/payload_vectors.py
 """
 import hashlib
@@ -20,6 +27,7 @@ import sys
 
 PROGRAM_ID = "62hYjowYhyhzWNTxMeoNi4fzABn6LaS3qvGeCfitXYSA"
 DOMAIN = b"niara-wallet:execute:v2"
+ORIGIN_DOMAIN = b"niara-wallet:execute-origin:v1"
 B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
 
@@ -67,12 +75,13 @@ def set_policy(threshold, sol_daily_allowance, allowances):
     return u8(SET_POLICY) + body
 
 
-def payload_hash(chain_tag: str, wallet: bytes, action: bytes, nonce: int, expires_at: int) -> str:
+def payload_hash(chain_tag: str, wallet: bytes, action: bytes, nonce: int, expires_at: int, origin: bytes | None = None) -> str:
     tag = chain_tag.encode()
     data = (
-        DOMAIN
+        (DOMAIN if origin is None else ORIGIN_DOMAIN)
         + u32(len(tag)) + tag
         + b58decode(PROGRAM_ID) + wallet
+        + (b"" if origin is None else origin)
         + u32(len(action)) + action
         + u64(nonce) + i64(expires_at)
     )
@@ -85,7 +94,7 @@ TRANSFER = transfer_token(key(1), key(2), 1_234_567, 6, key(3))
 AGENT = add_agent(key(4), [(key(1), 100, 250)], [key(2)], 1_796_000_000)
 POLICY = set_policy(2, 1_000_000_000, [(key(1), 500_000_000)])
 
-# (label, chain tag, action, nonce, expected)
+# (label, chain tag, action, nonce, expected[, origin agent])
 VECTORS = [
     ("transfer devnet", "solana:devnet", TRANSFER, 5,
      "db992b5396eb60e305d0d82fe6c02eb36a9109621d2cd7bd5b5ca5bad464779d"),
@@ -95,13 +104,15 @@ VECTORS = [
      "f5485271f0382ec2f211e47f9428a437ad1bb859c7ba95d875b897aef186afe7"),
     ("set policy devnet", "solana:devnet", POLICY, 3,
      "05d4f7d65df75229a8a9dce414c154f5ca7d795705d2343c18fd8434f1018480"),
+    ("proposal devnet", "solana:devnet", TRANSFER, 5,
+     "e2be7b25582f103d250572cd7fa205016cbd58cde0e6f3c5b84a40ed9c282543", key(4)),
 ]
 
 
 def main() -> int:
     bad = 0
-    for label, tag, action, nonce, expected in VECTORS:
-        got = payload_hash(tag, WALLET, action, nonce, EXPIRES)
+    for label, tag, action, nonce, expected, *origin in VECTORS:
+        got = payload_hash(tag, WALLET, action, nonce, EXPIRES, origin[0] if origin else None)
         ok = got == expected
         bad += not ok
         print(f"{'ok ' if ok else 'BAD'} {label:17} {got}")

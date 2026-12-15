@@ -241,6 +241,7 @@ export const en = {
     agentOf: (who: string) => `${who}'s agent`,
     /** Under a payment this wallet's own agent made. */
     paidByAgent: "Paid by your agent",
+    requestedByAgent: "Requested by your agent, approved by you",
     agentConfig: {
       created: "Agent created",
       limits: "Agent limits changed",
@@ -296,6 +297,8 @@ export const en = {
     received: "Payment received",
     byAgent: "Paid by your agent",
     byAgentOther: "Paid by an AI agent",
+    requestedByAgent: "Requested by your agent, approved by you",
+    requestedByAgentOther: "Requested by an AI agent, approved by its owner",
     from: "From",
     to: "To",
     you: "You",
@@ -502,6 +505,9 @@ export const en = {
     nonce: "Wallet nonce",
     signedExpires: "Signature valid until",
     chainTag: "Network (chain tag)",
+    origin: "Recorded as",
+    originAgent: "Requested by this agent: the network records the agent with your approval",
+    originNone: "Your own action (this key is not an agent of your wallet)",
     challenge: "Passkey challenge",
     preparing: "Reading the wallet and the network to build what your passkey will sign…",
     actionMismatch: "The action decoded from the bytes your passkey would sign is not the one this request describes. Approving is off. Do not approve this request.",
@@ -630,9 +636,9 @@ export const en = {
     nOfM: (n: number, m: number) => `${n} of ${m} devices`,
     allowanceUsdt: "Daily allowance with one device (USDT)",
     allowanceSol: "Daily allowance with one device (SOL)",
-    allowanceHelp: "What one device alone may send per day (UTC). Type 0 for none.",
+    allowanceHelp: "What one device alone may send in any 24 hours. Type 0 for none.",
     rule: (usdt: string, sol: string, n: number) =>
-      `Up to ${usdt} and ${sol} per day with one device; above that, ${n} devices.`,
+      `Up to ${usdt} and ${sol} in any 24 hours with one device; above that, ${n} devices.`,
     oneDevice: "One device approves everything: there is no daily allowance.",
     protectedNote: (n: number) =>
       `Adding or removing devices, adding or changing agents, token delegation and changing these settings always need ${n} devices. Revoking an agent or a delegate needs one.`,
@@ -644,7 +650,7 @@ export const en = {
   },
   setup: {
     title: "Finish setting up your devices",
-    intro: (n: number) => `You chose ${n} devices. Add the other devices, then choose what one device alone may send per day.`,
+    intro: (n: number) => `You chose ${n} devices. Add the other devices, then choose what one device alone may send in any 24 hours.`,
     stillOneDevice: "This wallet is still a 1-device wallet.",
     stillOneDeviceText: (n: number) => `Until setup is finished, this device alone approves everything. Finish adding your ${n} devices.`,
     continue: "Continue device setup",

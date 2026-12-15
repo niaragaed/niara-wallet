@@ -82,7 +82,7 @@ test("approveDelegation: variant 16, protected (threshold), round-trips through 
   assert.equal(bytes[0], 16);
   assert.equal(bytes.length, 1 + 32 + 32 + 8 + 1 + 8);
   // DL3 proposal: a delegation is never paid from the daily allowance; granting always needs the threshold.
-  const policy = { passkeys: 2, approvalThreshold: 2, dayIndex: 0n, solDailyAllowance: 0n, solSpentToday: 0n, allowances: [{ mint, amount: 10n ** 12n, spentToday: 0n }] };
+  const policy = { passkeys: 2, approvalThreshold: 2, solDailyAllowance: 0n, solWindow: [], allowances: [{ mint, amount: 10n ** 12n, window: [] }] };
   assert.equal(requiredApprovals(policy, a), 2);
   assert.equal(requiredApprovals(policy, { kind: "revoke", tokenAccount: token }), 1);
   const link = encodeCosign({ wallet, action: a, nonce: 1n, expiresAt: BigInt(NOW + 300), accounts: { mint, tokenProgram: TOKEN_PROGRAM_ID }, approvals: [], note: "" });

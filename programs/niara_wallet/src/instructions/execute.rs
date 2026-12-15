@@ -3,9 +3,9 @@ use anchor_lang::{prelude::*, system_program};
 use crate::{
     actions::{self, ActionCtx, WalletAction},
     error::WalletError,
-    events::OwnerActionExecuted,
+    events::{AgentProposalExecuted, OwnerActionExecuted},
     state::*,
-    webauthn::{execute_payload_hash, verify_owner_assertions, ClientDataJson},
+    webauthn::{execute_origin_payload_hash, execute_payload_hash, verify_owner_assertions, ClientDataJson},
 };
 
 #[derive(Accounts)]
@@ -25,6 +25,34 @@ pub struct Execute<'info> {
     pub system_program: Program<'info, System>,
 }
 
+/// `execute_proposal`: the same accounts as `execute`, plus the policy of the
+/// agent that proposed the action (an approval link). The agent's key
+/// (`origin`, the first argument) is part of the passkey challenge
+/// (`execute_origin_payload_hash`).
+#[derive(Accounts)]
+#[instruction(origin: Pubkey)]
+pub struct ExecuteProposal<'info> {
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    /// CHECK: as in `Execute`.
+    #[account(mut)]
+    pub wallet: UncheckedAccount<'info>,
+    /// CHECK: address-checked instructions sysvar.
+    #[account(address = solana_instructions_sysvar::ID)]
+    pub instructions: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
+    /// The proposing agent's policy on this wallet: read only.
+    #[account(
+        seeds = [AGENT_SEED, wallet.key().as_ref(), origin.as_ref()],
+        bump = agent_policy.bump,
+        constraint = agent_policy.wallet == wallet.key() @ WalletError::InvalidAgent,
+        constraint = agent_policy.agent == origin @ WalletError::InvalidAgent,
+    )]
+    pub agent_policy: Account<'info, AgentPolicy>,
+}
+
 pub fn execute_handler<'info>(
     ctx: Context<'info, Execute<'info>>,
     action: WalletAction,
@@ -32,53 +60,117 @@ pub fn execute_handler<'info>(
     expires_at: i64,
     client_data: Vec<ClientDataJson>,
 ) -> Result<()> {
-    let wallet_info: &AccountInfo<'info> = ctx.accounts.wallet.as_ref();
-    let wallet_key = wallet_info.key();
-    let (mut wallet, legacy) = Wallet::load(wallet_info)?;
-    require!(nonce == wallet.nonce, WalletError::BadNonce);
+    let a = ctx.accounts;
+    run(
+        OwnerAccounts {
+            payer: a.payer.as_ref(),
+            config: &a.config,
+            wallet_info: a.wallet.as_ref(),
+            instructions: a.instructions.as_ref(),
+            system_program: a.system_program.as_ref(),
+            remaining: ctx.remaining_accounts,
+        },
+        action,
+        nonce,
+        expires_at,
+        client_data,
+        None,
+    )
+}
+
+pub fn execute_proposal_handler<'info>(
+    ctx: Context<'info, ExecuteProposal<'info>>,
+    origin: Pubkey,
+    action: WalletAction,
+    nonce: u64,
+    expires_at: i64,
+    client_data: Vec<ClientDataJson>,
+) -> Result<()> {
+    let a = ctx.accounts;
+    let policy = &a.agent_policy;
     let now = Clock::get()?.unix_timestamp;
+    policy.require_active(now)?;
+    // What an agent may propose (as the app's approval links): a payment, or
+    // a change of its own limits.
+    let allowed = match &action {
+        WalletAction::TransferSol { .. } | WalletAction::TransferToken { .. } => true,
+        WalletAction::UpdateAgentLimits { agent, .. } => *agent == origin,
+        _ => false,
+    };
+    require!(allowed, WalletError::ProposalNotAllowed);
+    run(
+        OwnerAccounts {
+            payer: a.payer.as_ref(),
+            config: &a.config,
+            wallet_info: a.wallet.as_ref(),
+            instructions: a.instructions.as_ref(),
+            system_program: a.system_program.as_ref(),
+            remaining: ctx.remaining_accounts,
+        },
+        action,
+        nonce,
+        expires_at,
+        client_data,
+        Some(origin),
+    )
+}
+
+struct OwnerAccounts<'a, 'info> {
+    payer: &'a AccountInfo<'info>,
+    config: &'a Config,
+    wallet_info: &'a AccountInfo<'info>,
+    instructions: &'a AccountInfo<'info>,
+    system_program: &'a AccountInfo<'info>,
+    remaining: &'info [AccountInfo<'info>],
+}
+
+/// The owner path of `execute` and `execute_proposal`; `origin` is the
+/// proposing agent, covered by the passkey challenge.
+fn run<'a, 'info>(
+    a: OwnerAccounts<'a, 'info>,
+    action: WalletAction,
+    nonce: u64,
+    expires_at: i64,
+    client_data: Vec<ClientDataJson>,
+    origin: Option<Pubkey>,
+) -> Result<()> {
+    let wallet_info = a.wallet_info;
+    let wallet_key = wallet_info.key();
+    let now = Clock::get()?.unix_timestamp;
+    let (mut wallet, smaller) = Wallet::load(wallet_info, now)?;
+    require!(nonce == wallet.nonce, WalletError::BadNonce);
     require!(now <= expires_at, WalletError::Expired);
-    wallet.roll_day(day_index(now));
 
     let mut action_bytes = Vec::new();
     action.serialize(&mut action_bytes)?;
-    let payload = execute_payload_hash(
-        ctx.accounts.config.chain_tag.as_bytes(),
-        &crate::ID,
-        &wallet_key,
-        &action_bytes,
-        nonce,
-        expires_at,
-    );
-    let signers = verify_owner_assertions(
-        &ctx.accounts.instructions,
-        &ctx.accounts.config,
-        &wallet,
-        &client_data,
-        &payload,
-    )?;
+    let tag = a.config.chain_tag.as_bytes();
+    let payload = match &origin {
+        None => execute_payload_hash(tag, &crate::ID, &wallet_key, &action_bytes, nonce, expires_at),
+        Some(agent) => {
+            execute_origin_payload_hash(tag, &crate::ID, &wallet_key, agent, &action_bytes, nonce, expires_at)
+        }
+    };
+    let signers = verify_owner_assertions(a.instructions, a.config, &wallet, &client_data, &payload)?;
     let approvals = signers.len() as u8;
     require!(
-        approvals >= action.required_approvals(&wallet),
+        approvals >= action.required_approvals(&wallet, now),
         WalletError::NotEnoughApprovals
     );
     // A transfer approved by fewer than `threshold` passkeys counts against
-    // today's allowance of its asset; one approved by the threshold does not.
+    // its asset's allowance over the last 24 hours; one approved by the
+    // threshold does not.
     if approvals < wallet.threshold() {
         if let Some((mint, amount)) = action.transfer() {
             let mint = mint.copied();
-            wallet.spend_allowance(mint.as_ref(), amount)?;
+            wallet.spend_allowance(mint.as_ref(), amount, now)?;
         }
     }
 
-    // A wallet created before the approval policy is grown to the current
-    // size first (the payer adds the rent), so actions see its final size.
-    if legacy {
-        grow_wallet(
-            ctx.accounts.payer.as_ref(),
-            wallet_info,
-            ctx.accounts.system_program.as_ref(),
-        )?;
+    // A wallet written in an older layout (before the approval policy, or
+    // with UTC-day counters before W7j) is grown to the current size first
+    // (the payer adds the rent), so actions see its final size.
+    if smaller {
+        grow_wallet(a.payer, wallet_info, a.system_program)?;
     }
 
     // Consume the nonce before running the action.
@@ -86,12 +178,12 @@ pub fn execute_handler<'info>(
 
     let kind = action.kind();
     let mut action_ctx = ActionCtx {
-        payer: ctx.accounts.payer.as_ref(),
-        chain_tag: &ctx.accounts.config.chain_tag,
+        payer: a.payer,
+        chain_tag: &a.config.chain_tag,
         wallet_info,
         wallet: &mut wallet,
-        system_program: ctx.accounts.system_program.as_ref(),
-        remaining: ctx.remaining_accounts,
+        system_program: a.system_program,
+        remaining: a.remaining,
         signers: &signers,
     };
     actions::run(&mut action_ctx, action)?;
@@ -101,6 +193,9 @@ pub fn execute_handler<'info>(
     wallet.try_serialize(&mut cursor)?;
 
     emit!(OwnerActionExecuted { wallet: wallet_key, nonce, kind, approvals });
+    if let Some(agent) = origin {
+        emit!(AgentProposalExecuted { wallet: wallet_key, nonce, kind, agent });
+    }
     Ok(())
 }
 

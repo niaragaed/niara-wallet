@@ -21,7 +21,7 @@ pub enum WalletError {
     CpiNotAllowed,
     #[msg("Exactly one secp256r1 precompile instruction is required")]
     PrecompileCount,
-    #[msg("Exactly one execute instruction per transaction")]
+    #[msg("Exactly one execute or execute_proposal instruction per transaction")]
     ExecuteCount,
     #[msg("Precompile instruction is malformed")]
     PrecompileMalformed,
@@ -153,4 +153,6 @@ pub enum WalletError {
     DomainLikeHandle,
     #[msg("This payment key is reserved: it looks like a bank, a payment brand, Niara or a support account")]
     ReservedHandle,
+    #[msg("An agent can only propose a payment or a change of its own limits")]
+    ProposalNotAllowed,
 }

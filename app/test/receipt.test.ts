@@ -55,7 +55,13 @@ test("receipt data: an agent payment is marked, and the receipt holds nothing be
   assert.ok(isTransfer(agent));
   const r = buildReceipt(agent, ctx);
   assert.equal(r.byAgent, true);
-  assert.deepEqual(Object.keys(r).sort(), ["agentSide", "amount", "byAgent", "counterpartyName", "direction", "explorerUrl", "from", "network", "signature", "testnet", "to", "when"]);
+  assert.equal(r.agentRequested, false, "the agent paid on its own: not an owner-approved proposal");
+  assert.deepEqual(Object.keys(r).sort(), ["agentRequested", "agentSide", "amount", "byAgent", "counterpartyName", "direction", "explorerUrl", "from", "network", "signature", "testnet", "to", "when"]);
+  // W7j: an owner-approved payment an agent proposed (AgentProposalExecuted) is marked on the payer's
+  // receipt; a plain owner payment is not.
+  const proposed = buildReceipt({ ...sent, proposedBy: Keypair.generate().publicKey } as TransferItem, ctx);
+  assert.deepEqual([proposed.byAgent, proposed.agentRequested, proposed.agentSide], [true, true, "payer"]);
+  assert.deepEqual([buildReceipt(sent, ctx).byAgent, buildReceipt(sent, ctx).agentRequested], [false, false]);
 });
 
 const labels = (d: typeof en.receipt): ReceiptLabels => ({ ...d, testnetMark: TESTNET_MARK });

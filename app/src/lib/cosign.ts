@@ -19,6 +19,7 @@ import {
   encodeAction,
   executePayloadHash,
   MAX_ASSERTIONS,
+  PROGRAM_ID,
   type ActionAccounts,
   type RawAssertion,
   type WalletAction,
@@ -44,6 +45,11 @@ export interface CosignRequest {
   approvals: CosignApproval[];
   /** Free text from the device that started it (shown as untrusted). */
   note: string;
+  /**
+   * The agent that proposed the action (an approval link, W7j): part of the challenge every device
+   * signs, sent as `execute_proposal`, so the chain records which agent asked. Absent: the owner's own.
+   */
+  origin?: PublicKey | null;
 }
 
 export class CosignError extends Error {}
@@ -152,6 +158,8 @@ interface RequestJson {
   acc?: Partial<Record<keyof ActionAccounts, string>>;
   s: ApprovalJson[];
   m?: string;
+  /** The proposing agent (CosignRequest.origin). */
+  o?: string;
 }
 
 const ACCOUNT_KEYS: (keyof ActionAccounts)[] = ["source", "destination", "tokenProgram", "mint", "rentPayer"];
@@ -190,6 +198,7 @@ export function encodeCosign(req: CosignRequest): string {
       g: toBase64Url(x.assertion.signature),
     })),
     ...(req.note ? { m: req.note.slice(0, 140) } : {}),
+    ...(req.origin ? { o: req.origin.toBase58() } : {}),
   };
   return toBase64Url(new TextEncoder().encode(JSON.stringify(json)));
 }
@@ -242,6 +251,7 @@ export function decodeCosign(fragment: string): CosignRequest {
     accounts,
     approvals,
     note: typeof json.m === "string" ? json.m.slice(0, 140) : "",
+    origin: json.o === undefined ? null : address(json.o, "agent"),
   };
 }
 
@@ -271,7 +281,7 @@ export async function verifyCosign(
   if (req.nonce !== wallet.nonce) {
     throw new CosignError("the wallet has changed since this request was made (another action ran); start again");
   }
-  const challenge = base64url(await executePayloadHash(opts.chainTag, req.wallet, req.action, req.nonce, req.expiresAt));
+  const challenge = base64url(await executePayloadHash(opts.chainTag, req.wallet, req.action, req.nonce, req.expiresAt, PROGRAM_ID, req.origin ?? null));
   const origins = opts.origins ?? CONFIGURED_ORIGINS;
   const seen: Uint8Array[] = [];
   for (const [i, a] of req.approvals.entries()) {

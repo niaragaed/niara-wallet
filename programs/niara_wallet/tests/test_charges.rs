@@ -751,7 +751,7 @@ fn niara_wallet_pays_through_execute_within_its_allowance() {
     assert_eq!(f.balance(&f.wallet_ata), AMOUNT);
     assert_eq!(f.balance(&p.ata), 100_000_000 - AMOUNT);
     assert!(!f.exists(&f.charge(&reference)));
-    assert_eq!(f.env.wallet(&p.wallet).allowances[0].spent_today, AMOUNT, "counts against the daily allowance");
+    assert_eq!(f.env.wallet(&p.wallet).allowances[0].window.spent(f.env.now()), AMOUNT, "counts against the daily allowance");
     let ev: ChargePaid = log_event(&meta).expect("ChargePaid log");
     assert_eq!((ev.payer, ev.path, ev.amount, ev.reference), (p.wallet, 1, AMOUNT, reference));
 
@@ -772,7 +772,7 @@ fn niara_wallet_above_its_allowance_needs_the_threshold() {
     let laptop = TestPasskey::new("customer-laptop");
     assert_ok(f.env.exec_by(&[&p.pk, &laptop], &p.wallet, action, pay_accounts(&f, &p, reference)));
     assert_eq!(f.balance(&f.wallet_ata), AMOUNT);
-    assert_eq!(f.env.wallet(&p.wallet).allowances[0].spent_today, 0);
+    assert_eq!(f.env.wallet(&p.wallet).allowances[0].window.spent(f.env.now()), 0);
 }
 
 #[test]

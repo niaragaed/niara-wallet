@@ -15,6 +15,10 @@ pub const SECP256R1_PROGRAM_ID: Pubkey = pubkey!("Secp256r1SigVerify111111111111
 
 /// Domain separator of the signed payload (versioned).
 pub const EXECUTE_DOMAIN: &[u8] = b"niara-wallet:execute:v2";
+/// Domain of an owner action proposed by an agent (`execute_proposal`): a
+/// distinct domain, so a challenge signed with an origin can never run as a
+/// plain `execute` or name another agent, and the reverse.
+pub const EXECUTE_ORIGIN_DOMAIN: &[u8] = b"niara-wallet:execute-origin:v1";
 
 // secp256r1 precompile layout (agave `solana-secp256r1-program`).
 const OFFSETS_START: usize = 2;
@@ -99,6 +103,32 @@ pub fn execute_payload_hash(
         chain_tag,
         program_id.as_ref(),
         wallet.as_ref(),
+        &(action.len() as u32).to_le_bytes(),
+        action,
+        &nonce.to_le_bytes(),
+        &expires_at.to_le_bytes(),
+    ])
+    .to_bytes()
+}
+
+/// sha256(EXECUTE_ORIGIN_DOMAIN | len(chain_tag) u32 LE | chain_tag | program id |
+/// wallet | origin agent | len(action) u32 LE | action | nonce u64 LE | expires_at i64 LE).
+pub fn execute_origin_payload_hash(
+    chain_tag: &[u8],
+    program_id: &Pubkey,
+    wallet: &Pubkey,
+    origin: &Pubkey,
+    action: &[u8],
+    nonce: u64,
+    expires_at: i64,
+) -> [u8; 32] {
+    hashv(&[
+        EXECUTE_ORIGIN_DOMAIN,
+        &(chain_tag.len() as u32).to_le_bytes(),
+        chain_tag,
+        program_id.as_ref(),
+        wallet.as_ref(),
+        origin.as_ref(),
         &(action.len() as u32).to_le_bytes(),
         action,
         &nonce.to_le_bytes(),
@@ -288,7 +318,8 @@ fn load_single_precompile(sysvar: &AccountInfo) -> Result<Vec<([u8; P256_COMPRES
             require!(precompile.is_none(), WalletError::PrecompileCount);
             precompile = Some(ix.data);
         } else if ix.program_id == crate::ID
-            && ix.data.get(..8) == Some(crate::instruction::Execute::DISCRIMINATOR)
+            && (ix.data.get(..8) == Some(crate::instruction::Execute::DISCRIMINATOR)
+                || ix.data.get(..8) == Some(crate::instruction::ExecuteProposal::DISCRIMINATOR))
         {
             executes += 1;
         }

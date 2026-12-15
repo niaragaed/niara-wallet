@@ -22,7 +22,7 @@
 // that the relayer already sent: a request copied from the chain cannot block the wallet.
 import "server-only";
 import { p256 } from "@noble/curves/nist";
-import type { Connection, PublicKey, TransactionInstruction } from "@solana/web3.js";
+import { PublicKey, type Connection, type TransactionInstruction } from "@solana/web3.js";
 import { DISC, decodeWallet } from "../accounts.ts";
 import { Reader, equalBytes, hex, toBase64Url } from "../bytes.ts";
 import { readAction } from "../cosign.ts";
@@ -73,16 +73,19 @@ function precompileSignatures(data: Uint8Array): { pubkey: Uint8Array; signature
 export async function parseOwnerRequest(ixs: readonly TransactionInstruction[], origins: readonly string[]): Promise<OwnerRequest | null> {
   try {
     const pre = ixs.filter((ix) => ix.programId.equals(SECP256R1_PROGRAM_ID));
-    const exec = ixs.filter((ix) => ix.programId.equals(PROGRAM_ID) && equalBytes(ix.data.subarray(0, 8), DISC.ixExecute));
+    // `execute`, or `execute_proposal` (W7j: an agent's proposal; its first argument is the agent).
+    const isOwnerIx = (d: Uint8Array) => equalBytes(d.subarray(0, 8), DISC.ixExecute) || equalBytes(d.subarray(0, 8), DISC.ixExecuteProposal);
+    const exec = ixs.filter((ix) => ix.programId.equals(PROGRAM_ID) && isOwnerIx(ix.data));
     if (pre.length !== 1 || exec.length !== 1) return null;
     const sigs = precompileSignatures(Uint8Array.from(pre[0]!.data));
     const data = Uint8Array.from(exec[0]!.data);
     const wallet = exec[0]!.keys[2]!.pubkey;
     const r = new Reader(data.subarray(8));
+    const origin = equalBytes(data.subarray(0, 8), DISC.ixExecuteProposal) ? new PublicKey(r.bytes(32)) : null;
     const action = readAction(r);
     const nonce = r.u64();
     const expiresAt = r.i64();
-    const payload = await executePayloadHash(DEVNET_CHAIN_TAG, wallet, action, nonce, expiresAt);
+    const payload = await executePayloadHash(DEVNET_CHAIN_TAG, wallet, action, nonce, expiresAt, PROGRAM_ID, origin);
     const challenge = toBase64Url(payload);
     const jsons: Uint8Array[] = [];
     const count = r.u32();

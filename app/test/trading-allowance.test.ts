@@ -92,7 +92,7 @@ test("the warning: the founder's PT text word for word, and its EN translation; 
 });
 
 test("granting an allowance needs the wallet's threshold; revoking it needs one device", () => {
-  const policy: ApprovalPolicy = { passkeys: 2, approvalThreshold: 2, dayIndex: 0n, solDailyAllowance: 0n, solSpentToday: 0n, allowances: [] };
+  const policy: ApprovalPolicy = { passkeys: 2, approvalThreshold: 2, solDailyAllowance: 0n, solWindow: [], allowances: [] };
   const grant = {
     kind: "approveDelegation" as const,
     tokenAccount: Keypair.generate().publicKey,

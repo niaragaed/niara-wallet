@@ -140,14 +140,17 @@ test("1 device by default; 2 devices chosen at creation; daily single-device all
   await expect(a.getByText("Type the daily allowance for USDT and SOL (0 for none).")).toBeVisible();
   await a.getByTestId("policy-usdt").fill("10");
   await a.getByTestId("policy-sol").fill("0.5");
-  await expect(a.getByTestId("policy-rule")).toHaveText("Up to US$ 10.00 USDT and 0.50 SOL per day with one device; above that, 2 devices.");
+  await expect(a.getByTestId("policy-rule")).toHaveText("Up to US$ 10.00 USDT and 0.50 SOL in any 24 hours with one device; above that, 2 devices.");
   await a.getByTestId("policy-save").click(); // the threshold is still 1: this device alone sends it
   await expect(a.getByTestId("setup-done")).toBeVisible();
   await a.goto("/");
   await expect(a.getByTestId("usdt-balance")).toHaveText("US$ 100.00 USDT");
   await expect(a.getByTestId("setup-banner")).toHaveCount(0);
 
-  // 3. Small payments with one device until the allowance; the next one needs both.
+  // 3. Small payments with one device until the allowance; the next one needs both. The allowance counts
+  // the last 24 hours of the chain clock (W7j), not a UTC day: a run that crosses midnight UTC (W6e's
+  // first run did, at 21:13 in UTC-3) no longer gets the allowance back halfway, so nothing here
+  // depends on the wall clock.
   await payByAlias(a, shopAlias, "4");
   await expect(a.getByTestId("pay-sent")).toBeVisible();
   await payByAlias(b, shopAlias, "4");

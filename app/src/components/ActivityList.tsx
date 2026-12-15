@@ -9,13 +9,14 @@
 // narrow, never cut), and the amount with its sign and colour (+ received, − sent). Direction is shown
 // by the arrow icon, never by a word. Every agent act wears the Nia-Orb instead of the arrow: money the
 // user's own agent paid (with "Paid by your agent"), money another wallet's agent paid the user (titled
-// "@alias's agent"), and the agent's configuration.
+// "@alias's agent"), a payment the owner approved at an agent's request (W7j: recorded on-chain, on both
+// sides), and the agent's configuration.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownLeft, ArrowUpRight } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { aliasesOf } from "@/lib/chain";
 import type { ActivityItem } from "@/lib/activity";
-import { agentPayerTitle, amountText, byAgent, isActivityRow, isAgentConfig, isOutgoing, isTransfer, receivedFromAgent, signOf, type Decimals, type TransferItem } from "@/lib/activity-view";
+import { agentPayerTitle, agentRequested, amountText, byAgent, isActivityRow, isAgentConfig, isOutgoing, isTransfer, receivedFromAgent, signOf, type Decimals, type TransferItem } from "@/lib/activity-view";
 import { EMPTY_BOOK, displayName, formatWhen, type NameBook } from "@/lib/display-name";
 import type { ContactFields } from "@/lib/contacts";
 import type { Session } from "@/lib/session";
@@ -110,8 +111,8 @@ export function ActivityRow({ item, decimals, book, onOpen }: { item: ActivityIt
           {name}
         </p>
         {item.type !== "received" && byAgent(item) ? (
-          <p className="text-xs text-text-secondary" data-testid="activity-paid-by-agent">
-            {t.activity.paidByAgent}
+          <p className="text-xs text-text-secondary" data-testid="activity-paid-by-agent" data-requested={agentRequested(item) ? "true" : undefined}>
+            {agentRequested(item) ? t.activity.requestedByAgent : t.activity.paidByAgent}
           </p>
         ) : null}
         <p className="text-xs text-text-muted" data-testid="activity-when">

@@ -3,7 +3,7 @@
 // labelled it, payment keys, short addresses, the date and the transaction signature).
 import { explorerTx } from "./config.ts";
 import { displayName, formatWhen, shortAddress, type NameBook } from "./display-name.ts";
-import { agentPayerTitle, amountText, byAgent, isOutgoing, paymentKeyOf, receivedFromAgent, signOf, type Decimals, type TransferItem } from "./activity-view.ts";
+import { agentPayerTitle, agentRequested, amountText, byAgent, isOutgoing, paymentKeyOf, receivedFromAgent, signOf, type Decimals, type TransferItem } from "./activity-view.ts";
 
 /** The cluster the app talks to. TESTNET ONLY: nothing simulated may look real. */
 export const NETWORK = { name: "Solana devnet", testnet: true } as const;
@@ -24,6 +24,8 @@ export interface ReceiptData {
   direction: "sent" | "received";
   /** An AI agent executed it. */
   byAgent: boolean;
+  /** The owner approved a payment the agent asked for (W7j): "requested by", not "paid by". */
+  agentRequested: boolean;
   /** Which side of an agent's payment this wallet is: "payer" (its own agent paid), "payee" (another wallet's agent paid it), null (no agent). */
   agentSide: "payer" | "payee" | null;
   /** The amount with its sign: "−US$ 12.50 USDC". */
@@ -75,6 +77,7 @@ export function buildReceipt(
   return {
     direction: out ? "sent" : "received",
     byAgent: byAgent(item),
+    agentRequested: agentRequested(item),
     agentSide: !byAgent(item) ? null : receivedFromAgent(item) ? "payee" : "payer",
     amount: `${signOf(item)}${amountText(item.mint, item.amount, ctx.decimals, ctx.lang)}`,
     counterpartyName,

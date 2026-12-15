@@ -473,6 +473,7 @@ export class NiaraAgent {
         howMany,
         `To send it on WhatsApp: ${whatsapp}`,
         `The link is signed by this agent and expires at ${iso(expiresAt)}. The payment only happens if the owner approves it in the app.`,
+        "When the owner approves it, the network records this agent as the one that asked (the owner's passkey signs the agent's key with the payment), so both wallets' activity show it as an agent act.",
         "Do not split the payment into smaller ones to get under a limit, and do not retry.",
       ].join("\n"),
       data: {
@@ -483,6 +484,8 @@ export class NiaraAgent {
         shortLinkExpiresAt: short?.expiresAt ?? null,
         approvalsRequired,
         reference: reference.toBase58(),
+        // W7j: the approval is sent as execute_proposal with this agent as its on-chain origin.
+        origin: this.agentKey.toBase58(),
         whatsappLink: whatsapp,
         expiresAt: iso(expiresAt),
         wallet: p.wallet.toBase58(),
@@ -833,9 +836,11 @@ export class NiaraAgent {
     const shown = i.mint === null ? formatAsset(i.amount, SOL_DECIMALS, null, "en") : meta ? this.tokenText(i.amount, meta) : `${amount} ${asset}`;
     const verb = i.type === "received" ? `received ${shown} from` : `${i.type === "agent" ? "agent sent" : "sent"} ${shown} to`;
     const who = i.counterparty ? i.counterparty.toBase58() : "unknown";
+    // W7j: a payment the owner approved at an agent's request (approval link), recorded on-chain.
+    const requestedBy = i.type !== "agent" && i.proposedBy ? i.proposedBy.toBase58() : null;
     return {
-      line: `${when} ${verb} ${who} ${base.explorer}`,
-      data: { ...base, amount, asset, counterparty: i.counterparty?.toBase58() ?? null, reference: i.reference?.toBase58() ?? null },
+      line: `${when} ${verb} ${who}${requestedBy ? ` (requested by agent ${requestedBy}, approved by the owner)` : ""} ${base.explorer}`,
+      data: { ...base, amount, asset, counterparty: i.counterparty?.toBase58() ?? null, reference: i.reference?.toBase58() ?? null, ...(requestedBy ? { requestedByAgent: requestedBy } : {}) },
     };
   }
 }

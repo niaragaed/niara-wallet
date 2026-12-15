@@ -5,9 +5,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { p256 } from "@noble/curves/nist";
-import { Keypair, type TransactionInstruction } from "@solana/web3.js";
+import { Keypair, type PublicKey, type TransactionInstruction } from "@solana/web3.js";
 import { concat, toBase64Url } from "../src/lib/bytes.ts";
-import { DEVNET_CHAIN_TAG, executePayloadHash, ownerInstructions, sha256, type WalletAction } from "../src/lib/niara.ts";
+import { DEVNET_CHAIN_TAG, PROGRAM_ID, executePayloadHash, ownerInstructions, sha256, type WalletAction } from "../src/lib/niara.ts";
 import { behindMinContextSlot, firstTurnOf, ownersRefusedRequest, parseOwnerRequest, rememberSent } from "../src/lib/server/owner-turn.ts";
 
 const ORIGINS = ["https://wallet.niaraglobal.com", "http://localhost:3000"];
@@ -22,8 +22,8 @@ function device() {
   return { sk, pubkey: p256.getPublicKey(sk, true) };
 }
 
-async function assertion(d: ReturnType<typeof device>, a: WalletAction, nonce: bigint, expiresAt: bigint, opts: { origin?: string; flags?: number; extra?: string } = {}) {
-  const challenge = toBase64Url(await executePayloadHash(DEVNET_CHAIN_TAG, wallet, a, nonce, expiresAt));
+async function assertion(d: ReturnType<typeof device>, a: WalletAction, nonce: bigint, expiresAt: bigint, opts: { origin?: string; flags?: number; extra?: string; agent?: PublicKey } = {}) {
+  const challenge = toBase64Url(await executePayloadHash(DEVNET_CHAIN_TAG, wallet, a, nonce, expiresAt, PROGRAM_ID, opts.agent ?? null));
   const json = `{"type":"webauthn.get","challenge":"${challenge}","origin":"${opts.origin ?? ORIGINS[1]}","crossOrigin":false${opts.extra ?? ""}}`;
   const clientDataJSON = new TextEncoder().encode(json);
   const authenticatorData = concat(await sha256(new TextEncoder().encode("localhost")), Uint8Array.of(opts.flags ?? 0x05, 0, 0, 0, 1));
@@ -32,8 +32,8 @@ async function assertion(d: ReturnType<typeof device>, a: WalletAction, nonce: b
   return { passkeyPubkey: d.pubkey, assertion: { authenticatorData, clientDataJSON, signature } };
 }
 
-async function request(signers: Awaited<ReturnType<typeof assertion>>[], over: { nonce?: bigint; expiresAt?: bigint; origins?: string[] } = {}): Promise<TransactionInstruction[]> {
-  return ownerInstructions({ payer, wallet, action, nonce: over.nonce ?? 4n, expiresAt: over.expiresAt ?? 2_000_000_000n, approvals: signers, origins: over.origins ?? ORIGINS, accounts });
+async function request(signers: Awaited<ReturnType<typeof assertion>>[], over: { nonce?: bigint; expiresAt?: bigint; origins?: string[]; agent?: PublicKey } = {}): Promise<TransactionInstruction[]> {
+  return ownerInstructions({ payer, wallet, action, nonce: over.nonce ?? 4n, expiresAt: over.expiresAt ?? 2_000_000_000n, approvals: signers, origins: over.origins ?? ORIGINS, accounts, origin: over.agent ?? null });
 }
 
 const NOW = 1_900_000_000;
@@ -55,6 +55,20 @@ test("the owner's own refused request earns a turn: compact and raw clientDataJS
   const req2 = await parseOwnerRequest(two, ORIGINS);
   assert.equal(req2?.signers.length, 2);
   assert.equal(await ownersRefusedRequest(req2!, [a.pubkey, b.pubkey], 5n, NOW), true);
+});
+
+test("an agent's proposal the owner approved (execute_proposal, W7j) earns a turn the same way, checked with the agent in the challenge", async () => {
+  const a = device();
+  const agent = Keypair.generate().publicKey;
+  const ixs = await request([await assertion(a, action, 4n, 2_000_000_000n, { agent })], { agent });
+  const req = await parseOwnerRequest(ixs, ORIGINS);
+  assert.ok(req, "parsed");
+  assert.equal(await ownersRefusedRequest(req!, [a.pubkey], 5n, NOW), true);
+  // Signed as a plain owner request but sent as a proposal (or for another agent): the signature does not verify.
+  const plainSig = await request([await assertion(a, action, 4n, 2_000_000_000n)], { agent });
+  assert.equal(await ownersRefusedRequest((await parseOwnerRequest(plainSig, ORIGINS))!, [a.pubkey], 5n, NOW), false);
+  const otherAgent = await request([await assertion(a, action, 4n, 2_000_000_000n, { agent: Keypair.generate().publicKey })], { agent });
+  assert.equal(await ownersRefusedRequest((await parseOwnerRequest(otherAgent, ORIGINS))!, [a.pubkey], 5n, NOW), false);
 });
 
 test("no turn: a key not on the wallet, a nonce not below the wallet's, an expired request, no user verification", async () => {

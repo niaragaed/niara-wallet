@@ -239,4 +239,19 @@ fn payload_vectors_match_client() {
         assert_eq!(hex(program), expected);
         assert_eq!(hex(payload_hash(tag, &wallet, action, nonce, 1_795_781_100)), expected);
     }
+    // execute_proposal (W7j): the same transfer proposed by agent key(4).
+    let mut bytes = Vec::new();
+    anchor_lang::AnchorSerialize::serialize(&transfer, &mut bytes).unwrap();
+    let expected = "e2be7b25582f103d250572cd7fa205016cbd58cde0e6f3c5b84a40ed9c282543";
+    let program = niara_wallet::webauthn::execute_origin_payload_hash(
+        b"solana:devnet",
+        &niara_wallet::ID,
+        &wallet,
+        &key(4),
+        &bytes,
+        5,
+        1_795_781_100,
+    );
+    assert_eq!(hex(program), expected);
+    assert_eq!(hex(origin_payload_hash("solana:devnet", &wallet, &key(4), &transfer, 5, 1_795_781_100)), expected);
 }

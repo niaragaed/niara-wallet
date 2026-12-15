@@ -240,6 +240,7 @@ export const pt: Dictionary = {
     unknownSender: "Remetente desconhecido",
     agentOf: (who: string) => `Agente ${who.startsWith("@") ? "da" : "de"} ${who}`,
     paidByAgent: "Pago pelo seu agente",
+    requestedByAgent: "Pedido pelo seu agente, aprovado por você",
     agentConfig: {
       created: "Agente criado",
       limits: "Limites do agente alterados",
@@ -295,6 +296,8 @@ export const pt: Dictionary = {
     received: "Pagamento recebido",
     byAgent: "Pago pelo seu agente",
     byAgentOther: "Pago por um agente de IA",
+    requestedByAgent: "Pedido pelo seu agente, aprovado por você",
+    requestedByAgentOther: "Pedido por um agente de IA, aprovado pelo dono",
     from: "De",
     to: "Para",
     you: "Você",
@@ -501,6 +504,9 @@ export const pt: Dictionary = {
     nonce: "Nonce da carteira",
     signedExpires: "Assinatura válida até",
     chainTag: "Rede (chain tag)",
+    origin: "Registrado como",
+    originAgent: "Pedido por este agente: a rede registra o agente junto com a sua aprovação",
+    originNone: "Ação sua (esta chave não é um agente da sua carteira)",
     challenge: "Desafio da passkey",
     preparing: "Lendo a carteira e a rede para montar o que a sua passkey vai assinar…",
     actionMismatch: "A ação decodificada dos bytes que a sua passkey assinaria não é a que este pedido descreve. Aprovar está desligado. Não aprove este pedido.",
@@ -629,9 +635,9 @@ export const pt: Dictionary = {
     nOfM: (n: number, m: number) => `${n} de ${m} aparelhos`,
     allowanceUsdt: "Limite diário com um aparelho (USDT)",
     allowanceSol: "Limite diário com um aparelho (SOL)",
-    allowanceHelp: "Quanto um aparelho sozinho pode enviar por dia (UTC). Digite 0 para nenhum.",
+    allowanceHelp: "Quanto um aparelho sozinho pode enviar em quaisquer 24 horas. Digite 0 para nenhum.",
     rule: (usdt: string, sol: string, n: number) =>
-      `Até ${usdt} e ${sol} por dia com um aparelho; acima disso, ${n} aparelhos.`,
+      `Até ${usdt} e ${sol} em quaisquer 24 horas com um aparelho; acima disso, ${n} aparelhos.`,
     oneDevice: "Um aparelho aprova tudo: não há limite diário.",
     protectedNote: (n: number) =>
       `Adicionar ou remover aparelhos, adicionar ou alterar agentes, delegar tokens e mudar estas configurações sempre precisam de ${n} aparelhos. Revogar um agente ou um delegado precisa de um.`,
@@ -643,7 +649,7 @@ export const pt: Dictionary = {
   },
   setup: {
     title: "Termine de configurar seus aparelhos",
-    intro: (n: number) => `Você escolheu ${n} aparelhos. Adicione os outros aparelhos e depois escolha quanto um aparelho sozinho pode enviar por dia.`,
+    intro: (n: number) => `Você escolheu ${n} aparelhos. Adicione os outros aparelhos e depois escolha quanto um aparelho sozinho pode enviar em quaisquer 24 horas.`,
     stillOneDevice: "Esta carteira ainda é de 1 aparelho.",
     stillOneDeviceText: (n: number) => `Até terminar a configuração, este aparelho sozinho aprova tudo. Termine de adicionar seus ${n} aparelhos.`,
     continue: "Continuar configuração dos aparelhos",

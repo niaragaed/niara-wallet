@@ -12,6 +12,7 @@ import type { Session } from "./session.ts";
 import { associatedTokenAddress, createAtaIdempotentIx } from "./spl.ts";
 import {
   DEVNET_CHAIN_TAG,
+  PROGRAM_ID,
   executePayloadHash,
   ownerInstructions,
   requiredApprovals,
@@ -81,8 +82,8 @@ export async function approvalsNeeded(walletKey: PublicKey, action: WalletAction
   return wallet ? requiredApprovals(approvalPolicy(wallet), action) : 1;
 }
 
-async function signWith(session: Session, req: Pick<CosignRequest, "wallet" | "action" | "nonce" | "expiresAt">, chainTag = DEVNET_CHAIN_TAG, prf?: PrfRequest) {
-  const challenge = await executePayloadHash(chainTag, req.wallet, req.action, req.nonce, req.expiresAt);
+async function signWith(session: Session, req: Pick<CosignRequest, "wallet" | "action" | "nonce" | "expiresAt" | "origin">, chainTag = DEVNET_CHAIN_TAG, prf?: PrfRequest) {
+  const challenge = await executePayloadHash(chainTag, req.wallet, req.action, req.nonce, req.expiresAt, PROGRAM_ID, req.origin ?? null);
   const assertion = await getAssertion(session.rpId, challenge, session.credentialId, prf);
   return { pubkey: session.passkeyPubkey, assertion };
 }
@@ -99,6 +100,7 @@ async function submit(req: CosignRequest, before: TransactionInstruction[]): Pro
     approvals: req.approvals.map((a) => ({ passkeyPubkey: a.pubkey, assertion: a.assertion })),
     origins,
     accounts: req.accounts,
+    origin: req.origin ?? null,
   });
   // Two devices can still sign the same nonce (both read it before either action landed). The
   // program executes at most one of them (nonce == wallet.nonce, consumed in the same transaction),
@@ -141,6 +143,8 @@ export interface PreparedOwnerAction {
   required: number;
   /** The 32 bytes the passkey will sign. */
   challenge: Uint8Array;
+  /** The agent that proposed the action (approval link), part of the challenge; null for the owner's own. */
+  origin: PublicKey | null;
 }
 
 /**
@@ -159,13 +163,14 @@ export async function prepareRemoval(session: Session, pubkey: Uint8Array): Prom
 /** Seconds before its expiry when a prepared request is no longer offered (time to tap the passkey and land). */
 export const PREPARED_MARGIN_SEC = 20;
 
-export async function prepareOwnerAction(session: Session, action: WalletAction): Promise<PreparedOwnerAction> {
+/** `origin`: the agent that proposed `action` (an approval link): the chain then records it (`execute_proposal`). */
+export async function prepareOwnerAction(session: Session, action: WalletAction, origin: PublicKey | null = null): Promise<PreparedOwnerAction> {
   const [wallet, config] = await Promise.all([loadWallet(session), configInfo()]);
   const required = requiredApprovals(approvalPolicy(wallet), action);
   const ttl = required > 1 ? COSIGN_TTL_SEC : OWNER_REQUEST_TTL_SEC;
   const expiresAt = BigInt(Math.floor(Date.now() / 1000) + ttl);
-  const challenge = await executePayloadHash(config.chainTag, session.wallet, action, wallet.nonce, expiresAt);
-  return { action, chainTag: config.chainTag, nonce: wallet.nonce, expiresAt, required, challenge };
+  const challenge = await executePayloadHash(config.chainTag, session.wallet, action, wallet.nonce, expiresAt, PROGRAM_ID, origin);
+  return { action, chainTag: config.chainTag, nonce: wallet.nonce, expiresAt, required, challenge, origin };
 }
 
 /**
@@ -186,6 +191,8 @@ export async function runOwnerAction(
     onSigned?: (req: CosignRequest) => void;
     /** Also ask the passkey for its PRF output in the same prompt (contacts' device key). */
     prf?: PrfRequest;
+    /** The agent that proposed the action (approval link); with `prepared`, it must be the prepared one. */
+    origin?: PublicKey | null;
   } = {},
 ): Promise<string> {
   // A removal is never signed unless prepareRemoval ran for that device.
@@ -194,6 +201,8 @@ export async function runOwnerAction(
   const required = requiredApprovals(approvalPolicy(wallet), action);
   const ttl = required > 1 ? COSIGN_TTL_SEC : OWNER_REQUEST_TTL_SEC;
   const p = opts.prepared;
+  const origin = p ? p.origin : (opts.origin ?? null);
+  if (p && (opts.origin ?? null)?.toBase58() !== p.origin?.toBase58()) throw new OwnerActionError("stale", "The request shown is not the one being signed; review it again");
   let chainTag = DEVNET_CHAIN_TAG;
   let nonce = wallet.nonce;
   let expiresAt = BigInt(Math.floor(Date.now() / 1000) + ttl);
@@ -201,7 +210,7 @@ export async function runOwnerAction(
     if (p.action !== action) throw new OwnerActionError("stale", "The request shown is not the one being signed; review it again");
     if (wallet.nonce !== p.nonce) throw new OwnerActionError("stale", "The wallet changed since this request was shown (another action was approved); review it again");
     if (BigInt(Math.floor(Date.now() / 1000) + PREPARED_MARGIN_SEC) >= p.expiresAt) throw new OwnerActionError("stale", "The request shown has expired; review it again");
-    const again = await executePayloadHash(p.chainTag, session.wallet, action, p.nonce, p.expiresAt);
+    const again = await executePayloadHash(p.chainTag, session.wallet, action, p.nonce, p.expiresAt, PROGRAM_ID, origin);
     if (!equalBytes(again, p.challenge)) throw new OwnerActionError("stale", "The challenge does not match what was shown; review it again");
     [chainTag, nonce, expiresAt] = [p.chainTag, p.nonce, p.expiresAt];
   }
@@ -212,6 +221,7 @@ export async function runOwnerAction(
     expiresAt,
     accounts: opts.accounts ?? {},
     note: "",
+    origin,
   };
   const req: CosignRequest = { ...base, approvals: [await signWith(session, base, chainTag, opts.prf)] };
   if (required > 1) throw new NeedsApproval(req, required);

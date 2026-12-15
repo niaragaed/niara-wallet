@@ -256,6 +256,31 @@ pub fn payload_hash(
     h.finalize().into()
 }
 
+/// Independent re-implementation of the payload of `execute_proposal`.
+pub fn origin_payload_hash(
+    chain_tag: &str,
+    wallet: &Pubkey,
+    agent: &Pubkey,
+    action: &WalletAction,
+    nonce: u64,
+    expires_at: i64,
+) -> [u8; 32] {
+    let mut action_bytes = Vec::new();
+    action.serialize(&mut action_bytes).unwrap();
+    let mut h = Sha256::new();
+    h.update(b"niara-wallet:execute-origin:v1");
+    h.update((chain_tag.len() as u32).to_le_bytes());
+    h.update(chain_tag.as_bytes());
+    h.update(program_id().as_ref());
+    h.update(wallet.as_ref());
+    h.update(agent.as_ref());
+    h.update((action_bytes.len() as u32).to_le_bytes());
+    h.update(&action_bytes);
+    h.update(nonce.to_le_bytes());
+    h.update(expires_at.to_le_bytes());
+    h.finalize().into()
+}
+
 /// Knobs for building (possibly invalid) assertions.
 #[derive(Clone)]
 pub struct Opts {
@@ -280,6 +305,9 @@ pub struct Opts {
     /// Pass clientDataJSON as ClientDataJson::Compact (relying party number
     /// `compact.0`, the bytes after `"crossOrigin":false`) instead of Raw.
     pub compact: Option<u8>,
+    /// Sign the challenge of `execute_proposal` naming this agent (None: the
+    /// plain `execute` challenge).
+    pub origin_agent: Option<Pubkey>,
 }
 
 impl Default for Opts {
@@ -299,6 +327,7 @@ impl Default for Opts {
             client_data_override: None,
             auth_data_override: None,
             compact: None,
+            origin_agent: None,
         }
     }
 }
@@ -489,13 +518,10 @@ impl Env {
     ) -> (PrecompileSig, ClientDataJson) {
         let signed_action = opts.signed_action.as_ref().unwrap_or(action);
         let signed_wallet = opts.signed_wallet.as_ref().unwrap_or(wallet);
-        let challenge = URL_SAFE_NO_PAD.encode(payload_hash(
-            &opts.chain_tag,
-            signed_wallet,
-            signed_action,
-            nonce,
-            expires_at,
-        ));
+        let challenge = URL_SAFE_NO_PAD.encode(match &opts.origin_agent {
+            None => payload_hash(&opts.chain_tag, signed_wallet, signed_action, nonce, expires_at),
+            Some(agent) => origin_payload_hash(&opts.chain_tag, signed_wallet, agent, signed_action, nonce, expires_at),
+        });
 
         let client_data = opts.client_data_override.clone().unwrap_or_else(|| {
             format!(
@@ -576,6 +602,71 @@ impl Env {
         )
     }
 
+    /// [precompile, execute_proposal] for `action` proposed by `agent`, one
+    /// assertion per signer as shaped by its opts (set `origin_agent` to sign
+    /// the origin challenge).
+    pub fn sign_proposal_by(
+        &self,
+        signers: &[(&TestPasskey, &Opts)],
+        wallet: &Pubkey,
+        agent: &Pubkey,
+        action: &WalletAction,
+        remaining: Vec<AccountMeta>,
+    ) -> Signed {
+        let first = signers[0].1;
+        let nonce = first.nonce.unwrap_or_else(|| self.wallet(wallet).nonce);
+        let expires_at = self.now() + first.expires_in;
+        let (sigs, client_data): (Vec<_>, Vec<_>) = signers
+            .iter()
+            .map(|(pk, opts)| self.assertion(pk, wallet, action, nonce, expires_at, opts))
+            .unzip();
+        let precompile = secp256r1_multi_ix(&sigs);
+        let execute = self.proposal_ix(wallet, agent, &agent_pda(wallet, agent), action, nonce, expires_at, client_data, remaining);
+        Signed { precompile, execute }
+    }
+
+    pub fn proposal_ix(
+        &self,
+        wallet: &Pubkey,
+        origin: &Pubkey,
+        agent_policy: &Pubkey,
+        action: &WalletAction,
+        nonce: u64,
+        expires_at: i64,
+        client_data: Vec<ClientDataJson>,
+        remaining: Vec<AccountMeta>,
+    ) -> Instruction {
+        let mut metas = accounts::ExecuteProposal {
+            payer: self.relayer.pubkey(),
+            config: config_pda(),
+            wallet: *wallet,
+            instructions: INSTRUCTIONS_SYSVAR,
+            system_program: system_program::ID,
+            agent_policy: *agent_policy,
+        }
+        .to_account_metas(None);
+        metas.extend(remaining);
+        Instruction::new_with_bytes(
+            program_id(),
+            &instruction::ExecuteProposal { origin: *origin, action: action.clone(), nonce, expires_at, client_data }.data(),
+            metas,
+        )
+    }
+
+    /// The owner approves with `pk` what `agent` proposed.
+    pub fn exec_proposal(
+        &mut self,
+        pk: &TestPasskey,
+        wallet: &Pubkey,
+        agent: &Pubkey,
+        action: WalletAction,
+        remaining: Vec<AccountMeta>,
+    ) -> TransactionResult {
+        let opts = Opts { origin_agent: Some(*agent), ..Opts::default() };
+        let s = self.sign_proposal_by(&[(pk, &opts)], wallet, agent, &action, remaining);
+        self.relay(&[s.precompile, s.execute])
+    }
+
     pub fn exec_with(
         &mut self,
         pk: &TestPasskey,
@@ -631,6 +722,34 @@ impl Env {
         self.svm.set_account(*wallet, acc).unwrap();
     }
 
+    /// Rewrites a wallet in the layout used before W7j (DAY_COUNTER_WALLET_SPACE
+    /// bytes: UTC-day counters), with `sol_spent` and `spent` (per allowance,
+    /// in order) spent on UTC day `day`, as wallets written by the previous
+    /// program version are.
+    pub fn make_day_counter(&mut self, wallet: &Pubkey, day: i64, sol_spent: u64, spent: &[u64]) {
+        let state = self.wallet(wallet);
+        let mut data = vec![0u8; niara_wallet::DAY_COUNTER_WALLET_SPACE];
+        let mut body = <Wallet as anchor_lang::Discriminator>::DISCRIMINATOR.to_vec();
+        state.id.serialize(&mut body).unwrap();
+        state.passkeys.serialize(&mut body).unwrap();
+        state.nonce.serialize(&mut body).unwrap();
+        state.bump.serialize(&mut body).unwrap();
+        state.approval_threshold.serialize(&mut body).unwrap();
+        day.serialize(&mut body).unwrap();
+        state.sol_daily_allowance.serialize(&mut body).unwrap();
+        sol_spent.serialize(&mut body).unwrap();
+        (state.allowances.len() as u32).serialize(&mut body).unwrap();
+        for (a, s) in state.allowances.iter().zip(spent) {
+            a.mint.serialize(&mut body).unwrap();
+            a.amount.serialize(&mut body).unwrap();
+            s.serialize(&mut body).unwrap();
+        }
+        data[..body.len()].copy_from_slice(&body);
+        let mut acc = self.svm.get_account(wallet).unwrap();
+        acc.data = data;
+        self.svm.set_account(*wallet, acc).unwrap();
+    }
+
     /// Wallet state read like the program does (either layout).
     pub fn wallet_any(&self, key: &Pubkey) -> Wallet {
         let acc = self.svm.get_account(key).expect("account missing");
@@ -649,9 +768,8 @@ impl Env {
                 nonce: l.nonce,
                 bump: l.bump,
                 approval_threshold: 1,
-                day_index: 0,
                 sol_daily_allowance: 0,
-                sol_spent_today: 0,
+                sol_window: Default::default(),
                 allowances: vec![],
             }
         } else {

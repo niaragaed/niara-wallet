@@ -276,6 +276,15 @@ export function CosignScreen({ session, fragment }: { session: Session; fragment
               <span data-testid="cosign-progress">{t.cosign.needs(req.approvals.length, checked.required)}</span>
             </Row>
           ) : null}
+          {req.origin ? (
+            // W7j: the agent that asked; every device signs it and the network records it with the payment.
+            <Row label={t.approve.origin}>
+              <span data-testid="cosign-origin" data-origin={req.origin.toBase58()}>
+                {t.approve.originAgent}
+                <Mono className="block text-xs">{req.origin.toBase58()}</Mono>
+              </span>
+            </Row>
+          ) : null}
           {req.note ? <Row label={t.cosign.note}>“{req.note}”</Row> : null}
           <Row label={t.cosign.expires}>{formatWhen(req.expiresAt, lang)}</Row>
         </dl>

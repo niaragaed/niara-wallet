@@ -244,7 +244,7 @@ fn delegated_amount_does_not_use_the_daily_allowance() {
     let exp = f.env.now() + DAY;
     assert_ok(f.by(&["a"], f.grant(EXCHANGE, 900_000, exp)));
     let w = f.env.wallet(&f.wallet);
-    assert_eq!(w.allowances[0].spent_today, 0);
+    assert_eq!(w.allowances[0].window.spent(f.env.now()), 0);
 }
 
 #[test]

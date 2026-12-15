@@ -19,7 +19,7 @@ import { ATA_PROGRAM_ID, COMPUTE_BUDGET_PROGRAM_ID } from "../config.ts";
 import { ACTION_KINDS, CHARGE_RENT_KINDS, DEVICE_RENT_KINDS, DISC, RENT_PAYING_KINDS } from "../accounts.ts";
 import { equalBytes } from "../bytes.ts";
 import { associatedTokenAddress, isTokenProgram } from "../spl.ts";
-import { PROGRAM_ID, SECP256R1_PROGRAM_ID, configPda, eventAuthority, walletPda } from "../niara.ts";
+import { PROGRAM_ID, SECP256R1_PROGRAM_ID, agentPda, configPda, eventAuthority, walletPda } from "../niara.ts";
 
 export const MAX_INSTRUCTIONS = 6;
 export const MAX_COMPUTE_UNITS = 1_400_000;
@@ -164,6 +164,9 @@ function checkExpireDelegation(ix: TransactionInstruction): PublicKey {
 
 type AccountMetaLike = { pubkey: PublicKey; isSigner: boolean; isWritable: boolean };
 
+/** What an agent may propose (execute_proposal; the program refuses anything else, ProposalNotAllowed). */
+const PROPOSABLE: readonly string[] = ["transferSol", "transferToken", "updateAgentLimits"];
+
 export async function planRelay(ixs: TransactionInstruction[], ctx: PolicyContext): Promise<RelayPlan> {
   if (ixs.length === 0) reject("empty", "no instructions");
   if (ixs.length > MAX_INSTRUCTIONS) reject("too-many-instructions", `at most ${MAX_INSTRUCTIONS} instructions`);
@@ -203,6 +206,23 @@ export async function planRelay(ixs: TransactionInstruction[], ctx: PolicyContex
         const variant = ix.data[8];
         if (variant === undefined || variant >= ACTION_KINDS.length) reject("bad-execute", "unknown action");
         niara = { index, kind: "execute", wallet: walletKey.pubkey, variant };
+      } else if (equalBytes(disc, DISC.ixExecuteProposal)) {
+        // W7j: an owner action an agent proposed. Same accounts as execute, then the agent's policy
+        // (read-only, the PDA of this wallet and the agent named in the first argument); relayed as an
+        // owner request ("execute") of the same action.
+        if (ix.keys.length < 6 || ix.data.length < 8 + 32 + 1) reject("bad-execute", "malformed execute_proposal");
+        expectPayer(ix, ctx.relayer, "execute_proposal");
+        expectKey(ix, 1, configPda(), false, "execute_proposal");
+        const walletKey = ix.keys[2]!;
+        if (walletKey.isSigner || !walletKey.isWritable) reject("bad-accounts", "execute_proposal: wallet must be writable");
+        expectKey(ix, 3, SYSVAR_INSTRUCTIONS_PUBKEY, false, "execute_proposal");
+        expectKey(ix, 4, SystemProgram.programId, false, "execute_proposal");
+        const agent = new PublicKey(ix.data.subarray(8, 40));
+        expectKey(ix, 5, agentPda(walletKey.pubkey, agent), false, "execute_proposal");
+        noSigners(ix, "execute_proposal", 1);
+        const variant = ix.data[40];
+        if (variant === undefined || !PROPOSABLE.includes(ACTION_KINDS[variant]!)) reject("bad-execute", "execute_proposal: an agent may only propose a payment or a change of its own limits");
+        niara = { index, kind: "execute", wallet: walletKey.pubkey, variant };
       } else if (equalBytes(disc, DISC.ixCreateCharge)) {
         niara = { index, kind: "create_charge", wallet: checkSessionCharge(ix, ctx.relayer, "create_charge") };
       } else if (equalBytes(disc, DISC.ixRevokeCharge)) {
@@ -210,7 +230,7 @@ export async function planRelay(ixs: TransactionInstruction[], ctx: PolicyContex
       } else if (equalBytes(disc, DISC.ixExpireDelegation)) {
         niara = { index, kind: "expire_delegation", wallet: checkExpireDelegation(ix) };
       } else {
-        reject("instruction-not-allowed", "only create_wallet, execute, a charges session's create_charge or revoke_charge, and expire_delegation are relayed");
+        reject("instruction-not-allowed", "only create_wallet, execute, execute_proposal, a charges session's create_charge or revoke_charge, and expire_delegation are relayed");
       }
     } else if (pid.equals(ATA_PROGRAM_ID)) {
       if (ix.data.length !== 1 || ix.data[0] !== 1 || ix.keys.length !== 6) {

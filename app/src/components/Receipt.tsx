@@ -137,7 +137,9 @@ export function ReceiptDialog({
             {receipt.agentSide ? (
               <p className="mt-1 flex items-center gap-2 text-sm text-text-secondary" data-testid="receipt-agent" data-side={receipt.agentSide}>
                 <NiaOrb title={t.activity.agent} className="h-9 w-9" data-testid="receipt-agent-orb" />
-                {receipt.agentSide === "payee" ? t.receipt.byAgentOther : t.receipt.byAgent}
+                {receipt.agentRequested
+                  ? receipt.agentSide === "payee" ? t.receipt.requestedByAgentOther : t.receipt.requestedByAgent
+                  : receipt.agentSide === "payee" ? t.receipt.byAgentOther : t.receipt.byAgent}
               </p>
             ) : null}
           </div>

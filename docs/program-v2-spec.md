@@ -994,3 +994,183 @@ throwaway copy pointed at a local validator ran the simulation (the W5 binary, a
 config, the admin funded locally): no error, 10,193 CU, the config grown to 1,137 bytes, pairs 0
 and 1 unchanged and pair 2 appended. Nothing was sent to devnet.
 
+
+### 15.9 Sliding 24-hour allowance and the agent as origin of an approved proposal (W7j, prepared, not deployed)
+
+Both changes are in one program upgrade, built and tested locally. Deployment waits for the founder.
+
+#### Sliding 24-hour single-approval allowance
+
+**Why.** The allowance counted a UTC day (`day_index`, `sol_spent_today`, `spent_today` per mint).
+A device alone could send the full allowance at 23:59 UTC and the full allowance again at 00:00 UTC.
+That is twice the allowance within one minute. The W6e multi-device test also failed once for this
+reason: it crossed midnight UTC (21:13 in UTC−3) and got its allowance back halfway through.
+
+**Rule.** "Daily" now means any 86 400 consecutive seconds of the chain clock. A transfer approved by
+fewer than `approval_threshold` passkeys needs its amount to fit in what single-approval transfers of
+the same asset used in the 24 hours before it. Transfers approved by the threshold still count for
+nothing.
+
+**State (`state.rs`, `SpendWindow`).** Each asset (SOL, and each token allowance) keeps 4 entries of
+`{ at: i64, amount: u64 }`, 64 bytes in all. A spend counts while `now - at < 86 400`.
+- A spend in the same second as an entry adds to that entry.
+- Otherwise the spend takes a free entry; an expired entry counts as free.
+- When all 4 entries are taken, the oldest is merged into the next oldest, which keeps the **later**
+  of the two times.
+
+So a merged spend may count for longer than 24 hours, never shorter. At each spend, everything
+spent in the 24 hours before it is counted (often more). No interval of 86 400 seconds can then
+hold more single-approval spending than the allowance.
+
+The window is conservative: it never undercounts, and after a merge it can overcount for at most 24
+hours. With 4 entries, a fifth spend within 24 hours of the first merges two entries; the owner then
+waits a little longer, or approves with the threshold.
+
+Two designs were rejected:
+- The weighted sliding-window counter (two buckets) is approximate. Example: 100 spent at 23:59, then
+  50 allowed at 12:00 the next day, so 150 within about 12 hours.
+- A token bucket refilling continuously allows about twice the allowance in 24 hours.
+
+**Proof by test.**
+- `state.rs` `spend_window_tests::no_24_hours_ever_hold_more_than_the_cap`: 2 000 random seeds, 200
+  attempts each, random gaps from 0 s to 30 h, random amounts. Every accepted spend is replayed
+  against every 86 400-second interval: none holds more than the cap. Every check also proves the
+  window never undercounts.
+- The same suite covers: an exact count until a merge, a merge keeping the later time and the
+  total, exactly 86 400 s counted, and the conversion of day counters.
+- On-chain (`tests/test_multi_approval.rs`):
+  - midnight does not reset the allowance, 24 hours do;
+  - each spend comes back exactly 24 hours after it;
+  - 60 random spends through the program, with the same interval check;
+  - a policy change keeps the last 24 hours of spending;
+  - migration of day-counter wallets.
+
+**Layouts and migration.** `Wallet::load(info, now)` reads three layouts:
+
+| Layout | Size | Since | Read as |
+|---|---|---|---|
+| Legacy (no policy) | 313 bytes | before multi-device | threshold 1, no allowance |
+| UTC-day counters | 534 bytes | multi-device, before W7j | converted (below) |
+| 24-hour windows | **806 bytes** (`WALLET_SPACE`) | W7j | as stored |
+
+A 534-byte wallet's counter for UTC day `d` becomes one entry per asset:
+- `d` is today, or later after a clock step back: the spend is placed at `now`.
+- `d` is yesterday: the spend is placed at the last second of `d`, and counts until 24 hours after
+  that day ends.
+- `d` is older: nothing is counted.
+
+Each spend therefore counts at least as long as it would have under any real spending time. Nothing
+spent in the last 24 hours is forgotten, at the cost of up to 24 hours of extra counting right after
+the upgrade.
+
+The first owner `execute` grows the account to 806 bytes. The payer (the relayer) adds exactly the
+missing rent, so the wallet's spendable SOL is unchanged. Agent, charge and delegation paths read
+the old layout without writing it.
+
+Devnet on 2026-12-15 (`getProgramAccounts`): **3 wallets at 534 bytes, none at 313 or 806.**
+
+| Size | Rent-exempt minimum (devnet, 2026-12-15) |
+|---|---|
+| 313 bytes | 1,135,575 lamports |
+| 534 bytes | 1,704,650 lamports |
+| 806 bytes | 2,405,050 lamports |
+
+Growing 534 → 806 costs the relayer 700,400 lamports per wallet (0.0007004 SOL), about 0.0021 SOL
+for the 3 devnet wallets. New wallets are created at 806 bytes, so the relayer pays 700,400 lamports
+more per creation than before.
+
+The app and the connector read all three layouts:
+- `app/src/lib/accounts.ts` `decodeWallet` converts a 534-byte wallet exactly as the program does
+  (`windowFromDayCounter`).
+- `client/src/program.ts` `allowanceLeft` and `requiredApprovals` use the window. They also say when
+  the oldest counted spend frees up (`nextRelease`).
+- The balance's rent reserve uses the wallet's current size.
+
+**Not changed: agent daily caps.** `AgentPolicy` still counts a UTC day (`day_index`, `spent_today`
+per mint), so an agent can still spend its cap just before and again just after midnight UTC, within
+its per-payment maximum. Moving agents to the same window changes `AgentPolicy` (578 bytes) and every
+agent payment path. It is listed in the pre-mainnet checklist (P11).
+
+**Cost.**
+
+Measured in LiteSVM on the same scenario: two passkeys, threshold 2, an allowance of 1 token (a 6-decimal
+test mint), transfers of 0.125 token one minute apart. "Before" is the HEAD build, wallets at 534 bytes.
+
+| Transfer | Before (UTC-day counter) | W7j (24-hour window) |
+|---|---|---|
+| Single-approval token transfer, window empty | 19,490 CU | 20,222 CU (+732) |
+| Same, with 1 / 2 / 3 entries in the window | 19,490 CU | 20,223 / 20,225 / 20,227 CU |
+| Same, window full: the oldest two entries merge | 19,490 CU | 20,332 / 20,356 CU (+866 at most) |
+| Two-approval token transfer (window not touched) | 22,317 CU | 22,844 CU (+527) |
+| First owner action of a 534-byte wallet (single-approval SOL transfer, grows to 806) | n/a | 19,130 CU |
+
+Every figure is far below the 200,000 CU default limit of an instruction. The account grows by
+272 bytes (534 → 806); a new wallet's rent is 700,400 lamports higher.
+
+#### The agent as origin of an owner-approved proposal
+
+**Why.** Above its limits an agent can only produce an approval link (`/approve#a=…`, signed by the
+agent's ed25519 key). The owner then signs the exact action with the passkey through `execute`. The
+chain recorded an ordinary owner transfer, so neither wallet's Activity could tell that an agent had
+asked. Two devnet payments were made this way (W7j audit: `c3JE44Yu…`, 15 USDT, and `5YoTyS48…`,
+25 USDT, both on 2026-11-28). They show as plain owner payments and **can never gain an origin**: the
+passkeys signed `execute` challenges with no agent in them.
+
+**Instruction `execute_proposal(origin: Pubkey, action, nonce, expires_at, client_data)`.**
+- **Accounts:** those of `execute`, then the agent's policy (read only, seeds
+  `["agent", wallet, origin]`, with `policy.wallet == wallet` and `policy.agent == origin`).
+- **Checks before the owner path:** the agent is active (not revoked, not past `expires_at`:
+  `AgentRevoked` 6040 / `AgentExpired` 6041). The action is one an agent may propose: `TransferSol`,
+  `TransferToken`, or `UpdateAgentLimits` of that same agent (`ProposalNotAllowed`, 6075, appended).
+- **Then:** exactly the `execute` path: nonce, expiry, passkey assertions, approvals and the allowance.
+- **Challenge:**
+  `sha256("niara-wallet:execute-origin:v1" | u32 len | chain tag | program id | wallet | origin | u32 len | action | nonce | expires_at)`.
+  - The domain is distinct, so a plain `execute` challenge cannot run as a proposal.
+  - A proposal's challenge cannot run as a plain `execute`, or name another agent.
+- **One owner instruction per transaction:** `execute` and `execute_proposal` count together
+  (`ExecuteCount`).
+- **Event:** `AgentProposalExecuted { wallet, nonce, kind, agent }`, emitted right after the same
+  nonce's `OwnerActionExecuted`.
+  - Older decoders see an ordinary owner action.
+  - New ones mark the transfer as the agent's act on both sides: "Requested by your agent, approved
+    by you" for the payer, the paying wallet's agent for the payee.
+
+**App and connector.**
+- The approval page sends `execute_proposal` when the agent is registered and active. It shows "Recorded
+  as: requested by this agent". A key that is not an agent of the wallet is warned about, as before,
+  and its request stays the owner's own; revoked and expired agents are blocked, as before.
+- Multi-device approvals carry the origin in the `/cosign` link (`o`), and every device signs it.
+- The relayer accepts `execute_proposal` only with the policy PDA of the named agent and a proposable
+  action. Its retry turn (W7j task A) parses both instructions.
+- The MCP's approval output says the approval records the agent (`origin` in its data), and
+  `recent_activity` names it.
+
+**Cost.**
+
+The same token transfer, signed by one passkey on a wallet without an allowance:
+
+| Instruction | CU |
+|---|---|
+| `execute` | 19,666 |
+| `execute_proposal` (the agent's policy read, the origin in the challenge, the extra event) | 22,753 (+3,087) |
+
+No account grows: the agent's policy is read only.
+
+**Binary.**
+
+`target/deploy/niara_wallet.so` built with `scripts/build.sh` (anchor-cli 1.2.2): **648,264 bytes**,
+sha256 `61107fb6255f7b5b07839c7b5ae05ac9ee8e6fcf50e601f663aa45e5e4261e42`. The HEAD build was
+623,056 bytes (sha256 `b4177962f8a9422b8b5f5346d2824a374d3cb25bdd073486e745205341e705ac`), +25,208 bytes.
+
+The devnet ProgramData (`22Q3FdkCd48EMmUiXRudK6jPGSYmeYGrXqzcaAUKXE91`) holds exactly 623,056 bytes
+of program on 2026-12-15, so the upgrade needs `solana program extend` by at least 25,208 bytes first.
+Its rent-exempt minimum then rises from 1.604814675 SOL to 1.669725275 SOL (about 0.0649 SOL more,
+paid by the upgrade authority).
+
+Upgrade order (not done in W7j):
+1. `extend`.
+2. `upgrade` with this binary.
+3. Deploy the app and the connector, which read all three wallet layouts and both owner instructions.
+
+An app deployed before the program would send `execute_proposal` to a program without it. Until the
+upgrade, approval links fail with an unknown instruction, so the app must not go first.

@@ -1,7 +1,7 @@
 // What an owner's `execute` instruction said about an agent: the agent key and, for add / update, the
 // limits the owner signed. The program has no event for a renewal (an UpdateAgentLimits that only moves
 // the expiry later) and no instruction of its own for it: the instruction is `execute` (discriminator
-// DISC.ixExecute, from the IDL) carrying the WalletAction variant UpdateAgentLimits (variant index 7 in
+// DISC.ixExecute, from the IDL; or `execute_proposal`, DISC.ixExecuteProposal, when the agent asked for it) carrying the WalletAction variant UpdateAgentLimits (variant index 7 in
 // the IDL's WalletAction enum, ACTION_KINDS here). Whether an update is a renewal is decided by comparing
 // it with the agent's previous limits (`isRenewal`).
 import { PublicKey, type Connection, type VersionedTransactionResponse } from "@solana/web3.js";
@@ -44,12 +44,14 @@ export function agentActionsOf(tx: VersionedTransactionResponse): AgentActionDat
   for (const ix of msg.compiledInstructions ?? []) {
     if (!keys[ix.programIdIndex]?.equals(PROGRAM_ID)) continue;
     const data = ixBytes(ix.data);
-    if (data.length < 9 || !equalBytes(data.subarray(0, 8), DISC.ixExecute)) continue;
-    const kind = VARIANTS[data[8]!];
+    // `execute`, or `execute_proposal` (W7j: the proposing agent comes first, then the action).
+    const at = equalBytes(data.subarray(0, 8), DISC.ixExecute) ? 8 : equalBytes(data.subarray(0, 8), DISC.ixExecuteProposal) ? 40 : -1;
+    if (at < 0 || data.length < at + 1) continue;
+    const kind = VARIANTS[data[at]!];
     if (!kind) continue;
     try {
       const r = new Reader(data);
-      r.bytes(9);
+      r.bytes(at + 1);
       const agent = new PublicKey(r.bytes(32));
       if (kind === "revokeAgent") {
         out.push({ kind, agent, limits: null });

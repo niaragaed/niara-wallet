@@ -25,7 +25,7 @@ const u64 = (n: bigint) => {
   new DataView(b.buffer).setBigInt64(0, n, true);
   return b;
 };
-const walletData = concat(DISC.wallet, new Uint8Array(32), u32(1), passkey, new Uint8Array(32), u64(0n), Uint8Array.of(255), Uint8Array.of(1), u64(0n), u64(0n), u64(0n), u32(0));
+const walletData = concat(DISC.wallet, new Uint8Array(32), u32(1), passkey, new Uint8Array(32), u64(0n), Uint8Array.of(255), Uint8Array.of(1), u64(0n), new Uint8Array(64), u32(0)); // threshold, SOL allowance, its 24-hour window (W7j), no mint allowances
 const chain = {
   async getAccountInfo(key: PublicKey) {
     return key.equals(wallet) ? { owner: PROGRAM_ID, data: Buffer.from(walletData), lamports: 1, executable: false } : null;

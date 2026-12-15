@@ -73,6 +73,21 @@ pub mod niara_wallet {
         instructions::execute::execute_handler(ctx, action, nonce, expires_at, client_data)
     }
 
+    /// Owner path for an action an agent proposed (approval link): as
+    /// `execute`, with the agent's key (`origin`) in the passkey challenge; the agent
+    /// must be active on this wallet, and may only propose a payment or a
+    /// change of its own limits. Emits `AgentProposalExecuted`.
+    pub fn execute_proposal<'info>(
+        ctx: Context<'info, ExecuteProposal<'info>>,
+        origin: Pubkey,
+        action: WalletAction,
+        nonce: u64,
+        expires_at: i64,
+        client_data: Vec<ClientDataJson>,
+    ) -> Result<()> {
+        instructions::execute::execute_proposal_handler(ctx, origin, action, nonce, expires_at, client_data)
+    }
+
     /// Agent path: token transfer within the agent's on-chain policy.
     pub fn agent_transfer(
         ctx: Context<AgentTransfer>,

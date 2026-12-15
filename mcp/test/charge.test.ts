@@ -35,7 +35,7 @@ import { PROGRAM_ID } from "../../client/src/index.ts";
 
 const u32 = (n: number) => Uint8Array.from([n & 255, (n >> 8) & 255, (n >> 16) & 255, n >>> 24]);
 const walletKey = Keypair.generate().publicKey;
-const walletData = concat(DISC.wallet, new Uint8Array(32), u32(1), Uint8Array.of(2), new Uint8Array(32), new Uint8Array(32), new Uint8Array(8), Uint8Array.of(255), Uint8Array.of(1), new Uint8Array(24), u32(0));
+const walletData = concat(DISC.wallet, new Uint8Array(32), u32(1), Uint8Array.of(2), new Uint8Array(32), new Uint8Array(32), new Uint8Array(8), Uint8Array.of(255), Uint8Array.of(1), new Uint8Array(8 + 64), u32(0)); // threshold, SOL allowance and its 24-hour window (W7j), no mint allowances
 /** Devnet, one Niara wallet and nothing else; no transaction history. */
 const devnet = {
   getGenesisHash: async () => DEVNET_GENESIS_HASH,

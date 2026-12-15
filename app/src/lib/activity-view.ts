@@ -21,8 +21,14 @@ export function amountText(mint: PublicKey | null, amount: bigint, decimals: Dec
 /** The transfer kinds: the ones with a counterparty, a direction and an amount. */
 export type TransferItem = Extract<ActivityItem, { type: "sent" | "received" | "agent" }>;
 export const isTransfer = (i: ActivityItem): i is TransferItem => i.type === "sent" || i.type === "received" || i.type === "agent";
-/** An AI agent executed it: the wallet's own agent paid, or the payer's agent paid this wallet. */
-export const byAgent = (i: TransferItem): boolean => i.type === "agent" || ("viaAgent" in i && !!i.viaAgent) || (i.type === "received" && !!i.agent);
+/**
+ * An AI agent acted: the wallet's own agent paid, the payer's agent paid this wallet, or (W7j) the
+ * owner approved a payment an agent asked for (`proposedBy`, recorded on-chain).
+ */
+export const byAgent = (i: TransferItem): boolean =>
+  i.type === "agent" || ("viaAgent" in i && !!i.viaAgent) || (i.type === "received" && !!i.agent) || agentRequested(i);
+/** The owner approved with the passkey a payment an agent asked for (an approval link, W7j). */
+export const agentRequested = (i: TransferItem): boolean => "proposedBy" in i && !!i.proposedBy;
 
 /** An agent's configuration changed (created, limits changed, revoked, renewed): an agent act, shown with the Nia-Orb. */
 export type AgentConfigItem = Extract<ActivityItem, { type: "agentConfig" }>;

@@ -162,22 +162,23 @@ impl WalletAction {
     }
 
     /// Distinct passkeys this action needs on `wallet` (as it is before the
-    /// action runs, with its day already rolled). Protected actions need the
+    /// action runs) at chain time `now`. Protected actions need the
     /// threshold: passkey changes, adding or changing an agent, token
     /// delegation and policy changes. A transfer needs the threshold when it
-    /// does not fit in today's single-approval allowance of its asset.
+    /// does not fit in its asset's single-approval allowance over the 24
+    /// hours up to `now`.
     /// Actions that only reduce risk (revoking an agent or a delegate) and
     /// payment keys need one, and so do charges (opening, revoking, the
     /// charges session: none moves funds; paying one is a transfer). With
     /// threshold 1 everything needs one.
-    pub fn required_approvals(&self, wallet: &Wallet) -> u8 {
+    pub fn required_approvals(&self, wallet: &Wallet, now: i64) -> u8 {
         let threshold = wallet.threshold();
         let protected = match self {
             WalletAction::TransferSol { .. }
             | WalletAction::TransferToken { .. }
             | WalletAction::PayCharge { .. } => {
                 let (mint, amount) = self.transfer().unwrap_or((None, 0));
-                !wallet.fits_allowance(mint, amount)
+                !wallet.fits_allowance(mint, amount, now)
             }
             WalletAction::Approve { .. }
             | WalletAction::ApproveDelegation { .. }
@@ -804,14 +805,14 @@ fn set_policy(
     let w = &mut *ctx.wallet;
     w.approval_threshold = threshold;
     w.sol_daily_allowance = sol_daily_allowance;
-    // Keep today's spending for mints that stay, so a policy change never
-    // resets a counter (execute already rolled the day).
+    // Keep the last 24 hours' spending of mints that stay (and of SOL), so a
+    // policy change never resets a window.
     w.allowances = allowances
         .iter()
         .map(|a| AllowanceState {
             mint: a.mint,
             amount: a.amount,
-            spent_today: w.allowance(Some(&a.mint)).1,
+            window: w.allowance(Some(&a.mint)).1,
         })
         .collect();
     emit!(PolicyUpdated {

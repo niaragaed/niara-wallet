@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { p256 } from "@noble/curves/nist";
-import { Keypair } from "@solana/web3.js";
+import { Keypair, type PublicKey } from "@solana/web3.js";
 import { concat, toBase64Url } from "../src/lib/bytes.ts";
 import { CosignError, cosignUrl, decodeAction, decodeCosign, encodeCosign, verifyCosign, whatsappShareUrl, type CosignRequest } from "../src/lib/cosign.ts";
-import { DEVNET_CHAIN_TAG, encodeAction, executePayloadHash, sha256, type WalletAction } from "../src/lib/niara.ts";
+import { DEVNET_CHAIN_TAG, PROGRAM_ID, encodeAction, executePayloadHash, sha256, type WalletAction } from "../src/lib/niara.ts";
 
 const ORIGIN = "http://localhost:3000";
 const wallet = Keypair.generate().publicKey;
@@ -16,8 +16,9 @@ function device() {
 }
 
 /** A browser-shaped assertion by `d` over the request's payload. */
-async function sign(d: ReturnType<typeof device>, req: CosignRequest, over: { origin?: string; flags?: number; action?: WalletAction } = {}) {
-  const challenge = toBase64Url(await executePayloadHash(DEVNET_CHAIN_TAG, req.wallet, over.action ?? req.action, req.nonce, req.expiresAt));
+async function sign(d: ReturnType<typeof device>, req: CosignRequest, over: { origin?: string; flags?: number; action?: WalletAction; agent?: PublicKey | null } = {}) {
+  const agent = over.agent !== undefined ? over.agent : (req.origin ?? null);
+  const challenge = toBase64Url(await executePayloadHash(DEVNET_CHAIN_TAG, req.wallet, over.action ?? req.action, req.nonce, req.expiresAt, PROGRAM_ID, agent));
   const clientDataJSON = new TextEncoder().encode(
     JSON.stringify({ type: "webauthn.get", challenge, origin: over.origin ?? ORIGIN, crossOrigin: false }),
   );
@@ -76,6 +77,27 @@ test("a request round-trips through the URL fragment and verifies", async () => 
   const forged = await sign(a, base);
   forged.assertion.signature = (await sign(b, base)).assertion.signature;
   await bad({ ...base, approvals: [forged] });
+});
+
+test("an agent's proposal keeps its origin through the link: every device signs it, and it cannot be dropped or swapped (W7j)", async () => {
+  const a = device();
+  const b = device();
+  const agent = Keypair.generate().publicKey;
+  const base: CosignRequest = { wallet, action: actions[0]!, nonce: 4n, expiresAt: 2_000_000_000n, accounts: { source: mint }, approvals: [], note: "", origin: agent };
+  const req = { ...base, approvals: [await sign(a, base)] };
+  const back = decodeCosign(new URL(cosignUrl("https://wallet.niaraglobal.com", req)).hash);
+  assert.ok(back.origin?.equals(agent), "the origin travels in the link");
+  const view = { passkeys: [{ pubkey: a.pubkey }, { pubkey: b.pubkey }], nonce: 4n };
+  await verifyCosign(back, view, { chainTag: DEVNET_CHAIN_TAG, nowSec: 1_900_000_000 });
+  const bad = (r: CosignRequest) => assert.rejects(verifyCosign(r, view, { chainTag: DEVNET_CHAIN_TAG, nowSec: 1_900_000_000 }), CosignError);
+  await bad({ ...back, origin: null }); // the origin removed after signing
+  await bad({ ...back, origin: Keypair.generate().publicKey }); // another agent named
+  await bad({ ...base, approvals: [await sign(a, base, { agent: null })] }); // signed as a plain owner request
+  // A plain owner request has no origin field in its link.
+  const plain: CosignRequest = { ...base, origin: null };
+  const p = decodeCosign(new URL(cosignUrl("https://wallet.niaraglobal.com", { ...plain, approvals: [await sign(a, plain)] })).hash);
+  assert.equal(p.origin ?? null, null);
+  await verifyCosign(p, view, { chainTag: DEVNET_CHAIN_TAG, nowSec: 1_900_000_000 });
 });
 
 test("malformed links are refused", () => {

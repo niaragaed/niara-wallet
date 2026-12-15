@@ -3,7 +3,7 @@
 // IDL in test/accounts.test.ts.
 import { PublicKey } from "@solana/web3.js";
 import { Reader, equalBytes, fromHex } from "./bytes.ts";
-import type { ApprovalPolicy } from "../../../client/src/program.ts";
+import { SPEND_WINDOW_ENTRIES, windowFromDayCounter, type ApprovalPolicy, type SpendEntry } from "../../../client/src/program.ts";
 
 export const DISC = {
   wallet: fromHex("18593b8b519ae85f"),
@@ -15,6 +15,7 @@ export const DISC = {
   walletCreated: fromHex("9fbdb11ec09de5b3"),
   ownerActionExecuted: fromHex("699a2bc9043f3e31"),
   policyUpdated: fromHex("e17070435fecf5a1"),
+  agentProposalExecuted: fromHex("cee538f3efced025"),
   charge: fromHex("7cde68badaa1a57f"),
   chargeSession: fromHex("e5689fbd70245c14"),
   chargeCreated: fromHex("532ed3e8487155dd"),
@@ -27,6 +28,8 @@ export const DISC = {
   ixExpireDelegation: fromHex("961200b20c06358c"),
   ixCreateWallet: fromHex("52ac8012a1cf583f"),
   ixExecute: fromHex("82ddf29a0dc1bd1d"),
+  /** W7j: an owner action an agent proposed (first argument: the agent). */
+  ixExecuteProposal: fromHex("ba3c74856c806f1c"),
   ixCreateCharge: fromHex("5e02235210589950"),
   ixRevokeCharge: fromHex("a11757118feee809"),
   ixPayCharge: fromHex("0b82c0d2f57fad34"),
@@ -36,13 +39,15 @@ export const DISC = {
 } as const;
 
 /** Account sizes (8 + InitSpace): fixed, so they work as getProgramAccounts filters. */
-export const SIZE = { wallet: 534, agentPolicy: 578, alias: 109, charge: 219, chargeSession: 155, delegation: 194 } as const;
+export const SIZE = { wallet: 806, agentPolicy: 578, alias: 109, charge: 219, chargeSession: 155, delegation: 194 } as const;
 /** Wallets created before the approval policy; grown to SIZE.wallet by their first owner action. */
 export const LEGACY_WALLET_SIZE = 313;
+/** Wallets created with the approval policy before W7j (UTC-day counters); grown the same way. */
+export const DAY_COUNTER_WALLET_SIZE = 534;
 
-/** True for both wallet account sizes. */
+/** True for every wallet account size the program reads. */
 export function isWalletSize(len: number): boolean {
-  return len === SIZE.wallet || len === LEGACY_WALLET_SIZE;
+  return len === SIZE.wallet || len === DAY_COUNTER_WALLET_SIZE || len === LEGACY_WALLET_SIZE;
 }
 
 function expectDisc(data: Uint8Array, disc: Uint8Array, name: string): Reader {
@@ -60,18 +65,25 @@ export interface WalletAccount {
   nonce: bigint;
   /** Distinct passkeys a protected action needs. */
   approvalThreshold: number;
-  /** UTC day (unix / 86400) the spent counters refer to. */
-  dayIndex: bigint;
-  /** Lamports per UTC day that fewer than `approvalThreshold` devices may send (0 = none). */
+  /** Lamports that fewer than `approvalThreshold` devices may send in any 24 hours (0 = none). */
   solDailyAllowance: bigint;
-  solSpentToday: bigint;
+  /** Those single-approval SOL spends of the last 24 hours. */
+  solWindow: SpendEntry[];
   /** Same per token; a mint not listed has allowance 0. */
-  allowances: { mint: PublicKey; amount: bigint; spentToday: bigint }[];
+  allowances: { mint: PublicKey; amount: bigint; window: SpendEntry[] }[];
   /** Still in the pre-policy layout (threshold 1, no high values). */
   legacy: boolean;
 }
 
-export function decodeWallet(data: Uint8Array): WalletAccount {
+const readWindow = (r: Reader): SpendEntry[] =>
+  Array.from({ length: SPEND_WINDOW_ENTRIES }, () => ({ at: r.i64(), amount: r.u64() })).filter((e) => e.amount > 0n);
+
+/**
+ * Reads the three layouts the program reads (Wallet::load): the pre-policy one (LEGACY_WALLET_SIZE),
+ * the UTC-day counters (DAY_COUNTER_WALLET_SIZE, converted at `nowSec` exactly as the program does)
+ * and the 24-hour windows (SIZE.wallet).
+ */
+export function decodeWallet(data: Uint8Array, nowSec = Math.floor(Date.now() / 1000)): WalletAccount {
   const r = expectDisc(data, DISC.wallet, "Wallet");
   const id = Uint8Array.from(r.bytes(32));
   const passkeys = r.vec((r) => ({ pubkey: Uint8Array.from(r.bytes(33)), credentialIdHash: Uint8Array.from(r.bytes(32)) }));
@@ -79,14 +91,20 @@ export function decodeWallet(data: Uint8Array): WalletAccount {
   r.u8(); // bump
   if (data.length === LEGACY_WALLET_SIZE) {
     // Bytes after `bump` may be leftovers of a removed passkey: never read them.
-    return { id, passkeys, nonce, approvalThreshold: 1, dayIndex: 0n, solDailyAllowance: 0n, solSpentToday: 0n, allowances: [], legacy: true };
+    return { id, passkeys, nonce, approvalThreshold: 1, solDailyAllowance: 0n, solWindow: [], allowances: [], legacy: true };
   }
   const approvalThreshold = Math.max(1, r.u8());
-  const dayIndex = r.i64();
+  if (data.length === DAY_COUNTER_WALLET_SIZE) {
+    const day = r.i64();
+    const solDailyAllowance = r.u64();
+    const solWindow = windowFromDayCounter(day, r.u64(), nowSec);
+    const allowances = r.vec((r) => ({ mint: pk(r), amount: r.u64(), window: windowFromDayCounter(day, r.u64(), nowSec) }));
+    return { id, passkeys, nonce, approvalThreshold, solDailyAllowance, solWindow, allowances, legacy: false };
+  }
   const solDailyAllowance = r.u64();
-  const solSpentToday = r.u64();
-  const allowances = r.vec((r) => ({ mint: pk(r), amount: r.u64(), spentToday: r.u64() }));
-  return { id, passkeys, nonce, approvalThreshold, dayIndex, solDailyAllowance, solSpentToday, allowances, legacy: false };
+  const solWindow = readWindow(r);
+  const allowances = r.vec((r) => ({ mint: pk(r), amount: r.u64(), window: readWindow(r) }));
+  return { id, passkeys, nonce, approvalThreshold, solDailyAllowance, solWindow, allowances, legacy: false };
 }
 
 /** The fields `requiredApprovals` (client) needs. */
@@ -94,9 +112,8 @@ export function approvalPolicy(w: WalletAccount): ApprovalPolicy {
   return {
     passkeys: w.passkeys.length,
     approvalThreshold: w.approvalThreshold,
-    dayIndex: w.dayIndex,
     solDailyAllowance: w.solDailyAllowance,
-    solSpentToday: w.solSpentToday,
+    solWindow: w.solWindow,
     allowances: w.allowances,
   };
 }
@@ -204,6 +221,8 @@ export type ProgramEvent =
     }
   | { name: "WalletCreated"; wallet: PublicKey; passkey: Uint8Array }
   | { name: "OwnerActionExecuted"; wallet: PublicKey; nonce: bigint; kind: number; approvals: number }
+  /** W7j: the owner approved an action this agent proposed (approval link); follows the same nonce's OwnerActionExecuted. */
+  | { name: "AgentProposalExecuted"; wallet: PublicKey; nonce: bigint; kind: number; agent: PublicKey }
   | {
       name: "PolicyUpdated";
       wallet: PublicKey;
@@ -288,6 +307,9 @@ export function decodeEvent(data: Uint8Array): ProgramEvent | null {
       // Events from before multi-device approval end here (one approval).
       const approvals = data.length > 8 + 32 + 8 + 1 ? r.u8() : 1;
       return { name: "OwnerActionExecuted", wallet, nonce, kind, approvals };
+    }
+    if (equalBytes(d, DISC.agentProposalExecuted)) {
+      return { name: "AgentProposalExecuted", wallet: pk(r), nonce: r.u64(), kind: r.u8(), agent: pk(r) };
     }
     if (equalBytes(d, DISC.chargeCreated) || equalBytes(d, DISC.chargePaid) || equalBytes(d, DISC.chargeRevoked)) {
       const head = { charge: pk(r), wallet: pk(r), reference: pk(r), mint: pk(r), amount: r.u64(), labelHash: Uint8Array.from(r.bytes(32)) };

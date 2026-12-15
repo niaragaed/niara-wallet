@@ -25,6 +25,18 @@ pub struct OwnerActionExecuted {
     pub approvals: u8,
 }
 
+/// `execute_proposal`: the owner approved with the passkey an action that an
+/// active agent of the wallet proposed (approval link). Emitted right after
+/// the same nonce's `OwnerActionExecuted`; `agent` was covered by the passkey
+/// challenge and checked active on-chain.
+#[event]
+pub struct AgentProposalExecuted {
+    pub wallet: Pubkey,
+    pub nonce: u64,
+    pub kind: u8,
+    pub agent: Pubkey,
+}
+
 /// `set_policy` ran: the wallet's new approval policy.
 #[event]
 pub struct PolicyUpdated {

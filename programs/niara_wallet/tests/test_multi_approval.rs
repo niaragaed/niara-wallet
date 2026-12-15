@@ -7,7 +7,7 @@ use common::*;
 use litesvm::types::TransactionResult;
 use niara_wallet::{
     accounts, error::WalletError, instruction, AgentLimits, ClientDataJson, DailyAllowance, MintLimit,
-    WalletAction, LEGACY_WALLET_SPACE, WALLET_SPACE,
+    WalletAction, DAY_COUNTER_WALLET_SPACE, LEGACY_WALLET_SPACE, WALLET_SPACE,
 };
 use solana_keypair::Keypair;
 use solana_signer::Signer;
@@ -54,7 +54,7 @@ fn two_of_two() -> Fixture {
     assert_eq!(w.approval_threshold, 2);
     assert_eq!(w.sol_daily_allowance, ALLOW_SOL);
     assert_eq!(w.allowances.len(), 1);
-    assert_eq!((w.allowances[0].mint, w.allowances[0].amount, w.allowances[0].spent_today), (f.mint, ALLOW_TOKEN, 0));
+    assert_eq!((w.allowances[0].mint, w.allowances[0].amount, w.allowances[0].window.spent(f.env.now())), (f.mint, ALLOW_TOKEN, 0));
     f
 }
 
@@ -144,7 +144,7 @@ fn threshold_one_is_unaffected_by_allowances() {
         assert_ok(f.by(&["a"], a, rem));
     }
     let w = f.env.wallet(&f.wallet);
-    assert_eq!((w.sol_spent_today, w.allowances[0].spent_today), (0, 0));
+    assert_eq!((w.sol_window.spent(f.env.now()), w.allowances[0].window.spent(f.env.now())), (0, 0));
 }
 
 // ------------------------------------------------------------ 2-of-2
@@ -189,7 +189,7 @@ fn small_single_approval_transfers_stop_at_the_allowance() {
         let (a, rem) = f.pay_token(step);
         assert_ok(f.by(&["a"], a, rem));
     }
-    assert_eq!(f.env.wallet(&f.wallet).allowances[0].spent_today, ALLOW_TOKEN);
+    assert_eq!(f.env.wallet(&f.wallet).allowances[0].window.spent(f.env.now()), ALLOW_TOKEN);
     // The allowance is used up: even one base unit needs both devices now.
     let (a, rem) = f.pay_token(1);
     assert_wallet_err(f.by(&["a"], a.clone(), rem.clone()), WalletError::NotEnoughApprovals);
@@ -206,20 +206,175 @@ fn small_single_approval_transfers_stop_at_the_allowance() {
 }
 
 #[test]
-fn the_next_day_resets_the_allowance() {
+fn midnight_does_not_reset_the_allowance_24_hours_do() {
+    // W7j: before, a new UTC day zeroed the counters, so one device could
+    // spend the allowance at 23:59 and again at 00:00. Now a spend counts
+    // for 24 hours, whatever the date.
     let mut f = two_of_two();
+    let now = f.env.now();
+    let before_midnight = (now / DAY + 1) * DAY - 60;
+    f.env.set_time(before_midnight);
     let (a, rem) = f.pay_token(ALLOW_TOKEN);
     assert_ok(f.by(&["a"], a, rem));
-    let (a, rem) = f.pay_token(1);
-    assert_wallet_err(f.by(&["a"], a, rem), WalletError::NotEnoughApprovals);
-    // Next UTC day: the counter starts again.
-    let now = f.env.now();
-    f.env.set_time((now / DAY + 1) * DAY + 5);
+    // Just after midnight (and for the rest of the 24 hours): still used up.
+    for t in [before_midnight + 61, before_midnight + 12 * 3600, before_midnight + DAY - 1] {
+        f.env.set_time(t);
+        let (a, rem) = f.pay_token(1);
+        assert_wallet_err(f.by(&["a"], a, rem), WalletError::NotEnoughApprovals);
+    }
+    assert_eq!(f.env.wallet(&f.wallet).allowances[0].window.spent(before_midnight + DAY - 1), ALLOW_TOKEN);
+    // 24 hours after the spend: the whole allowance again.
+    f.env.set_time(before_midnight + DAY);
     let (a, rem) = f.pay_token(ALLOW_TOKEN);
     assert_ok(f.by(&["a"], a, rem));
     let w = f.env.wallet(&f.wallet);
-    assert_eq!(w.day_index, f.env.now() / DAY);
-    assert_eq!(w.allowances[0].spent_today, ALLOW_TOKEN);
+    assert_eq!(w.allowances[0].window.spent(f.env.now()), ALLOW_TOKEN);
+}
+
+#[test]
+fn spending_comes_back_as_each_spend_turns_24_hours_old() {
+    let mut f = two_of_two();
+    let t0 = f.env.now();
+    let quarter = ALLOW_TOKEN / 4;
+    // Four quarters, six hours apart.
+    for i in 0..4 {
+        f.env.set_time(t0 + i * 6 * 3600);
+        let (a, rem) = f.pay_token(quarter);
+        assert_ok(f.by(&["a"], a, rem));
+    }
+    let (a, rem) = f.pay_token(1);
+    assert_wallet_err(f.by(&["a"], a, rem), WalletError::NotEnoughApprovals);
+    // 24 h after the first quarter, exactly one quarter is free again; not one unit more.
+    f.env.set_time(t0 + DAY);
+    let (a, rem) = f.pay_token(quarter + 1);
+    assert_wallet_err(f.by(&["a"], a, rem), WalletError::NotEnoughApprovals);
+    let (a, rem) = f.pay_token(quarter);
+    assert_ok(f.by(&["a"], a, rem));
+}
+
+#[test]
+fn no_24_hours_hold_more_than_the_allowance_on_chain() {
+    // Random single-device spends at random times (a deterministic generator):
+    // every 86 400-second interval of the accepted spends stays within the
+    // allowance, while spends the window allows do go through.
+    let mut f = two_of_two();
+    let mut seed: u64 = 0x5eed_1234_abcd_0001;
+    let mut next = |m: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % m
+    };
+    let mut t = f.env.now();
+    let mut accepted: Vec<(i64, u64)> = Vec::new();
+    let mut refused = 0;
+    for _ in 0..60 {
+        t += 1 + next(9 * 3600) as i64;
+        f.env.set_time(t);
+        let amount = 1 + next(ALLOW_TOKEN / 2);
+        let (a, rem) = f.pay_token(amount);
+        match f.by(&["a"], a, rem) {
+            Ok(_) => accepted.push((t, amount)),
+            Err(_) => refused += 1,
+        }
+    }
+    assert!(accepted.len() > 10 && refused > 5, "{} accepted, {} refused", accepted.len(), refused);
+    for (start, _) in &accepted {
+        let total: u64 = accepted.iter().filter(|(at, _)| at >= start && *at < start + DAY).map(|(_, a)| a).sum();
+        assert!(total <= ALLOW_TOKEN, "{total} in the 24 h from {start}");
+    }
+}
+
+#[test]
+fn day_counter_wallet_migrated_without_losing_todays_spending() {
+    // A wallet as the previous version left it: 534 bytes with UTC-day
+    // counters. Today's spending moves into the window, counted from the
+    // moment of the migration (each spend's own time is unknown); the payer
+    // adds the rent for the larger account.
+    let mut f = two_of_two();
+    let wallet = f.wallet;
+    f.env.set_time(1_797_307_200); // 2026-12-15 04:00 UTC
+    let now = f.env.now();
+    let today = now / DAY;
+    f.env.make_day_counter(&wallet, today, ALLOW_SOL / 2, &[ALLOW_TOKEN]);
+    let old_rent = f.env.svm.minimum_balance_for_rent_exemption(DAY_COUNTER_WALLET_SPACE);
+    let mut acc = f.env.svm.get_account(&wallet).unwrap();
+    let wallet_sol = acc.lamports - f.env.svm.minimum_balance_for_rent_exemption(WALLET_SPACE);
+    acc.lamports = old_rent + wallet_sol;
+    f.env.svm.set_account(wallet, acc).unwrap();
+    assert_eq!(DAY_COUNTER_WALLET_SPACE, 534);
+    assert_eq!(f.env.svm.get_account(&wallet).unwrap().data.len(), DAY_COUNTER_WALLET_SPACE);
+
+    // The tokens are used up today: refused with one device (the account is unchanged).
+    let (a, rem) = f.pay_token(1);
+    assert_wallet_err(f.by(&["a"], a, rem), WalletError::NotEnoughApprovals);
+    assert_eq!(f.env.svm.get_account(&wallet).unwrap().data.len(), DAY_COUNTER_WALLET_SPACE);
+    // Half the SOL allowance is left: a single-device SOL transfer migrates the wallet.
+    let relayer_before = f.env.lamports(&f.env.relayer.pubkey());
+    let (a, rem) = f.pay_sol(ALLOW_SOL / 2);
+    let meta = f.by(&["a"], a, rem).expect("migrating transfer");
+    println!("CU migrating single-approval SOL transfer (534 -> {} bytes): {}", WALLET_SPACE, meta.compute_units_consumed);
+    let acc = f.env.svm.get_account(&wallet).unwrap();
+    assert_eq!(acc.data.len(), WALLET_SPACE);
+    assert_eq!(acc.lamports, f.env.svm.minimum_balance_for_rent_exemption(WALLET_SPACE) + wallet_sol - ALLOW_SOL / 2);
+    let paid = relayer_before - f.env.lamports(&f.env.relayer.pubkey());
+    let grow = f.env.svm.minimum_balance_for_rent_exemption(WALLET_SPACE) - old_rent;
+    assert!(paid >= grow && paid <= grow + 20_000, "the relayer paid {paid}, growth {grow}");
+    let w = f.env.wallet(&wallet);
+    assert_eq!(w.sol_window.spent(f.env.now()), ALLOW_SOL);
+    assert_eq!(w.allowances[0].window.spent(f.env.now()), ALLOW_TOKEN);
+    assert_eq!((w.approval_threshold, w.allowances[0].amount), (2, ALLOW_TOKEN));
+    // Not before midnight, but 24 hours after the migration, the allowances are back.
+    f.env.set_time((today + 1) * DAY + 5);
+    let (a, rem) = f.pay_token(1);
+    assert_wallet_err(f.by(&["a"], a, rem), WalletError::NotEnoughApprovals);
+    f.env.set_time(now + DAY);
+    let (a, rem) = f.pay_token(ALLOW_TOKEN);
+    assert_ok(f.by(&["a"], a, rem));
+}
+
+#[test]
+fn day_counter_spending_of_yesterday_counts_until_24_hours_after_that_day() {
+    let mut f = two_of_two();
+    let wallet = f.wallet;
+    f.env.set_time(1_797_307_200); // 2026-12-15 04:00 UTC
+    let now = f.env.now();
+    let today = now / DAY;
+    // Spent yesterday (its last second at the latest): counts until today's same second.
+    f.env.make_day_counter(&wallet, today - 1, 0, &[ALLOW_TOKEN]);
+    f.env.set_time(today * DAY + 3600);
+    let (a, rem) = f.pay_token(1);
+    assert_wallet_err(f.by(&["a"], a, rem), WalletError::NotEnoughApprovals);
+    f.env.set_time((today + 1) * DAY - 1);
+    let (a, rem) = f.pay_token(ALLOW_TOKEN);
+    assert_ok(f.by(&["a"], a, rem));
+    // Older than yesterday: nothing left to count.
+    let mut g = two_of_two();
+    let gw = g.wallet;
+    g.env.set_time(1_797_307_200);
+    let gnow = g.env.now();
+    g.env.make_day_counter(&gw, gnow / DAY - 2, ALLOW_SOL, &[ALLOW_TOKEN]);
+    let (a, rem) = g.pay_token(ALLOW_TOKEN);
+    assert_ok(g.by(&["a"], a, rem));
+}
+
+#[test]
+fn compute_units_of_a_single_approval_transfer() {
+    // CU of the window's path: one device paying within the allowance, with
+    // the window empty and with its 4 entries full (the merge runs).
+    let mut f = two_of_two();
+    let t0 = f.env.now();
+    let mut cu = Vec::new();
+    for i in 0..6 {
+        f.env.set_time(t0 + i * 60);
+        let (a, rem) = f.pay_token(ALLOW_TOKEN / 8);
+        cu.push(f.by(&["a"], a, rem).expect("within the allowance").compute_units_consumed);
+    }
+    println!("CU single-approval token transfer, window entries before = 0,1,2,3,4,4: {cu:?}");
+    let (a, rem) = f.pay_token(ALLOW_TOKEN);
+    let two = f.by(&["a", "b"], a, rem).expect("both devices").compute_units_consumed;
+    println!("CU two-approval token transfer (no window): {two}");
+    println!("wallet account size: {} bytes", WALLET_SPACE);
 }
 
 #[test]
@@ -230,7 +385,7 @@ fn threshold_approved_transfers_do_not_consume_the_allowance() {
     let (a, rem) = f.pay_sol(2 * SOL);
     assert_ok(f.by(&["b", "a"], a, rem));
     let w = f.env.wallet(&f.wallet);
-    assert_eq!((w.sol_spent_today, w.allowances[0].spent_today), (0, 0));
+    assert_eq!((w.sol_window.spent(f.env.now()), w.allowances[0].window.spent(f.env.now())), (0, 0));
     // The whole allowance is still there for one device.
     let (a, rem) = f.pay_token(ALLOW_TOKEN);
     assert_ok(f.by(&["a"], a, rem));
@@ -245,7 +400,7 @@ fn sol_and_tokens_are_tracked_separately() {
     let (a, rem) = f.pay_sol(ALLOW_SOL);
     assert_ok(f.by(&["a"], a, rem));
     let state = f.env.wallet(&f.wallet);
-    assert_eq!((state.sol_spent_today, state.allowances[0].spent_today), (ALLOW_SOL, ALLOW_TOKEN));
+    assert_eq!((state.sol_window.spent(f.env.now()), state.allowances[0].window.spent(f.env.now())), (ALLOW_SOL, ALLOW_TOKEN));
     let (a, rem) = f.pay_sol(1);
     assert_wallet_err(f.by(&["b"], a, rem), WalletError::NotEnoughApprovals);
 
@@ -261,7 +416,7 @@ fn sol_and_tokens_are_tracked_separately() {
 }
 
 #[test]
-fn a_policy_change_keeps_todays_spending() {
+fn a_policy_change_keeps_the_last_24_hours_spending() {
     let mut f = two_of_two();
     let (a, rem) = f.pay_token(ALLOW_TOKEN);
     assert_ok(f.by(&["a"], a, rem));
@@ -270,7 +425,7 @@ fn a_policy_change_keeps_todays_spending() {
     // Same policy set again (both devices): counters are not reset.
     assert_ok(f.by(&["a", "b"], f.policy(2), vec![]));
     let w = f.env.wallet(&f.wallet);
-    assert_eq!((w.sol_spent_today, w.allowances[0].spent_today), (ALLOW_SOL / 2, ALLOW_TOKEN));
+    assert_eq!((w.sol_window.spent(f.env.now()), w.allowances[0].window.spent(f.env.now())), (ALLOW_SOL / 2, ALLOW_TOKEN));
     let (a, rem) = f.pay_token(1);
     assert_wallet_err(f.by(&["a"], a, rem), WalletError::NotEnoughApprovals);
 }

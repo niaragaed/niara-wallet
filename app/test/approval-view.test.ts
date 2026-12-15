@@ -5,7 +5,7 @@ import { Keypair, PublicKey } from "@solana/web3.js";
 import { buildApprovalView, canonicalAction, checkDecimals, mintsOf } from "../src/lib/approval-view.ts";
 import { approveBlock, type RefState } from "../src/lib/approval-gate.ts";
 import type { Proposal } from "../src/lib/approval.ts";
-import { DEVNET_CHAIN_TAG, executePayloadHash, type WalletAction } from "../src/lib/niara.ts";
+import { DEVNET_CHAIN_TAG, PROGRAM_ID, executePayloadHash, type WalletAction } from "../src/lib/niara.ts";
 
 const wallet = Keypair.generate().publicKey;
 const agent = Keypair.generate().publicKey;
@@ -24,6 +24,14 @@ test("the page's lines come from the decoded bytes, and the challenge is the one
   for (const other of [{ ...plan, nonce: 8n }, { ...plan, expiresAt: 1_800_000_301n }, { ...plan, chainTag: "solana:mainnet" }]) {
     assert.notDeepEqual((await buildApprovalView(proposal(pay), other)).challenge, v.challenge);
   }
+});
+
+test("with the agent recorded as origin (execute_proposal, W7j) the challenge names it, and only the proposal's own agent", async () => {
+  const v = await buildApprovalView(proposal(pay), { ...plan, origin: agent });
+  assert.equal(v.matches, true);
+  assert.deepEqual(v.challenge, await executePayloadHash(DEVNET_CHAIN_TAG, wallet, pay, 7n, 1_800_000_300n, PROGRAM_ID, agent));
+  assert.notDeepEqual(v.challenge, (await buildApprovalView(proposal(pay), plan)).challenge, "not the plain owner challenge");
+  assert.equal((await buildApprovalView(proposal(pay), { ...plan, origin: Keypair.generate().publicKey })).matches, false);
 });
 
 test("Approve stays off when the decoded action is not the proposal", async () => {

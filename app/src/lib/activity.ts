@@ -13,8 +13,10 @@ export type ActivityItem = {
   time: number | null;
   ok: boolean;
 } & (
-  | { type: "sent"; mint: PublicKey | null; amount: bigint; counterparty: PublicKey; reference: PublicKey | null; viaAgent?: true }
-  | { type: "received"; mint: PublicKey | null; amount: bigint; counterparty: PublicKey | null; reference: PublicKey | null; agent?: PublicKey; viaAgent?: true }
+  // `proposedBy` (W7j): the owner approved, with the passkey, a payment this agent asked for (an approval
+  // link); the chain records the agent (AgentProposalExecuted), so both sides show it as an agent act.
+  | { type: "sent"; mint: PublicKey | null; amount: bigint; counterparty: PublicKey; reference: PublicKey | null; viaAgent?: true; proposedBy?: PublicKey }
+  | { type: "received"; mint: PublicKey | null; amount: bigint; counterparty: PublicKey | null; reference: PublicKey | null; agent?: PublicKey; viaAgent?: true; proposedBy?: PublicKey }
   | { type: "agent"; mint: PublicKey; amount: bigint; counterparty: PublicKey; reference: PublicKey; agent: PublicKey }
   | { type: "action"; kind: AccountEventKind }
   | {
@@ -100,13 +102,17 @@ export function describeTransaction(
 ): ActivityItem[] {
   const base = { signature, time: tx.blockTime ?? null, ok: !tx.meta?.err };
   const items: ActivityItem[] = [];
-  for (const ev of programEvents(tx)) {
+  const events = programEvents(tx);
+  // An owner action an agent proposed (W7j, execute_proposal): its transfer is that agent's act.
+  const proposal = events.find((e): e is Extract<ProgramEvent, { name: "AgentProposalExecuted" }> => e.name === "AgentProposalExecuted");
+  for (const ev of events) {
     if (ev.name === "WalletCreated" && ev.wallet.equals(wallet)) items.push({ ...base, type: "created" });
     if (ev.name === "OwnerTransfer") {
+      const proposedBy = proposal && proposal.wallet.equals(ev.wallet) ? { proposedBy: proposal.agent } : {};
       if (ev.wallet.equals(wallet)) {
-        items.push({ ...base, type: "sent", mint: ev.mint, amount: ev.amount, counterparty: ev.recipient, reference: ev.reference });
+        items.push({ ...base, type: "sent", mint: ev.mint, amount: ev.amount, counterparty: ev.recipient, reference: ev.reference, ...proposedBy });
       } else if (ev.recipient.equals(wallet)) {
-        items.push({ ...base, type: "received", mint: ev.mint, amount: ev.amount, counterparty: ev.wallet, reference: ev.reference });
+        items.push({ ...base, type: "received", mint: ev.mint, amount: ev.amount, counterparty: ev.wallet, reference: ev.reference, ...proposedBy });
       }
     }
     if (ev.name === "AgentTransfer") {

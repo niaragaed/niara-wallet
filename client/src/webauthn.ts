@@ -147,6 +147,8 @@ export async function ownerInstructions(p: {
   origins?: readonly string[];
   accounts?: ActionAccounts;
   programId?: PublicKey;
+  /** The agent that proposed the action (approval link): `execute_proposal` (executeIx). */
+  origin?: PublicKey | null;
 }): Promise<[TransactionInstruction, TransactionInstruction]> {
   const sigs: PrecompileSignature[] = [];
   for (const a of p.approvals) {
@@ -170,6 +172,7 @@ export async function ownerInstructions(p: {
     }),
     accounts: p.accounts,
     programId: p.programId,
+    origin: p.origin,
   });
   return [pre, exec];
 }
@@ -189,8 +192,10 @@ export async function signOwnerAction(p: {
   /** Credential ids registered on the wallet (optional: discoverable credentials work without). */
   credentialIds?: Uint8Array[];
   programId?: PublicKey;
+  /** The agent that proposed the action (approval link). */
+  origin?: PublicKey | null;
 }): Promise<RawAssertion> {
-  const challenge = await executePayloadHash(p.chainTag, p.wallet, p.action, p.nonce, p.expiresAt, p.programId);
+  const challenge = await executePayloadHash(p.chainTag, p.wallet, p.action, p.nonce, p.expiresAt, p.programId, p.origin ?? null);
   const cred = (await navigator.credentials.get({
     publicKey: {
       rpId: p.rpId,

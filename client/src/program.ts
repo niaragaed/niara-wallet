@@ -12,6 +12,8 @@ export const PROGRAM_ID = new PublicKey("62hYjowYhyhzWNTxMeoNi4fzABn6LaS3qvGeCfi
 export const SECP256R1_PROGRAM_ID = new PublicKey("Secp256r1SigVerify1111111111111111111111111");
 export const BPF_LOADER_UPGRADEABLE_ID = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
 export const EXECUTE_DOMAIN = new TextEncoder().encode("niara-wallet:execute:v2");
+/** Domain of an owner action an agent proposed (`execute_proposal`, W7j): the agent is in the challenge. */
+export const EXECUTE_ORIGIN_DOMAIN = new TextEncoder().encode("niara-wallet:execute-origin:v1");
 /** Chain tag of the devnet deployment (stored in Config, part of every signed payload). */
 export const DEVNET_CHAIN_TAG = "solana:devnet";
 export const MAX_CHAIN_TAG_LEN = 32;
@@ -278,42 +280,86 @@ export function encodeAction(a: WalletAction): Uint8Array {
 
 // ------------------------------------------------------------------ approval policy
 
+/**
+ * One recorded single-approval spend (programs/niara_wallet/src/state.rs SpendEntry): `amount` base units
+ * at chain time `at` (or later, once merged). `amount` 0 = an empty entry.
+ */
+export interface SpendEntry {
+  at: bigint;
+  amount: bigint;
+}
+
+/** The single-approval allowance window: any 24 hours of the chain clock (W7j; before, a UTC day). */
+export const SPEND_WINDOW_SECS = 86_400;
+export const SPEND_WINDOW_ENTRIES = 4;
+
+function live(e: SpendEntry, nowSec: number): boolean {
+  return e.amount > 0n && BigInt(nowSec) - e.at < BigInt(SPEND_WINDOW_SECS);
+}
+
+/** Spent in the 24 hours up to `nowSec` (mirrors SpendWindow::spent). */
+export function windowSpent(entries: readonly SpendEntry[], nowSec: number): bigint {
+  return entries.filter((e) => live(e, nowSec)).reduce((a, e) => a + e.amount, 0n);
+}
+
+/** When the oldest spend still counted stops counting (unix seconds), or null when nothing counts. */
+export function windowNextRelease(entries: readonly SpendEntry[], nowSec: number): number | null {
+  const ats = entries.filter((e) => live(e, nowSec)).map((e) => Number(e.at));
+  return ats.length ? Math.min(...ats) + SPEND_WINDOW_SECS : null;
+}
+
+/**
+ * The window of a wallet written before W7j (a UTC-day counter), as the program reads it
+ * (SpendWindow::from_day_counter): the spend gets the latest time it can have had.
+ */
+export function windowFromDayCounter(day: bigint, spent: bigint, nowSec: number): SpendEntry[] {
+  const today = BigInt(Math.floor(nowSec / SPEND_WINDOW_SECS));
+  const at = day >= today ? BigInt(nowSec) : (day + 1n) * BigInt(SPEND_WINDOW_SECS) - 1n;
+  const e = { at, amount: spent };
+  return spent > 0n && live(e, nowSec) ? [e] : [];
+}
+
 /** The wallet fields that decide how many approvals an action needs. */
 export interface ApprovalPolicy {
   /** Number of passkeys on the wallet. */
   passkeys: number;
   approvalThreshold: number;
-  /** UTC day (unix / 86400) the spent counters refer to. */
-  dayIndex: bigint;
   solDailyAllowance: bigint;
-  solSpentToday: bigint;
-  allowances: { mint: PublicKey; amount: bigint; spentToday: bigint }[];
+  /** Single-approval SOL spends of the last 24 hours. */
+  solWindow: readonly SpendEntry[];
+  allowances: { mint: PublicKey; amount: bigint; window: readonly SpendEntry[] }[];
 }
 
 /** Actions that always need the approval threshold (mirrors WalletAction::required_approvals). */
 const PROTECTED_KINDS: readonly WalletAction["kind"][] = ["approve", "approveDelegation", "addPasskey", "removePasskey", "addAgent", "updateAgentLimits", "setPolicy"];
 
-/** Today's single-approval allowance and what is left of it, for SOL (`mint` null) or a token. */
-export function allowanceLeft(p: ApprovalPolicy, mint: PublicKey | null, nowSec: number): { allowance: bigint; spent: bigint; left: bigint } {
-  const sameDay = p.dayIndex === BigInt(Math.floor(nowSec / 86_400));
+/**
+ * The single-approval allowance for SOL (`mint` null) or a token, what of it the last 24 hours
+ * used, what is left, and when the oldest counted spend frees up (null: nothing counted).
+ */
+export function allowanceLeft(
+  p: ApprovalPolicy,
+  mint: PublicKey | null,
+  nowSec: number,
+): { allowance: bigint; spent: bigint; left: bigint; nextRelease: number | null } {
   let allowance = 0n;
-  let spent = 0n;
+  let window: readonly SpendEntry[] = [];
   if (mint === null) {
     allowance = p.solDailyAllowance;
-    spent = p.solSpentToday;
+    window = p.solWindow;
   } else {
     const a = p.allowances.find((x) => x.mint.equals(mint));
-    if (a) [allowance, spent] = [a.amount, a.spentToday];
+    if (a) [allowance, window] = [a.amount, a.window];
   }
-  if (!sameDay) spent = 0n;
-  return { allowance, spent, left: allowance > spent ? allowance - spent : 0n };
+  const spent = windowSpent(window, nowSec);
+  return { allowance, spent, left: allowance > spent ? allowance - spent : 0n, nextRelease: windowNextRelease(window, nowSec) };
 }
 
 /**
  * Distinct passkeys `a` needs on a wallet with policy `p` at `nowSec`,
  * exactly as the program decides it: protected actions need the threshold,
- * a transfer needs it when it does not fit in today's allowance of its
- * asset, everything else needs one. Threshold 1: always one.
+ * a transfer needs it when it does not fit in what is left of its asset's
+ * allowance over the last 24 hours, everything else needs one. Threshold 1: always one.
  */
 export function requiredApprovals(p: ApprovalPolicy, a: WalletAction, nowSec = Math.floor(Date.now() / 1000)): number {
   const threshold = Math.max(1, p.approvalThreshold);
@@ -343,6 +389,8 @@ export function validatePolicy(passkeys: number, a: Extract<WalletAction, { kind
 /**
  * sha256(domain | u32 LE len(chainTag) | chainTag | program id | wallet |
  *        u32 LE len(action) | action | u64 LE nonce | i64 LE expiresAt).
+ * With `origin` (an action an agent proposed, sent as `execute_proposal`): the domain is
+ * EXECUTE_ORIGIN_DOMAIN and the agent's key follows the wallet.
  * Pass these 32 bytes as the WebAuthn `challenge`; the browser writes
  * base64url(hash) into clientDataJSON, which the program recomputes with the
  * chain tag stored in its Config.
@@ -354,8 +402,9 @@ export async function executePayloadHash(
   nonce: bigint,
   expiresAt: bigint,
   programId = PROGRAM_ID,
+  origin: PublicKey | null = null,
 ): Promise<Uint8Array> {
-  return sha256(executePayloadPreimage(chainTag, wallet, action, nonce, expiresAt, programId));
+  return sha256(executePayloadPreimage(chainTag, wallet, action, nonce, expiresAt, programId, origin));
 }
 
 /** The bytes whose sha256 is the execute payload hash (what a passkey assertion commits to). */
@@ -366,16 +415,15 @@ export function executePayloadPreimage(
   nonce: bigint,
   expiresAt: bigint,
   programId = PROGRAM_ID,
+  origin: PublicKey | null = null,
 ): Uint8Array {
-  return new Writer()
-    .bytes(EXECUTE_DOMAIN)
+  const w = new Writer()
+    .bytes(origin ? EXECUTE_ORIGIN_DOMAIN : EXECUTE_DOMAIN)
     .string(validateChainTag(chainTag))
     .pubkey(programId)
-    .pubkey(wallet)
-    .vecBytes(encodeAction(action))
-    .u64(nonce)
-    .i64(expiresAt)
-    .finish();
+    .pubkey(wallet);
+  if (origin) w.pubkey(origin);
+  return w.vecBytes(encodeAction(action)).u64(nonce).i64(expiresAt).finish();
 }
 
 // ------------------------------------------------------------------ charges session
@@ -625,11 +673,19 @@ export async function executeIx(p: {
   clientData: ClientDataArg[];
   accounts?: ActionAccounts;
   programId?: PublicKey;
+  /**
+   * The agent that proposed the action (an approval link): sends `execute_proposal`, whose first
+   * argument is the agent and whose sixth account is the agent's policy; the passkeys must have
+   * signed executePayloadHash(..., origin).
+   */
+  origin?: PublicKey | null;
 }): Promise<TransactionInstruction> {
   const programId = p.programId ?? PROGRAM_ID;
   if (p.clientData.length < 1 || p.clientData.length > MAX_ASSERTIONS) throw new Error(`1 to ${MAX_ASSERTIONS} assertions`);
-  const data = new Writer()
-    .bytes(await discriminator("execute"))
+  const origin = p.origin ?? null;
+  const head = new Writer().bytes(await discriminator(origin ? "execute_proposal" : "execute"));
+  if (origin) head.pubkey(origin);
+  const data = head
     .bytes(encodeAction(p.action))
     .u64(p.nonce)
     .i64(p.expiresAt)
@@ -647,6 +703,7 @@ export async function executeIx(p: {
       w(p.wallet),
       r(SYSVAR_INSTRUCTIONS_PUBKEY),
       r(SystemProgram.programId),
+      ...(origin ? [r(agentPda(p.wallet, origin, programId))] : []),
       ...(await actionRemainingAccounts(p.wallet, p.action, p.accounts, programId)),
     ],
     data: Buffer.from(data),

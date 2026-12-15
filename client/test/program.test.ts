@@ -19,13 +19,14 @@ import {
   initConfigIx,
   normalizeHandle,
   PLANNED_RELYING_PARTIES,
+  PROGRAM_ID,
   relyingParty,
   validateChainTag,
   updateConfigIx,
   walletPda,
   type WalletAction,
 } from "../src/program.ts";
-import { MAX_RELYING_PARTIES, configPda, validateRelyingParties, deviceHistoryPda, expireDelegationIx, requiredApprovals, validatePolicy, type ApprovalPolicy } from "../src/program.ts";
+import { MAX_RELYING_PARTIES, allowanceLeft, configPda, validateRelyingParties, deviceHistoryPda, expireDelegationIx, requiredApprovals, validatePolicy, type ApprovalPolicy } from "../src/program.ts";
 import { assertionMessage, clientDataArg, ownerInstructions, secp256r1Instruction } from "../src/webauthn.ts";
 import { Keypair, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 
@@ -64,36 +65,49 @@ const VECTOR_EXPIRES = 1_795_781_100n;
 const VECTOR_TRANSFER_HASH = "db992b5396eb60e305d0d82fe6c02eb36a9109621d2cd7bd5b5ca5bad464779d";
 const VECTOR_AGENT_HASH = "7a7de30763fab2e843e3e239f0f3ad2264e414456d765ad7b33731cc5f7b7858";
 const VECTOR_TRANSFER_MAINNET_HASH = "f5485271f0382ec2f211e47f9428a437ad1bb859c7ba95d875b897aef186afe7";
+/** The transfer proposed by agent key(4) (execute_proposal, W7j): the agent is part of the challenge. */
+const VECTOR_PROPOSAL_HASH = "e2be7b25582f103d250572cd7fa205016cbd58cde0e6f3c5b84a40ed9c282543";
 
 test("payload hash vectors match the Rust program", async () => {
   assert.equal(hex(await executePayloadHash("solana:devnet", VECTOR_WALLET, VECTOR_TRANSFER, 5n, VECTOR_EXPIRES)), VECTOR_TRANSFER_HASH);
   assert.equal(hex(await executePayloadHash("solana:devnet", VECTOR_WALLET, VECTOR_AGENT, 0n, VECTOR_EXPIRES)), VECTOR_AGENT_HASH);
   assert.equal(hex(await executePayloadHash("solana:mainnet", VECTOR_WALLET, VECTOR_TRANSFER, 5n, VECTOR_EXPIRES)), VECTOR_TRANSFER_MAINNET_HASH);
   assert.equal(hex(await executePayloadHash("solana:devnet", VECTOR_WALLET, VECTOR_POLICY, 3n, VECTOR_EXPIRES)), VECTOR_POLICY_HASH);
+  assert.equal(hex(await executePayloadHash("solana:devnet", VECTOR_WALLET, VECTOR_TRANSFER, 5n, VECTOR_EXPIRES, PROGRAM_ID, key(4))), VECTOR_PROPOSAL_HASH);
 });
 
 test("required approvals follow the program's rules", () => {
   const mint = key(1);
   const now = 20_000 * 86_400 + 100;
+  // Spent 100 seconds ago (single-approval spends count for 24 hours).
+  const at = BigInt(now - 100);
   const p: ApprovalPolicy = {
     passkeys: 2,
     approvalThreshold: 2,
-    dayIndex: 20_000n,
     solDailyAllowance: 1_000n,
-    solSpentToday: 400n,
-    allowances: [{ mint, amount: 500n, spentToday: 200n }],
+    solWindow: [{ at, amount: 400n }],
+    allowances: [{ mint, amount: 500n, window: [{ at, amount: 200n }] }],
   };
   const sol = (lamports: bigint): WalletAction => ({ kind: "transferSol", recipient: key(2), lamports });
   const tok = (m: PublicKey, amount: bigint): WalletAction => ({ kind: "transferToken", mint: m, recipient: key(2), amount, decimals: 6 });
-  // What is left today: 600 lamports, 300 tokens.
+  // What is left in the last 24 hours: 600 lamports, 300 tokens.
   assert.equal(requiredApprovals(p, sol(600n), now), 1);
   assert.equal(requiredApprovals(p, sol(601n), now), 2);
   assert.equal(requiredApprovals(p, tok(mint, 300n), now), 1);
   assert.equal(requiredApprovals(p, tok(mint, 301n), now), 2);
   // No allowance for this mint: every transfer needs the threshold.
   assert.equal(requiredApprovals(p, tok(key(9), 1n), now), 2);
-  // The next day the counters start again.
+  // Still counted one second before 24 hours have passed; released at 24 hours.
+  assert.equal(requiredApprovals(p, tok(mint, 301n), Number(at) + 86_399), 2);
+  assert.equal(requiredApprovals(p, tok(mint, 500n), Number(at) + 86_400), 1);
   assert.equal(requiredApprovals(p, tok(mint, 500n), now + 86_400), 1);
+  // W7j: midnight resets nothing. A spend at 23:59 still counts at 00:01 (a UTC-day counter let the full
+  // allowance be spent again there).
+  const lastMinute = BigInt(20_000 * 86_400 + 86_340);
+  const late: ApprovalPolicy = { ...p, solWindow: [], allowances: [{ mint, amount: 500n, window: [{ at: lastMinute, amount: 500n }] }] };
+  assert.equal(requiredApprovals(late, tok(mint, 1n), 20_001 * 86_400 + 60), 2);
+  assert.equal(allowanceLeft(late, mint, 20_001 * 86_400 + 60).nextRelease, Number(lastMinute) + 86_400);
+  assert.equal(requiredApprovals(late, tok(mint, 500n), Number(lastMinute) + 86_400), 1);
   for (const a of [
     { kind: "addPasskey", passkey: { pubkey: new Uint8Array(33), credentialIdHash: new Uint8Array(32) } },
     { kind: "removePasskey", pubkey: new Uint8Array(33) },

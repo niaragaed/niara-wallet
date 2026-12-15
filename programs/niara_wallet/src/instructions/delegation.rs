@@ -41,7 +41,7 @@ pub fn expire_delegation_handler(ctx: Context<ExpireDelegation>) -> Result<()> {
     let d = load_delegation(&record_info)?;
     let wallet_info = ctx.accounts.wallet.to_account_info();
     require_keys_eq!(wallet_info.key(), d.wallet, WalletError::DelegationMismatch);
-    let (wallet, _) = Wallet::load(&wallet_info)?;
+    let (wallet, _) = Wallet::load(&wallet_info, now)?;
     let acct_info = ctx.accounts.token_account.to_account_info();
     require_keys_eq!(acct_info.key(), d.token_account, WalletError::DelegationMismatch);
     require!(

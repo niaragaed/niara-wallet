@@ -136,7 +136,7 @@ pub struct CreateCharge<'info> {
 pub fn create_charge_handler(ctx: Context<CreateCharge>, amount: u64, label_hash: [u8; 32]) -> Result<()> {
     let now = Clock::get()?.unix_timestamp;
     let wallet_info = ctx.accounts.wallet.to_account_info();
-    let (wallet, _) = Wallet::load(&wallet_info)?;
+    let (wallet, _) = Wallet::load(&wallet_info, now)?;
     let wallet_key = wallet_info.key();
     let signer = ctx.accounts.signer.key();
     let mint = ctx.accounts.mint.key();
@@ -223,7 +223,7 @@ pub struct RevokeCharge<'info> {
 pub fn revoke_charge_handler(ctx: Context<RevokeCharge>) -> Result<()> {
     let now = Clock::get()?.unix_timestamp;
     let wallet_info = ctx.accounts.wallet.to_account_info();
-    let (wallet, _) = Wallet::load(&wallet_info)?;
+    let (wallet, _) = Wallet::load(&wallet_info, now)?;
     let wallet_key = wallet_info.key();
     let charge_info = ctx.accounts.charge.to_account_info();
     let c = load_charge(&charge_info)?;
@@ -388,7 +388,7 @@ pub fn agent_pay_charge_handler(ctx: Context<AgentPayCharge>, amount: u64) -> Re
         .policy
         .authorize_payment(now, &c.mint, amount, &c.wallet)?;
 
-    let (wallet, _) = Wallet::load(&wallet_info)?;
+    let (wallet, _) = Wallet::load(&wallet_info, now)?;
     let bump = [wallet.bump];
     let seeds: &[&[u8]] = &[WALLET_SEED, &wallet.id, &bump];
     token_interface::transfer_checked(
@@ -453,8 +453,8 @@ pub fn close_charge_session_handler(ctx: Context<CloseChargeSession>) -> Result<
             && session_pda(&session.wallet, &session.session_key).0 == info.key(),
         WalletError::InvalidChargeAuthority
     );
-    let (wallet, _) = Wallet::load(&wallet_info)?;
     let now = Clock::get()?.unix_timestamp;
+    let (wallet, _) = Wallet::load(&wallet_info, now)?;
     require!(
         now > session.expires_at || !wallet.has_passkey(&session.passkey),
         WalletError::SessionStillValid

@@ -152,11 +152,11 @@ async function readBalances(wallet: PublicKey): Promise<Balances> {
   const metas = await Promise.all(currencies.map((cur) => fetchMint(cur.mint)));
   const accounts = metas.map((m) => associatedTokenAddress(wallet, m.mint, m.tokenProgram));
   const c = connection();
-  const [infos, reserve] = await Promise.all([
-    c.getMultipleAccountsInfo([wallet, ...accounts]),
-    c.getMinimumBalanceForRentExemption(SIZE.wallet),
-  ]);
+  const infos = await c.getMultipleAccountsInfo([wallet, ...accounts]);
   const [w, ...ts] = infos;
+  // The rent of the wallet's size today: when an owner action grows it (an older layout), the relayer
+  // adds the extra rent, so the spendable SOL does not change.
+  const reserve = await c.getMinimumBalanceForRentExemption(w?.data.length ?? SIZE.wallet);
   return {
     lamports: BigInt(w?.lamports ?? 0),
     rentReserve: BigInt(reserve),
