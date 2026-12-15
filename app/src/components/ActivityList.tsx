@@ -10,13 +10,13 @@
 // by the arrow icon, never by a word. Every agent act wears the Nia-Orb instead of the arrow: money the
 // user's own agent paid (with "Paid by your agent"), money another wallet's agent paid the user (titled
 // "@alias's agent"), a payment the owner approved at an agent's request (W7j: recorded on-chain, on both
-// sides), and the agent's configuration.
+// sides), the agent's configuration, and charges the agent created or cancelled (W7j task D).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownLeft, ArrowUpRight } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { aliasesOf } from "@/lib/chain";
 import type { ActivityItem } from "@/lib/activity";
-import { agentPayerTitle, agentRequested, amountText, byAgent, isActivityRow, isAgentConfig, isOutgoing, isTransfer, receivedFromAgent, signOf, type Decimals, type TransferItem } from "@/lib/activity-view";
+import { agentPayerTitle, agentRequested, amountText, byAgent, isActivityRow, isAgentCharge, isAgentConfig, isOutgoing, isTransfer, receivedFromAgent, signOf, type Decimals, type TransferItem } from "@/lib/activity-view";
 import { EMPTY_BOOK, displayName, formatWhen, type NameBook } from "@/lib/display-name";
 import type { ContactFields } from "@/lib/contacts";
 import type { Session } from "@/lib/session";
@@ -61,8 +61,9 @@ export function ActivityRow({ item, decimals, book, onOpen }: { item: ActivityIt
   const { t, lang } = useI18n();
   const when = formatWhen(item.time, lang);
   if (!isTransfer(item)) {
-    // An agent act (its configuration): the Nia-Orb, a descriptive title and the date.
-    if (!isAgentConfig(item)) return null;
+    // An agent act (its configuration, or a charge it created or cancelled): the Nia-Orb, a descriptive title and the date.
+    if (!isAgentConfig(item) && !isAgentCharge(item)) return null;
+    const title = isAgentConfig(item) ? t.activity.agentConfig[item.kind] : t.activity.agentCharge[item.kind](amountText(item.mint, item.amount, decimals, lang));
     return (
       <li className="flex items-center gap-3 border-b border-border/60 py-3 last:border-0" data-testid="activity-item" data-type={item.type} data-kind={item.kind}>
         <span className="flex h-10 w-10 shrink-0 items-center justify-center">
@@ -70,7 +71,7 @@ export function ActivityRow({ item, decimals, book, onOpen }: { item: ActivityIt
         </span>
         <div className="min-w-0 flex-1">
           <p className="text-sm text-text-primary" data-testid="activity-name">
-            {t.activity.agentConfig[item.kind]}
+            {title}
           </p>
           <p className="text-xs text-text-muted" data-testid="activity-when">
             {when}

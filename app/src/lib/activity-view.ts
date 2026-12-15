@@ -33,6 +33,9 @@ export const agentRequested = (i: TransferItem): boolean => "proposedBy" in i &&
 /** An agent's configuration changed (created, limits changed, revoked, renewed): an agent act, shown with the Nia-Orb. */
 export type AgentConfigItem = Extract<ActivityItem, { type: "agentConfig" }>;
 export const isAgentConfig = (i: ActivityItem): i is AgentConfigItem => i.type === "agentConfig";
+/** An agent of this wallet created or cancelled a charge to it (W7j task D): an agent act, with the Nia-Orb. */
+export type AgentChargeItem = Extract<ActivityItem, { type: "agentCharge" }>;
+export const isAgentCharge = (i: ActivityItem): i is AgentChargeItem => i.type === "agentCharge";
 
 /**
  * Where a row belongs. "value": money moved (sent, received, an agent's payment) in Activity. "agent":
@@ -43,7 +46,7 @@ export const isAgentConfig = (i: ActivityItem): i is AgentConfigItem => i.type =
 export type RowClass = "value" | "agent" | "account";
 export function classifyRow(i: ActivityItem): RowClass {
   if (isTransfer(i)) return "value";
-  if (isAgentConfig(i)) return "agent";
+  if (isAgentConfig(i) || isAgentCharge(i)) return "agent";
   return "account";
 }
 /** The rows Activity lists: value movements and agent acts. */
@@ -78,7 +81,7 @@ export function accountIcon(i: Extract<ActivityItem, { type: "action" | "created
   }
 }
 /** Any act related to an agent: wears the Nia-Orb in Activity. */
-export const isAgentRelated = (i: ActivityItem): boolean => (isTransfer(i) ? byAgent(i) : isAgentConfig(i));
+export const isAgentRelated = (i: ActivityItem): boolean => (isTransfer(i) ? byAgent(i) : isAgentConfig(i) || isAgentCharge(i));
 /** This wallet received money that another wallet's agent paid. */
 export const receivedFromAgent = (i: ActivityItem): i is Extract<TransferItem, { type: "received" }> => i.type === "received" && byAgent(i);
 /** "@alias's agent" for money another wallet's agent paid: the payer's payment key, else its short address. */

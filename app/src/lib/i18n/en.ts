@@ -242,6 +242,10 @@ export const en = {
     /** Under a payment this wallet's own agent made. */
     paidByAgent: "Paid by your agent",
     requestedByAgent: "Requested by your agent, approved by you",
+    agentCharge: {
+      created: (amount: string) => `Your agent created a charge of ${amount}`,
+      revoked: (amount: string) => `Your agent cancelled a charge of ${amount}`,
+    },
     agentConfig: {
       created: "Agent created",
       limits: "Agent limits changed",

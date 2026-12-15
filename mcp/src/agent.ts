@@ -834,6 +834,13 @@ export class NiaraAgent {
     // An unreadable mint: base units, said so.
     const amount = i.mint === null ? formatUnits(i.amount, SOL_DECIMALS) : meta ? formatUnits(i.amount, meta.decimals) : `${i.amount} base units`;
     const shown = i.mint === null ? formatAsset(i.amount, SOL_DECIMALS, null, "en") : meta ? this.tokenText(i.amount, meta) : `${amount} ${asset}`;
+    if (i.type === "agentCharge") {
+      const agent = i.agent.toBase58();
+      return {
+        line: `${when} agent ${agent} ${i.kind === "created" ? "created" : "cancelled"} a charge of ${shown} (reference ${i.reference.toBase58()}) ${base.explorer}`,
+        data: { ...base, kind: i.kind, agent, amount, asset, reference: i.reference.toBase58() },
+      };
+    }
     const verb = i.type === "received" ? `received ${shown} from` : `${i.type === "agent" ? "agent sent" : "sent"} ${shown} to`;
     const who = i.counterparty ? i.counterparty.toBase58() : "unknown";
     // W7j: a payment the owner approved at an agent's request (approval link), recorded on-chain.

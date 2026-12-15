@@ -65,3 +65,25 @@ test("recent_activity lists an agent the owner added as an act about that agent"
   const rows = (out.data as { activity: Record<string, unknown>[] }).activity;
   assert.deepEqual([rows[0]!.type, rows[0]!.kind, rows[0]!.agent], ["agentConfig", "created", added.toBase58()]);
 });
+
+test("recent_activity lists a charge the agent created or cancelled, with its amount and reference (W7j task D)", async () => {
+  const agentKey = Keypair.generate().publicKey;
+  const mint = Keypair.generate().publicKey;
+  const reference = Keypair.generate().publicKey;
+  const id = PROGRAM_ID.toBase58();
+  const chargeTx = (name: "chargeCreated" | "chargeRevoked") => {
+    const tx = fakeTx({ keys: [agentKey, walletKey] });
+    const ev = concat(DISC[name], Keypair.generate().publicKey.toBytes(), walletKey.toBytes(), reference.toBytes(), mint.toBytes(), u64(2_500_000n), new Uint8Array(32), Uint8Array.of(1), agentKey.toBytes(), u64(1_800_000_000n));
+    tx.meta!.logMessages = [`Program ${id} invoke [1]`, `Program data: ${Buffer.from(ev).toString("base64")}`, `Program ${id} success`];
+    return tx;
+  };
+  const out = await agent(devnet([{ signature: "sigRevoke", tx: chargeTx("chargeRevoked") }, { signature: "sigCreate", tx: chargeTx("chargeCreated") }])).recentActivity(5);
+  const lines = out.text.split("\n");
+  assert.match(lines[0]!, new RegExp(`agent ${agentKey.toBase58()} cancelled a charge of .*2\\.5.* \\(reference ${reference.toBase58()}\\)`));
+  assert.match(lines[1]!, new RegExp(`agent ${agentKey.toBase58()} created a charge of .*2\\.5.* \\(reference ${reference.toBase58()}\\)`));
+  const rows = (out.data as { activity: Record<string, unknown>[] }).activity;
+  assert.deepEqual(rows.map((r) => [r.type, r.kind, r.agent, r.amount, r.reference]), [
+    ["agentCharge", "revoked", agentKey.toBase58(), "2.5", reference.toBase58()],
+    ["agentCharge", "created", agentKey.toBase58(), "2.5", reference.toBase58()],
+  ]);
+});

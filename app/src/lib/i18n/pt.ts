@@ -241,6 +241,10 @@ export const pt: Dictionary = {
     agentOf: (who: string) => `Agente ${who.startsWith("@") ? "da" : "de"} ${who}`,
     paidByAgent: "Pago pelo seu agente",
     requestedByAgent: "Pedido pelo seu agente, aprovado por você",
+    agentCharge: {
+      created: (amount: string) => `Seu agente criou uma cobrança de ${amount}`,
+      revoked: (amount: string) => `Seu agente cancelou uma cobrança de ${amount}`,
+    },
     agentConfig: {
       created: "Agente criado",
       limits: "Limites do agente alterados",
