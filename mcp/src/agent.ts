@@ -822,6 +822,10 @@ export class NiaraAgent {
     const base = { type: i.type, time: i.time ? iso(i.time) : null, signature: i.signature, explorer: explorerTx(i.signature) };
     if (i.type === "created") return { line: `${when} wallet created ${base.explorer}`, data: base };
     if (i.type === "action") return { line: `${when} owner action: ${i.kind} ${base.explorer}`, data: { ...base, kind: i.kind } };
+    if (i.type === "agentConfig") {
+      const agent = i.agent?.toBase58() ?? null;
+      return { line: `${when} owner action about agent ${agent ?? "unknown"}: ${i.kind} ${base.explorer}`, data: { ...base, kind: i.kind, agent } };
+    }
     const meta = i.mint === null ? null : (metas.get(i.mint.toBase58()) ?? (await fetchMintMeta(this.connection, i.mint).catch(() => null)));
     const asset = i.mint === null ? "SOL" : this.symbol(i.mint);
     // An unreadable mint: base units, said so.
