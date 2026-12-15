@@ -14,8 +14,16 @@
 // A second request for the same wallet waits for that lock, then simulates against a state that
 // includes the first transaction: if its nonce is now stale it is refused before anything is sent
 // (409 "stale-nonce", no fee), and the page asks the user to confirm again with the new nonce.
+//
+// W7j: that 409 also carries the wallet's nonce read under the lock after the winner settled (same
+// commitment as the simulation, no older than the winner's slot) and, for the owner's own refused
+// request, the next turn: the lock stays held for RETRY_TURN_SEC and its token goes to the refused
+// device, whose retry takes the lock over and is the next owner action of the wallet. Without it the
+// retry raced the wallet's NEXT action, e.g. the winning device's contacts opening a charges session
+// (owner-turn.ts has the W6e evidence and the checks a request passes to earn a turn).
 import "server-only";
 import { RelayRejected } from "./relay-policy.ts";
+import { RETRY_TURN_SEC } from "./owner-turn.ts";
 
 export interface Sent {
   signature: string;
@@ -33,6 +41,15 @@ export interface OrderedSendDeps {
   /** Everything done under the lock, up to and including the simulation and the send. */
   send: () => Promise<Sent>;
   state: (sent: Sent) => Promise<SendState>;
+  /** The turn this request carries (the token of its refused request's lock): the lock if that turn still holds it, else null. */
+  claimTurn?: () => Promise<string | null>;
+  /** Keeps the lock `ttlSec` more if `token` still holds it. */
+  keep?: (token: string, ttlSec: number) => Promise<boolean>;
+  /**
+   * After a stale-nonce refusal, still under the lock: the wallet's nonce now and the slot of that read,
+   * and whether the refused request is the owner's own (it earns the next turn).
+   */
+  afterStale?: () => Promise<{ nonce: bigint; slot: number; turn: boolean }>;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
 }
@@ -58,10 +75,25 @@ export const BUSY_MESSAGE = "Another action of this wallet is still being confir
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/** What a stale-nonce refusal tells the refused device for its retry. */
+export interface StaleRetry {
+  /** The wallet's nonce once the winner settled (decimal string). */
+  nonce: string;
+  /** The slot of that read: the device reads the wallet no older than this. */
+  slot: number;
+  /** The wallet's next owner action is reserved for this device's retry for `turnSec` (owner-turn.ts). */
+  turn?: string;
+  turnSec?: number;
+}
+
+export class StaleNonce extends RelayRejected {
+  retry?: StaleRetry;
+}
+
 /** BadNonce from the simulation: the wallet moved on since this request was signed. */
-export function staleNonce(e: unknown): RelayRejected | null {
+export function staleNonce(e: unknown): StaleNonce | null {
   if (e instanceof RelayRejected && e.code === "BadNonce") {
-    const out = new RelayRejected("stale-nonce", STALE_NONCE_MESSAGE, 409);
+    const out = new StaleNonce("stale-nonce", STALE_NONCE_MESSAGE, 409);
     out.logs = e.logs;
     return out;
   }
@@ -78,7 +110,8 @@ export async function sendInOrder(deps: OrderedSendDeps, limits: OrderLimits = O
   const now = deps.now ?? Date.now;
 
   const waitUntil = now() + limits.waitMs;
-  let token = await deps.acquire();
+  // A retry that carries its turn takes the lock over; otherwise (no turn, or it ran out) it queues.
+  let token = (await deps.claimTurn?.().catch(() => null)) ?? (await deps.acquire());
   while (!token) {
     if (now() >= waitUntil) throw new RelayRejected("busy", BUSY_MESSAGE, 409);
     await sleep(limits.pollMs);
@@ -89,8 +122,28 @@ export async function sendInOrder(deps: OrderedSendDeps, limits: OrderLimits = O
   try {
     sent = await deps.send();
   } catch (e) {
-    await deps.release(token);
-    throw staleNonce(e) ?? e;
+    const stale = staleNonce(e);
+    if (!stale) {
+      await deps.release(token);
+      throw e;
+    }
+    let kept = false;
+    try {
+      const after = await deps.afterStale?.();
+      if (after) {
+        stale.retry = { nonce: after.nonce.toString(), slot: after.slot };
+        if (after.turn && deps.keep && (await deps.keep(token, RETRY_TURN_SEC))) {
+          stale.retry.turn = token;
+          stale.retry.turnSec = RETRY_TURN_SEC;
+          kept = true;
+        }
+      }
+    } catch (err) {
+      // Without the fresh read the device still retries (it reads the wallet itself); the lock is freed.
+      console.error("relay: no retry turn after a stale nonce", err);
+    }
+    if (!kept) await deps.release(token);
+    throw stale;
   }
 
   // Follow the transaction while holding the lock. Settled (confirmed, failed, expired): release.

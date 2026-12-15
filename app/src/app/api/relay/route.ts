@@ -7,10 +7,21 @@ import { fromWire, type RelayResponse } from "@/lib/wire";
 import { planRelay, RelayRejected } from "@/lib/server/relay-policy";
 import { clientIp, ensureDevnet, isNiaraWallet, secretKeypair, serverConnection } from "@/lib/server/env";
 import { STORE_MISSING_MESSAGE, hit, sharedStore, sharedStoreMissing } from "@/lib/server/rate-limit";
-import { acquireLock, releaseLock } from "@/lib/server/lock";
+import { acquireLock, extendLock, releaseLock } from "@/lib/server/lock";
 import { freeMarker, markerInstruction } from "@/lib/server/markers";
 import { simulateAndSend } from "@/lib/server/send";
-import { OWNER_LOCK_TTL_SEC, sendInOrder, type SendState, type Sent } from "@/lib/server/owner-order";
+import { OWNER_LOCK_TTL_SEC, StaleNonce, sendInOrder, type SendState, type Sent } from "@/lib/server/owner-order";
+import {
+  configOrigins,
+  firstTurnOf,
+  ownersRefusedRequest,
+  parseOwnerRequest,
+  rememberSent,
+  rememberSettledSlot,
+  settledSlot,
+  walletNow,
+  type OwnerRequest,
+} from "@/lib/server/owner-turn";
 import { IP_CEILING, IP_TIERS, RELAY_CHARGE_PER_WALLET, RELAY_PER_WALLET, ipLimit } from "@/lib/server/limits";
 import { verifiedRequest } from "@/lib/server/botid-pass";
 import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
@@ -45,9 +56,12 @@ function json(body: RelayResponse, status: number) {
   return NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
 }
 
-function fail(code: string, error: string, status: number, logs?: string[]) {
-  return json({ ok: false, code, error, ...(logs ? { logs } : {}) }, status);
+function fail(code: string, error: string, status: number, logs?: string[], extra: Partial<Extract<RelayResponse, { ok: false }>> = {}) {
+  return json({ ok: false, code, error, ...(logs ? { logs } : {}), ...extra }, status);
 }
+
+/** A retry turn as the client sends it back: the owner lock's token (lock.ts, 16 random bytes in hex). */
+const TURN = /^[0-9a-f]{32}$/;
 
 export async function GET() {
   const relayer = secretKeypair("RELAYER_SECRET_KEY");
@@ -71,15 +85,23 @@ class Refused extends Error {
   }
 }
 
-/** Where the relayer's own transaction stands (owner-order.ts releases the wallet's order once it settles). */
-async function sendState(sent: Sent): Promise<SendState> {
+/**
+ * Where the relayer's own transaction stands (owner-order.ts releases the wallet's order once it
+ * settles). A settled one's slot is remembered: the wallet's next owner action is simulated, and a
+ * refused device's nonce read, no older than it (owner-turn.ts).
+ */
+async function sendState(wallet: string, sent: Sent): Promise<SendState> {
   const connection = serverConnection();
+  const settled = async (state: SendState, slot: number) => {
+    await rememberSettledSlot(wallet, slot).catch((e) => console.error("relay: could not remember the settled slot", e));
+    return state;
+  };
   const st = (await connection.getSignatureStatuses([sent.signature])).value[0];
-  if (st?.err) return "failed";
-  if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) return "confirmed";
+  if (st?.err) return settled("failed", st.slot);
+  if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) return settled("confirmed", st.slot);
   if (!st && (await connection.getBlockHeight("confirmed")) > sent.lastValidBlockHeight) {
     const last = (await connection.getSignatureStatuses([sent.signature], { searchTransactionHistory: true })).value[0];
-    return last ? (last.err ? "failed" : "confirmed") : "expired";
+    return last ? settled(last.err ? "failed" : "confirmed", last.slot) : "expired";
   }
   return "pending";
 }
@@ -102,6 +124,8 @@ export async function POST(request: Request) {
   } catch {
     return fail("bad-request", "Body must be JSON: { instructions: [...] }", 400);
   }
+  const turn = (body as { turn?: unknown })?.turn;
+  if (turn !== undefined && (typeof turn !== "string" || !TURN.test(turn))) return fail("bad-request", "turn must be the token a stale-nonce answer gave", 400);
 
   // Set inside send() below; `as` keeps TypeScript from narrowing it to null for the finally block.
   let lock = null as { wallet: string; token: string } | null;
@@ -146,6 +170,14 @@ export async function POST(request: Request) {
     }
 
     const instructions = [...plan.instructions];
+    // Owner actions: the signed request as the program will read it (owner-turn.ts), and the slot of
+    // the wallet's last settled owner action, the oldest state the simulation may see.
+    let owner: OwnerRequest | null = null;
+    let minContextSlot: number | undefined;
+    if (plan.kind === "execute") {
+      owner = await parseOwnerRequest(ixs, await configOrigins(serverConnection()).catch(() => []));
+      minContextSlot = await settledSlot(wallet).catch(() => undefined);
+    }
     // Rent locks and markers, then the simulation and the send. Owner actions (execute) run all of it
     // under the wallet's owner lock, in order with the wallet's other owner actions (owner-order.ts):
     // they are the only transactions that use the wallet nonce.
@@ -183,20 +215,35 @@ export async function POST(request: Request) {
       return simulateAndSend(relayer, instructions, MAX_SPEND_LAMPORTS, async () => {
         if (plan.kind === "create_wallet" || plan.kind === "expire_delegation") return;
         if (await hit([walletLimit])) throw new RelayRejected("rate-limited", "Too many requests for this wallet; wait a few minutes", 429);
-      });
+        // Sent from now on (it may land): this signed request can never earn a retry turn.
+        if (owner) await rememberSent(owner);
+      }, minContextSlot);
     };
 
     if (plan.kind !== "execute") return json({ ok: true, ...(await send()) }, 200);
     const { signature, blockhash, lastValidBlockHeight } = await sendInOrder({
       acquire: () => acquireLock("owner", wallet, OWNER_LOCK_TTL_SEC),
       release: (token) => releaseLock("owner", wallet, token).catch((e) => console.error("relay: could not release the owner lock (it expires by itself)", e)),
-      send,
-      state: sendState,
+      send: async () => {
+        // Under the lock: the newest settled slot (the winner's, when this request waited for one).
+        minContextSlot = await settledSlot(wallet).catch(() => minContextSlot);
+        return send();
+      },
+      state: (sent) => sendState(wallet, sent),
+      claimTurn: typeof turn === "string" ? async () => ((await extendLock("owner", wallet, turn, OWNER_LOCK_TTL_SEC)) ? turn : null) : undefined,
+      keep: (token, ttlSec) => extendLock("owner", wallet, token, ttlSec),
+      afterStale: async () => {
+        const now = await walletNow(serverConnection(), plan.wallet, await settledSlot(wallet).catch(() => undefined));
+        if (!now) throw new Error("wallet not found");
+        const earns = !!owner && (await ownersRefusedRequest(owner, now.passkeys, now.nonce, Math.floor(Date.now() / 1000))) && (await firstTurnOf(owner));
+        return { nonce: now.nonce, slot: now.slot, turn: earns };
+      },
     });
     return json({ ok: true, signature, blockhash, lastValidBlockHeight }, 200);
   } catch (e) {
     if (e instanceof Refused) return e.response;
     if (e instanceof NotDevnetError) return fail("not-devnet", NOT_DEVNET_MESSAGE, 503);
+    if (e instanceof StaleNonce && e.retry) return fail(e.code, e.message, e.status, e.logs, e.retry);
     if (e instanceof RelayRejected) return fail(e.code, e.message, e.status, e.logs);
     console.error("relay error", e);
     return fail("internal", "The relayer could not process this request", 502);

@@ -10,6 +10,7 @@ import {
 import { describeTxError } from "../program-errors.ts";
 import { serverConnection } from "./env.ts";
 import { RelayRejected } from "./relay-policy.ts";
+import { atLeastSlot } from "./owner-turn.ts";
 
 /** Solana's packet limit for a serialized transaction. */
 export const MAX_TX_BYTES = 1232;
@@ -20,6 +21,12 @@ export async function simulateAndSend(
   maxSpendLamports: number,
   /** Runs once the simulation passed, before the send (the per-wallet limit, counted on requests the program accepted); may throw. */
   beforeSend?: () => Promise<void>,
+  /**
+   * Owner actions: the slot of the wallet's last settled owner action (owner-turn.ts). The balance and
+   * the simulation are read no older than it, so an RPC node behind the one that saw it never
+   * simulates against the wallet before that action.
+   */
+  minContextSlot?: number,
 ): Promise<{ signature: string; blockhash: string; lastValidBlockHeight: number }> {
   const connection = serverConnection();
   // The balance and the simulation read "processed", the newest state the node has: an owner action
@@ -27,7 +34,7 @@ export async function simulateAndSend(
   // (owner-order.ts). The blockhash stays "confirmed", so it is never one of a dropped fork.
   const [{ blockhash, lastValidBlockHeight }, balance] = await Promise.all([
     connection.getLatestBlockhash("confirmed"),
-    connection.getBalance(payer.publicKey, "processed"),
+    atLeastSlot(() => connection.getBalance(payer.publicKey, { commitment: "processed", minContextSlot })),
   ]);
   const message = new TransactionMessage({ payerKey: payer.publicKey, recentBlockhash: blockhash, instructions }).compileToV0Message();
   const tx = new VersionedTransaction(message);
@@ -43,12 +50,15 @@ export async function simulateAndSend(
     throw new RelayRejected("too-large", `transaction is ${Number.isFinite(size) ? size : "over"} bytes (limit ${MAX_TX_BYTES}); try again`, 413);
   }
 
-  const sim = await connection.simulateTransaction(tx, {
-    sigVerify: false,
-    replaceRecentBlockhash: false,
-    commitment: "processed",
-    accounts: { encoding: "base64", addresses: [payer.publicKey.toBase58()] },
-  });
+  const sim = await atLeastSlot(() =>
+    connection.simulateTransaction(tx, {
+      sigVerify: false,
+      replaceRecentBlockhash: false,
+      commitment: "processed",
+      minContextSlot,
+      accounts: { encoding: "base64", addresses: [payer.publicKey.toBase58()] },
+    }),
+  );
   if (sim.value.err) {
     const logs = sim.value.logs ?? [];
     const { code, message: msg } = describeTxError(sim.value.err, logs);

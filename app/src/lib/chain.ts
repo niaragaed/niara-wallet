@@ -53,8 +53,19 @@ export function invalidateChainCache(): void {
  * The wallet account. Owner actions read it at "processed" (owner.ts): the newest nonce the node
  * has, so an action of another device that has just landed is already counted.
  */
-export async function fetchWallet(wallet: PublicKey, commitment: "processed" | "confirmed" = "confirmed"): Promise<WalletAccount | null> {
-  const info = await connection().getAccountInfo(wallet, commitment);
+export async function fetchWallet(wallet: PublicKey, commitment: "processed" | "confirmed" = "confirmed", minContextSlot?: number): Promise<WalletAccount | null> {
+  let info;
+  for (let i = 1; ; i++) {
+    try {
+      info = await connection().getAccountInfo(wallet, minContextSlot === undefined ? commitment : { commitment, minContextSlot });
+      break;
+    } catch (e) {
+      // A node behind the slot the relayer read at (-32016): ask again shortly, a few times.
+      const behind = (e as { code?: unknown }).code === -32016 || /minimum context slot/i.test(e instanceof Error ? e.message : "");
+      if (!behind || i >= 12) throw e;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
   if (!info || !info.owner.equals(PROGRAM_ID)) return null;
   try {
     return decodeWallet(info.data);
@@ -207,14 +218,39 @@ export async function isNiaraWallet(key: PublicKey): Promise<boolean> {
 
 // ------------------------------------------------------------------ relayer
 
+/** What the relayer's stale-nonce answer gives the refused device for its retry (owner-order.ts). */
+export interface StaleRetry {
+  /** The wallet's nonce once the winning action settled. */
+  nonce: bigint;
+  /** The slot of that read: the retry reads the wallet no older than it. */
+  slot: number;
+  /** The wallet's next owner action, reserved for this device's retry until `turnUntil` (ms). */
+  turn?: string;
+  turnUntil?: number;
+}
+
 export class RelayError extends Error {
   readonly code: string;
   readonly logs?: string[];
-  constructor(code: string, message: string, logs?: string[]) {
+  readonly retry?: StaleRetry;
+  constructor(code: string, message: string, logs?: string[], retry?: StaleRetry) {
     super(message);
     this.code = code;
     this.logs = logs;
+    this.retry = retry;
   }
+}
+
+/** The retry fields of a stale-nonce answer, or undefined when it has none (an older server). */
+export function staleRetry(out: Extract<RelayResponse, { ok: false }>, nowMs = Date.now()): StaleRetry | undefined {
+  if (out.code !== STALE_NONCE || typeof out.nonce !== "string" || !/^\d{1,20}$/.test(out.nonce) || !Number.isSafeInteger(out.slot)) return undefined;
+  const retry: StaleRetry = { nonce: BigInt(out.nonce), slot: out.slot! };
+  if (typeof out.turn === "string" && typeof out.turnSec === "number" && out.turnSec > 0) {
+    // A little before the relayer lets the turn go, so a late retry queues instead of counting on it.
+    retry.turn = out.turn;
+    retry.turnUntil = nowMs + Math.max(0, out.turnSec - 3) * 1000;
+  }
+  return retry;
 }
 
 let relayerKey: Promise<PublicKey> | null = null;
@@ -278,7 +314,7 @@ async function post(url: string, body: unknown): Promise<string> {
   }
   const out = (await res.json().catch(() => null)) as RelayResponse | null;
   if (!out) throw new RelayError("bad-response", `Server error (HTTP ${res.status})`);
-  if (!out.ok) throw new RelayError(out.code, out.error, out.logs);
+  if (!out.ok) throw new RelayError(out.code, out.error, out.logs, staleRetry(out));
   const signature = await confirm(out);
   invalidateChainCache();
   // Confirmed: screens that show balances and activity refetch now (rpc/refresh.ts).
@@ -286,9 +322,12 @@ async function post(url: string, body: unknown): Promise<string> {
   return signature;
 }
 
-/** Sends instructions through the relayer (which pays the fee) and waits for confirmation. */
-export function relay(instructions: TransactionInstruction[]): Promise<string> {
-  return post("/api/relay", { instructions: instructions.map(toWire) });
+/**
+ * Sends instructions through the relayer (which pays the fee) and waits for confirmation. `turn`:
+ * the retry turn a stale-nonce answer reserved for this device (owner.ts sends it with the retry).
+ */
+export function relay(instructions: TransactionInstruction[], turn?: string): Promise<string> {
+  return post("/api/relay", { instructions: instructions.map(toWire), ...(turn ? { turn } : {}) });
 }
 
 /** 100 units of one devnet test token of the charge allowlist (`code`: USDT, USDC, EURC or BRS). */

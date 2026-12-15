@@ -2,7 +2,7 @@
 // the exact action (challenge = execute payload hash), and send
 // [precompile, execute] through the relayer. The relayer only pays the fee.
 import { PublicKey, type TransactionInstruction } from "@solana/web3.js";
-import { RelayError, STALE_NONCE, configInfo, configOrigins, connection, fetchMint, fetchWallet, isNiaraWallet, relay, relayerPubkey, type TokenMeta } from "./chain.ts";
+import { RelayError, STALE_NONCE, type StaleRetry, configInfo, configOrigins, connection, fetchMint, fetchWallet, isNiaraWallet, relay, relayerPubkey, type TokenMeta } from "./chain.ts";
 import { approvalPolicy, type WalletAccount } from "./accounts.ts";
 import { equalBytes, hex } from "./bytes.ts";
 import { COSIGN_TTL_SEC, CosignError, verifyCosign, type CosignRequest } from "./cosign.ts";
@@ -50,11 +50,24 @@ export class NeedsApproval extends Error {
 }
 
 /**
+ * After a stale-nonce refusal, per wallet: the nonce the relayer read once the winning action
+ * settled, the slot of that read, and the retry turn it reserved for this device (owner-order.ts).
+ * The device's next owner action reads the wallet no older than that slot and, signed at that
+ * nonce, sends the turn: it is then the wallet's next owner action, whatever another device does.
+ */
+const retries = new Map<string, StaleRetry>();
+
+/** Test hook: what this device keeps for its retry. */
+export function pendingRetry(wallet: PublicKey): StaleRetry | undefined {
+  return retries.get(wallet.toBase58());
+}
+
+/**
  * The wallet as an owner action must see it: at "processed", so the nonce already counts another
- * device's action that has just landed (see submit() for the race that is left).
+ * device's action that has just landed, and after a refusal no older than the relayer's own read.
  */
 async function loadWallet(session: Session): Promise<WalletAccount> {
-  const wallet = await fetchWallet(session.wallet, "processed");
+  const wallet = await fetchWallet(session.wallet, "processed", retries.get(session.wallet.toBase58())?.slot);
   if (!wallet) throw new OwnerActionError("no-wallet", "Wallet not found on devnet");
   if (!wallet.passkeys.some((p) => equalBytes(p.pubkey, session.passkeyPubkey))) {
     throw new OwnerActionError("unknown-passkey", "This passkey is not registered on the wallet");
@@ -92,11 +105,17 @@ async function submit(req: CosignRequest, before: TransactionInstruction[]): Pro
   // so nothing is ever paid twice; the other is refused by the relayer before it is sent, or, if it
   // was sent, fails on-chain having moved nothing. Both come back as "stale": the page says so and
   // the user confirms again, signing the new nonce.
+  // The retry turn goes only with a request signed at the nonce it was given for, and only once.
+  const key = req.wallet.toBase58();
+  const retry = retries.get(key);
+  retries.delete(key);
+  const turn = retry?.turn && req.nonce === retry.nonce && Date.now() < (retry.turnUntil ?? 0) ? retry.turn : undefined;
   let signature: string;
   try {
-    signature = await relay([...before, pre, exec]);
+    signature = await relay([...before, pre, exec], turn);
   } catch (e) {
     if (e instanceof RelayError && e.code === STALE_NONCE) {
+      if (e.retry) retries.set(key, e.retry);
       throw new OwnerActionError("stale", "Another device of this wallet sent an action first: this one was not sent and nothing moved. Review it and confirm again");
     }
     throw e;

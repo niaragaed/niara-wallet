@@ -31,3 +31,19 @@ export async function releaseLock(name: string, key: string, token: string): Pro
   if (done) return;
   if (memory.get(k)?.token === token) memory.delete(k);
 }
+
+const EXTEND = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) else return 0 end";
+
+/**
+ * Keeps the lock for `ttlSec` from now if `token` still holds it (true), else false. A holder hands
+ * its lock on this way: owner-order.ts gives a refused device the wallet's next turn (owner-turn.ts).
+ */
+export async function extendLock(name: string, key: string, token: string, ttlSec: number): Promise<boolean> {
+  const k = lockKey(name, key);
+  const done = await kv(["EVAL", EXTEND, "1", k, token, String(ttlSec)]);
+  if (done) return done.result === 1;
+  const cur = memory.get(k);
+  if (!cur || cur.token !== token || cur.expiresAt <= Date.now()) return false;
+  memory.set(k, { token, expiresAt: Date.now() + ttlSec * 1000 });
+  return true;
+}

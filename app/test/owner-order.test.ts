@@ -5,9 +5,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { BUSY_MESSAGE, OWNER_LOCK_TTL_SEC, OWNER_ORDER, STALE_NONCE_MESSAGE, sendInOrder, type OrderLimits, type SendState, type Sent } from "../src/lib/server/owner-order.ts";
+import { BUSY_MESSAGE, OWNER_LOCK_TTL_SEC, OWNER_ORDER, STALE_NONCE_MESSAGE, StaleNonce, sendInOrder, type OrderLimits, type SendState, type Sent } from "../src/lib/server/owner-order.ts";
+import { RETRY_TURN_SEC } from "../src/lib/server/owner-turn.ts";
 import { RelayRejected } from "../src/lib/server/relay-policy.ts";
-import { BAD_NONCE_CODE, RelayError, STALE_NONCE, failedOnChain } from "../src/lib/chain.ts";
+import { BAD_NONCE_CODE, RelayError, STALE_NONCE, failedOnChain, staleRetry } from "../src/lib/chain.ts";
 import { OwnerActionError } from "../src/lib/owner.ts";
 import { errorText } from "../src/lib/error-text.ts";
 import { en } from "../src/lib/i18n/en.ts";
@@ -271,4 +272,205 @@ test("a relay function cut off right after its send never releases the lock: the
       assert.deepEqual(chain.paid, ["B"]);
     }
   }
+});
+
+// ---- W7j task A: the retry turn
+//
+// W6e's failure, modelled: B wins nonce 0 (A's request is refused before sending), then B's contacts
+// open a charges session (B2, nonce 1: a second owner action of the winning device) a moment before A
+// confirms again. A's retry read nonce 1 correctly (after the winner), and still lost it to B2.
+
+/** The shared per-wallet lock with its TTL on the test's clock (Upstash SET NX EX, and EXPIRE for a turn). */
+class TurnLock {
+  holder: string | null = null;
+  until = 0;
+  n = 0;
+  private readonly now: () => number;
+  constructor(now: () => number) {
+    this.now = now;
+  }
+  private free() {
+    return !this.holder || this.now() >= this.until;
+  }
+  acquire = async () => {
+    if (!this.free()) return null;
+    this.holder = `t${++this.n}`;
+    this.until = this.now() + OWNER_LOCK_TTL_SEC * 1000;
+    return this.holder;
+  };
+  release = async (token: string) => {
+    if (this.holder === token) this.holder = null;
+  };
+  keep = async (token: string, ttlSec: number) => {
+    if (this.holder !== token || this.free()) return false;
+    this.until = this.now() + ttlSec * 1000;
+    return true;
+  };
+}
+
+function relayTurn(
+  chain: Chain,
+  lock: TurnLock,
+  sig: string,
+  nonce: bigint,
+  c: ReturnType<typeof clock>,
+  opts: { turn?: string; earnsTurn?: boolean; withTurns?: boolean; limits?: OrderLimits } = {},
+) {
+  const withTurns = opts.withTurns ?? true;
+  return sendInOrder(
+    {
+      acquire: lock.acquire,
+      release: lock.release,
+      send: async () => {
+        chain.simulate(nonce);
+        return chain.send(sig, nonce);
+      },
+      state: async (s) => chain.state(s.signature),
+      ...(withTurns
+        ? {
+            claimTurn: opts.turn ? async () => ((await lock.keep(opts.turn!, OWNER_LOCK_TTL_SEC)) ? opts.turn! : null) : undefined,
+            keep: lock.keep,
+            afterStale: async () => ({ nonce: chain.nonce, slot: 100 + chain.paid.length, turn: opts.earnsTurn ?? true }),
+          }
+        : {}),
+      sleep: c.sleep,
+      now: c.now,
+    },
+    opts.limits ?? LIMITS,
+  );
+}
+
+const staleOf = async (p: Promise<unknown>) => {
+  const r = await p.then(
+    () => null,
+    (e: unknown) => e,
+  );
+  assert.ok(r instanceof StaleNonce, `expected a stale-nonce refusal, got ${String(r)}`);
+  return r;
+};
+
+test("W6e before the turn: the winner's next action (its contacts' charges session) takes the nonce the retry read, the retry is refused again", async () => {
+  const chain = new Chain();
+  const c = clock(() => chain.land());
+  const lock = new TurnLock(c.now);
+  const b = relayTurn(chain, lock, "B", 0n, c, { withTurns: false });
+  const a = relayTurn(chain, lock, "A", 0n, c, { withTurns: false });
+  assert.equal((await b).followed, "confirmed");
+  await staleOf(a);
+  // B's follow-up is on its way; A read nonce 1 (after the winner, the right read) and confirms again.
+  const b2 = relayTurn(chain, lock, "B2", 1n, c, { withTurns: false });
+  const a2 = relayTurn(chain, lock, "A2", 1n, c, { withTurns: false });
+  assert.equal((await b2).followed, "confirmed");
+  await staleOf(a2); // refused a second time: what W6e saw
+  assert.deepEqual(chain.paid, ["B", "B2"]);
+});
+
+test("with the turn: the refused device gets the nonce after the winner and the next turn; the winner's next action waits; the retry lands", async () => {
+  const chain = new Chain();
+  const c = clock(() => chain.land());
+  const lock = new TurnLock(c.now);
+  const b = relayTurn(chain, lock, "B", 0n, c);
+  const a = relayTurn(chain, lock, "A", 0n, c);
+  assert.equal((await b).followed, "confirmed");
+  const refused = await staleOf(a);
+  assert.equal(refused.status, 409);
+  assert.equal(refused.retry?.nonce, "1", "the nonce after the winning action, read under the lock");
+  assert.equal(refused.retry?.slot, 101);
+  assert.equal(refused.retry?.turnSec, RETRY_TURN_SEC);
+  const turn = refused.retry?.turn;
+  assert.ok(turn && lock.holder === turn, "the lock is kept for the refused device");
+
+  // B's follow-up comes first and waits for the turn; A's retry, signed at the nonce it was given, goes first.
+  const b2 = relayTurn(chain, lock, "B2", 1n, c, { limits: { ...LIMITS, waitMs: 30_000 } });
+  const a2 = relayTurn(chain, lock, "A2", BigInt(refused.retry!.nonce), c, { turn });
+  assert.equal((await a2).followed, "confirmed");
+  // B2 signed nonce 1 too: refused before sending (and earns its own turn: the same rule for everyone).
+  const b2Refused = await staleOf(b2);
+  assert.equal(b2Refused.retry?.nonce, "2");
+  assert.deepEqual(chain.paid, ["B", "A2"]);
+  assert.deepEqual(chain.sent, ["B", "A2"], "nothing refused was ever sent");
+});
+
+test("a retry always lands on its turn, whoever else acts meanwhile (100 interleavings of 1 to 4 other actions)", async () => {
+  for (let run = 0; run < 100; run++) {
+    const chain = new Chain();
+    const c = clock(() => chain.land());
+    const lock = new TurnLock(c.now);
+    const a = relayTurn(chain, lock, "A", 0n, c);
+    const b = relayTurn(chain, lock, "B", 0n, c);
+    await a;
+    const refused = await staleOf(b);
+    // 1 to 4 other actions of the wallet (other devices, follow-ups), started in random order around B's retry.
+    const others = Array.from({ length: 1 + (run % 4) }, (_, i) => `O${i}`);
+    const at = run % (others.length + 1);
+    const started: Promise<unknown>[] = [];
+    let retry: Promise<{ followed: SendState }> | null = null;
+    for (let i = 0; i <= others.length; i++) {
+      if (i === at) retry = relayTurn(chain, lock, "B2", BigInt(refused.retry!.nonce), c, { turn: refused.retry!.turn });
+      if (i < others.length) started.push(relayTurn(chain, lock, others[i]!, chain.nonce, c, { limits: { ...LIMITS, waitMs: 30_000 } }).catch(() => undefined));
+    }
+    assert.equal((await retry!).followed, "confirmed", `run ${run}`);
+    await Promise.all(started);
+    assert.equal(chain.paid.filter((s) => s === "B2").length, 1);
+    assert.equal(chain.results.get("B2"), "confirmed");
+    assert.ok(![...chain.results.values()].includes("failed"), "no transaction ever failed on-chain");
+  }
+});
+
+test("a turn not used runs out after RETRY_TURN_SEC: the wallet's other actions go on", async () => {
+  const chain = new Chain();
+  const c = clock(() => chain.land());
+  const lock = new TurnLock(c.now);
+  const b = relayTurn(chain, lock, "B", 0n, c);
+  const a = relayTurn(chain, lock, "A", 0n, c);
+  await b;
+  const refused = await staleOf(a);
+  const t0 = c.now();
+  const b2 = await relayTurn(chain, lock, "B2", 1n, c, { limits: { ...LIMITS, waitMs: 30_000 } });
+  assert.equal(b2.followed, "confirmed");
+  assert.ok(c.now() - t0 >= RETRY_TURN_SEC * 1000, "B2 waited for the turn to run out, no longer");
+  // A comes back too late: its turn is gone, its request queues like any other and is refused (nonce 1 is used).
+  const late = relayTurn(chain, lock, "A2", 1n, c, { turn: refused.retry!.turn });
+  await staleOf(late);
+  assert.deepEqual(chain.paid, ["B", "B2"]);
+});
+
+test("a refused request that is not the owner's own earns no turn: the lock is freed at once (the 409 still has the nonce)", async () => {
+  const chain = new Chain();
+  const c = clock(() => chain.land());
+  const lock = new TurnLock(c.now);
+  const b = relayTurn(chain, lock, "B", 0n, c);
+  const x = relayTurn(chain, lock, "X", 0n, c, { earnsTurn: false });
+  await b;
+  const refused = await staleOf(x);
+  assert.equal(refused.retry?.nonce, "1");
+  assert.equal(refused.retry?.turn, undefined);
+  assert.equal(lock.holder, null);
+  // A token that is not the holder's takes nothing over: the request queues.
+  const other = await relayTurn(chain, lock, "B2", 1n, c, { turn: "f".repeat(32) });
+  assert.equal(other.followed, "confirmed");
+});
+
+test("the client keeps the retry from a stale-nonce answer and sends the turn only with the nonce it was given", () => {
+  const out = { ok: false as const, code: STALE_NONCE, error: "x", nonce: "7", slot: 99, turn: "a".repeat(32), turnSec: 20 };
+  const r = staleRetry(out, 1_000_000);
+  assert.equal(r?.nonce, 7n);
+  assert.equal(r?.slot, 99);
+  assert.equal(r?.turn, out.turn);
+  assert.equal(r?.turnUntil, 1_000_000 + 17_000, "a little before the relayer lets it go");
+  assert.equal(staleRetry({ ...out, code: "busy" }), undefined);
+  assert.equal(staleRetry({ ok: false, code: STALE_NONCE, error: "x" }), undefined, "an older server: no retry fields");
+  assert.equal(staleRetry({ ...out, nonce: "-1" }), undefined);
+  const owner = readFileSync(new URL("../src/lib/owner.ts", import.meta.url), "utf8");
+  assert.match(owner, /const turn = retry\?\.turn && req\.nonce === retry\.nonce && Date\.now\(\) < \(retry\.turnUntil \?\? 0\) \? retry\.turn : undefined;/);
+  assert.match(owner, /fetchWallet\(session\.wallet, "processed", retries\.get\(session\.wallet\.toBase58\(\)\)\?\.slot\)/);
+});
+
+test("the relay route reads no older than the winner's slot and gives the turn only to the owner's own refused request", () => {
+  const src = readFileSync(new URL("../src/app/api/relay/route.ts", import.meta.url), "utf8");
+  assert.match(src, /const earns = !!owner && \(await ownersRefusedRequest\(owner, now\.passkeys, now\.nonce, Math\.floor\(Date\.now\(\) \/ 1000\)\)\) && \(await firstTurnOf\(owner\)\);/);
+  assert.match(src, /if \(owner\) await rememberSent\(owner\);/);
+  assert.match(src, /minContextSlot = await settledSlot\(wallet\)/);
+  const send = readFileSync(new URL("../src/lib/server/send.ts", import.meta.url), "utf8");
+  assert.match(send, /commitment: "processed",\s*minContextSlot,/);
 });

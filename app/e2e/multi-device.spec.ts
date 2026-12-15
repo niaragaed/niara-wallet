@@ -311,6 +311,13 @@ test("removing a device keeps the open charges it created payable, ends its char
 // wallet.nonce, consumed in the same transaction). The relayer sends them in order: the second is
 // refused before it is sent (409 stale-nonce, no on-chain failure), the page says nothing was sent,
 // and that device confirms again with the new nonce. Each payment lands exactly once.
+//
+// W7j task A: W6e failed here once. The winning device, right after its payment, saved the payee to
+// its contacts, which opened a charges session: a second owner action that took the nonce the
+// refused device's retry had just read (correctly, after the winner), so the retry was refused
+// again. The test now waits until that follow-up action is on its way before confirming again, so
+// every run meets W6e's race; the 409 reserves the wallet's next owner action for the refused
+// device (owner-order.ts), whose retry lands whatever the winner does meanwhile.
 test("two devices paying at the same moment: one lands, the other is refused before sending, confirms again, and both land once", async ({ browser }) => {
   const ctxA = await browser.newContext();
   const ctxB = await browser.newContext();
@@ -354,8 +361,14 @@ test("two devices paying at the same moment: one lands, the other is refused bef
     });
   }
   const relayed = (p: Page) =>
-    p.waitForResponse((r) => r.url().endsWith("/api/relay") && r.request().method() === "POST").then(async (r) => ({ status: r.status(), body: (await r.json()) as { ok: boolean; code?: string } }));
+    p.waitForResponse((r) => r.url().endsWith("/api/relay") && r.request().method() === "POST").then(async (r) => ({ status: r.status(), body: (await r.json()) as { ok: boolean; code?: string; nonce?: string; turn?: string; turnSec?: number } }));
   const [ra, rb] = [relayed(a), relayed(b)];
+  // Each device's second relay request: the winner's follow-up (its contacts' charges session).
+  const secondRelay = (p: Page) => {
+    let n = 0;
+    return p.waitForRequest((r) => r.url().endsWith("/api/relay") && r.method() === "POST" && ++n === 2, { timeout: 90_000 }).catch(() => null);
+  };
+  const [secondA, secondB] = [secondRelay(a), secondRelay(b)];
   await Promise.all([payByAlias(a, shopAlias, "3"), payByAlias(b, shopAlias, "2")]);
   const [resA, resB] = await Promise.all([ra, rb]);
   console.log(`relay answers: A ${resA.status} ${resA.body.code ?? "ok"}, B ${resB.status} ${resB.body.code ?? "ok"}`);
@@ -367,6 +380,10 @@ test("two devices paying at the same moment: one lands, the other is refused bef
   expect([resA.body.ok, resB.body.ok].filter(Boolean)).toHaveLength(1);
   expect(refusedRes.status).toBe(409);
   expect(refusedRes.body.code).toBe("stale-nonce");
+  // The nonce after the winner (read by the relayer under the lock) and the wallet's next turn.
+  expect(refusedRes.body.nonce).toMatch(/^\d+$/);
+  expect(refusedRes.body.turn).toMatch(/^[0-9a-f]{32}$/);
+  expect(refusedRes.body.turnSec).toBe(20);
   await expect(sentFirst.getByTestId("pay-sent")).toBeVisible({ timeout: 60_000 });
   await expect(refused.getByTestId("pay-error")).toHaveText(
     "Another device of this wallet sent an action first, so this one was not sent and nothing moved. Review it and confirm again.",
@@ -375,11 +392,21 @@ test("two devices paying at the same moment: one lands, the other is refused bef
   expect(await usdt(shopWallet)).toBe(firstAmount);
   expect(await usdt(wallet)).toBe(100 - firstAmount);
 
+  // W6e's race, every run: the winner's follow-up owner action is on its way before the refused
+  // device confirms again. The retry still lands (its turn); the follow-up waits for it.
+  const followUp = await (sentFirst === a ? secondA : secondB);
+  if (!followUp) throw new Error("the winning device sent no follow-up owner action (its contacts' charges session) within 90 s");
+  const followUpAnswer = followUp.response();
   // The refused device confirms again (a new passkey signature over the new nonce): it lands.
   await refused.getByTestId("pay-confirm").click();
   await expect(refused.getByTestId("pay-sent")).toBeVisible({ timeout: 60_000 });
   expect(await usdt(shopWallet)).toBe(5);
   expect(await usdt(wallet)).toBe(95);
+  // The follow-up either got in before the refusal (the 409's nonce then counts it) or waited for the
+  // retry and was refused before sending: never sent with a used nonce, never failed on-chain.
+  const follow = await (await followUpAnswer)!.json() as { ok: boolean; code?: string };
+  console.log(`winner's follow-up: ${follow.ok ? "ok" : follow.code}`);
+  expect(follow.ok || follow.code === "stale-nonce").toBe(true);
 
   await Promise.all([ctxA.close(), ctxB.close(), ctxShop.close()]);
 });

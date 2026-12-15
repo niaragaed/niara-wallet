@@ -38,4 +38,16 @@ export function fromWire(w: unknown): TransactionInstruction {
 /** Response of POST /api/relay and POST /api/faucet. */
 export type RelayResponse =
   | { ok: true; signature: string; blockhash: string; lastValidBlockHeight: number }
-  | { ok: false; error: string; code: string; logs?: string[] };
+  | {
+      ok: false;
+      error: string;
+      code: string;
+      logs?: string[];
+      /** stale-nonce only (owner-order.ts): the wallet's nonce once the winning action settled, as a decimal string. */
+      nonce?: string;
+      /** stale-nonce only: the slot of that read (read the wallet no older than it). */
+      slot?: number;
+      /** stale-nonce only: the wallet's next owner action is reserved for this device's retry for `turnSec`. */
+      turn?: string;
+      turnSec?: number;
+    };

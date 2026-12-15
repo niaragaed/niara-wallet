@@ -80,10 +80,14 @@ function run(cmd: string[]): unknown {
     case "HLEN":
       return hash(a[0]!)?.size ?? 0;
     case "EVAL": {
-      // Only the lock release of src/lib/server/lock.ts: delete KEYS[1] if it still holds ARGV[1].
-      const [script, , key, token] = a;
+      // Only the two scripts of src/lib/server/lock.ts, if KEYS[1] still holds ARGV[1]: the release
+      // (delete it) and, since W7j, the extend (EXPIRE it ARGV[2] seconds from now).
+      const [script, , key, token, ttl] = a;
       if (!/redis\.call\('get', KEYS\[1\]\) == ARGV\[1\]/.test(script ?? "")) throw new Error("unsupported script");
-      return str(key!) === token ? Number(db.delete(key!)) : 0;
+      if (str(key!) !== token) return 0;
+      if (/redis\.call\('expire', KEYS\[1\], ARGV\[2\]\)/.test(script!)) return run(["EXPIRE", key!, ttl!]);
+      if (/redis\.call\('del', KEYS\[1\]\)/.test(script!)) return Number(db.delete(key!));
+      throw new Error("unsupported script");
     }
     default:
       throw new Error(`unsupported command ${name}`);

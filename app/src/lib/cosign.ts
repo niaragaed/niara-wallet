@@ -56,6 +56,17 @@ const optPk = (r: Reader) => (r.u8() === 1 ? pk(r) : null);
 /** Inverse of encodeAction (programs/niara_wallet/src/actions.rs order). Throws on trailing bytes. */
 export function decodeAction(bytes: Uint8Array): WalletAction {
   const r = new Reader(bytes);
+  const a = readAction(r);
+  // Approval links carry only the actions /cosign knows how to show (as before readAction existed).
+  if (LINK_ONLY_NOT.has(a.kind)) throw new CosignError("unknown action");
+  if (r.remaining !== 0) throw new CosignError("unexpected bytes after the action");
+  return a;
+}
+
+const LINK_ONLY_NOT = new Set<WalletAction["kind"]>(["createCharge", "revokeCharge", "payCharge", "openChargeSession"]);
+
+/** Reads one borsh WalletAction at the reader's position (an execute instruction carries more after it). */
+export function readAction(r: Reader): WalletAction {
   const limits = () => ({
     mints: r.vec((r) => ({ mint: pk(r), maxPerPayment: r.u64(), dailyCap: r.u64() })),
     recipients: r.vec(pk),
@@ -102,13 +113,24 @@ export function decodeAction(bytes: Uint8Array): WalletAction {
       a = { kind: "setPolicy", threshold, solDailyAllowance, allowances: r.vec((r) => ({ mint: pk(r), amount: r.u64() })) };
       break;
     }
+    case 12:
+      a = { kind: "createCharge", reference: pk(r), mint: pk(r), amount: r.u64(), labelHash: Uint8Array.from(r.bytes(32)) };
+      break;
+    case 13:
+      a = { kind: "revokeCharge", reference: pk(r) };
+      break;
+    case 14:
+      a = { kind: "payCharge", recipient: pk(r), reference: pk(r), mint: pk(r), amount: r.u64() };
+      break;
+    case 15:
+      a = { kind: "openChargeSession", sessionKey: Uint8Array.from(r.bytes(33)), expiresAt: r.i64() };
+      break;
     case 16:
       a = { kind: "approveDelegation", tokenAccount: pk(r), delegate: pk(r), amount: r.u64(), decimals: r.u8(), expiresAt: r.i64() };
       break;
     default:
       throw new CosignError("unknown action");
   }
-  if (r.remaining !== 0) throw new CosignError("unexpected bytes after the action");
   return a;
 }
 
