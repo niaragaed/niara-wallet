@@ -75,15 +75,17 @@ export function HomeScreen({ session }: { session: Session }) {
       setActivity(d.act);
     } catch (e) {
       if (!alive.current) return;
-      if (isRpcBusy(e)) {
-        setError(null);
-        setBusy(true);
-        const wait = Math.max(2_000, backoffDelay(attempt.current++, { baseMs: 4_000, capMs: 30_000 }));
-        timer.current = setTimeout(() => void loadRef.current(), pollDelay(wait, document.hidden));
-      } else {
-        setBusy(false);
-        setError(errorText(e, t));
-      }
+      // Every failed read is tried again, with backoff, until one works (W7j task B). Nothing else
+      // would reload Home: the 15 s poll only compares balances once they have been shown, and an
+      // incoming payment sends no event to this tab. A first load that failed once with anything but
+      // "busy" used to leave "Something went wrong" and Activity "Loading…" until a reload.
+      // "Busy" keeps the last values under its own notice; any other error shows (errorText reports
+      // it, at most MAX_REPORTS_PER_PAGE times) until a retry works.
+      const rpcBusy = isRpcBusy(e);
+      setBusy(rpcBusy);
+      setError(rpcBusy ? null : errorText(e, t));
+      const wait = Math.max(2_000, backoffDelay(attempt.current++, { baseMs: 4_000, capMs: 30_000 }));
+      timer.current = setTimeout(() => void loadRef.current(), pollDelay(wait, document.hidden));
     }
   }, [fetchHome, showBalances, t]);
 
@@ -112,7 +114,12 @@ export function HomeScreen({ session }: { session: Session }) {
         setActivity(act);
         setUpdating(!r.changed);
       } catch {
-        // The regular load and the poll keep trying.
+        // The new balances may be on screen already, so the poll sees nothing left to refresh: the
+        // regular load (which retries until it works) reads balances and activity again.
+        if (alive.current) {
+          clearTimeout(timer.current);
+          timer.current = setTimeout(() => void loadRef.current(), 4_000);
+        }
       } finally {
         refreshing.current = false;
       }
@@ -203,7 +210,11 @@ export function HomeScreen({ session }: { session: Session }) {
           <Notice kind="warning">{t.errors.rpcBusy}</Notice>
         </div>
       ) : null}
-      {error ? <Notice kind="error">{error}</Notice> : null}
+      {error ? (
+        <div data-testid="home-error">
+          <Notice kind="error">{error}</Notice>
+        </div>
+      ) : null}
       <div className="grid gap-6 md:grid-cols-2">
         <Card
           title={

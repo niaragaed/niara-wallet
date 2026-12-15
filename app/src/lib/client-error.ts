@@ -25,7 +25,11 @@ export const MAX_STACK_LINE_CHARS = 200;
 /** Reports one page load may send: a loop of errors must not become a loop of requests. */
 export const MAX_REPORTS_PER_PAGE = 3;
 
-export const SOURCES = ["boundary", "global-boundary", "error", "unhandledrejection"] as const;
+/**
+ * What raised a report. "caught" (W7j task B): an error a screen caught itself and could only show as a
+ * generic sentence or a raw message (lib/error-text.ts): no error boundary or window listener sees it.
+ */
+export const SOURCES = ["boundary", "global-boundary", "error", "unhandledrejection", "caught"] as const;
 export type ErrorSource = (typeof SOURCES)[number];
 export const ENGINES = ["blink", "gecko", "webkit", "other"] as const;
 export type Engine = (typeof ENGINES)[number];

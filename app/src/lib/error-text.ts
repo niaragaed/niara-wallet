@@ -1,6 +1,7 @@
 // One readable sentence for any error the UI can hit.
 import type { Dictionary } from "./i18n/en.ts";
 import { RelayError, STALE_NONCE } from "./chain.ts";
+import { reportClientError } from "./client-error-report.ts";
 import { OwnerActionError } from "./owner.ts";
 import { PasskeyError } from "./passkey.ts";
 import { RpcBusyError } from "./rpc/backoff.ts";
@@ -29,7 +30,29 @@ export function errorText(e: unknown, t: Dictionary): string {
   }
   if (isRpcBusy(e)) return t.errors.rpcBusy;
   // A JSON-RPC error body (a refused method, a node error): technical text, not for the user.
-  if (e instanceof Error && e.name === "SolanaJSONRPCError") return t.errors.generic;
+  if (e instanceof Error && e.name === "SolanaJSONRPCError") return hidden(e, t);
+  if (e instanceof Error && RUNTIME_ERRORS.has(e.name)) reportClientError("caught", e);
   if (e instanceof Error && e.message) return e.message;
+  return hidden(e, t);
+}
+
+/** JavaScript's own errors: a bug, never a message written for the user. */
+const RUNTIME_ERRORS = new Set(["TypeError", "RangeError", "ReferenceError", "SyntaxError", "EvalError", "URIError"]);
+
+/**
+ * An error the screen can only show as "Something went wrong". The screen caught it, so no error
+ * boundary or window listener sees it: it is reported (sanitized, a few per page, lib/client-error.ts)
+ * so the logs say what it was (W7j task B: Home stalled on such an error and left no trace).
+ */
+function hidden(e: unknown, t: Dictionary): string {
+  reportClientError("caught", withRpcCode(e));
   return t.errors.generic;
+}
+
+/** A JSON-RPC error keeps its code in `code`, not in the message: the report carries it ("-32009: ..."). */
+function withRpcCode(e: unknown): unknown {
+  if (!(e instanceof Error)) return e;
+  const code = (e as { code?: unknown }).code;
+  if (typeof code !== "number" || !Number.isInteger(code)) return e;
+  return { name: e.name, message: `${code}: ${e.message}`, stack: e.stack };
 }

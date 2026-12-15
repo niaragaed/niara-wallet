@@ -202,6 +202,42 @@ test("the Nia-Orb marks Agents, agent transfers, agent events and their receipt;
       await pa.getByTestId("receipt-close").click();
     }
   }
+
+  // ---- W7j task B: a read that fails once on arrival does not stall Home. W6e's first Chromium run
+  // saw "Something went wrong" and Activity "Loading…" for the whole 120 s wait: a first load that
+  // failed with an error other than "busy" was never retried, and the 15 s poll does nothing until
+  // balances have been shown once. Here the first activity read gets a JSON-RPC error inside HTTP 200
+  // (as a node that cannot serve a read for a moment answers): the error is reported to the server
+  // (source "caught", with the RPC code), and Home recovers by itself, without a reload.
+  await pa.emulateMedia({ colorScheme: "light" });
+  let injected = 0;
+  await pa.route("**/api/rpc", async (route) => {
+    const body = route.request().postData() ?? "";
+    if (injected === 0 && body.includes('"getSignaturesForAddress"')) {
+      injected++;
+      const id = (JSON.parse(body) as { id?: unknown }).id ?? null;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32009, message: "Slot 42 was skipped, or missing in long-term storage" } }),
+      });
+      return;
+    }
+    await route.fallback();
+  });
+  const report = pa.waitForRequest((r) => r.url().endsWith("/api/client-error") && r.method() === "POST", { timeout: 30_000 });
+  await pa.goto("/");
+  const sent = JSON.parse((await report).postData() ?? "{}") as { source?: string; message?: string; route?: string };
+  expect(sent.source).toBe("caught");
+  expect(sent.route).toBe("/");
+  expect(String(sent.message)).toContain("-32009");
+  expect(injected).toBe(1);
+  await expect(pa.getByTestId("home-error")).toHaveText("Something went wrong");
+  // Recovered without a reload: the agent's row is back and the error is gone.
+  await expect(transfer).toHaveCount(1, { timeout: 30_000 });
+  await expect(pa.getByTestId("home-error")).toHaveCount(0);
+  await pa.unroute("**/api/rpc");
+
   await a.ctx.close();
   await b.ctx.close();
 });
