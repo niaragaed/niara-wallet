@@ -72,12 +72,13 @@ test("the Nia-Orb marks every act related to an agent and nothing else", () => {
   for (const kind of [...ACTION_KINDS, "closeChargeSession" as const]) assert.ok(!isAgentRelated(actionOf(kind)), kind);
 });
 
-// ---- W6d: the row classifier. Activity = value movements and agent acts; account events go to Settings.
+// ---- W6d/W6f: the row classifier. The Statement = money in and out only; agent configuration goes to Agent history, account events to Settings.
 
-test("row classifier: value movements and agent acts are Activity rows, every account event is not", () => {
+test("row classifier: only money rows are Statement rows; agent configuration and account events are not", () => {
   for (const i of [sent, received, receivedFromAgent, agent, viaAgentCharge]) assert.equal(classifyRow(i), "value");
   for (const kind of ["created", "limits", "renewed", "revoked"] as const) assert.equal(classifyRow(agentConfig(kind)), "agent");
-  for (const i of [sent, received, receivedFromAgent, agent, agentConfig("renewed")]) assert.ok(isActivityRow(i) && !isAccountEvent(i));
+  for (const i of [sent, received, receivedFromAgent, agent]) assert.ok(isActivityRow(i) && !isAccountEvent(i));
+  for (const kind of ["created", "limits", "renewed", "revoked"] as const) assert.ok(!isActivityRow(agentConfig(kind)) && !isAccountEvent(agentConfig(kind)), kind);
   const account = [created, ...[...ACTION_KINDS, "closeChargeSession" as const].map(actionOf)];
   for (const i of account) assert.equal(classifyRow(i), "account", i.type === "action" ? i.kind : i.type);
   for (const i of account) assert.ok(!isActivityRow(i) && isAccountEvent(i));

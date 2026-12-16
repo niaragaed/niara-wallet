@@ -27,18 +27,22 @@ Exchange. A change that contradicts one of them needs a founder decision first, 
 - On mainnet, agents may only **provide real liquidity with their own capital**. Their orders are
   real orders and are shown and counted as such.
 
-## 3. Activity (decided in W6d)
+## 3. Statement / Extrato (decided in W6d, tightened in W6f)
 
-- **Activity** (Home) lists **value movements** (sent, received, charges paid) and **agent acts**
-  (payments by an agent; an agent created, its limits changed or renewed, revoked) only.
-- **Account events** (wallet created, payment key registered, devices, policy and other settings
-  changes) are not in Activity: they are in **Settings → Account history**, newest first, each with
-  the icon of its kind.
+- The **Statement** (in Portuguese, **Extrato**; Home; it was called Activity) lists **money in and
+  money out only**, whoever made it: the user, or an agent (payments by an agent, a payment the owner
+  approved at an agent's request, `AgentProposalExecuted`, charges paid).
+- Anything that is not money has its own home: **charges** (created, paid, cancelled) are followed in
+  **Charges**; an agent's **configuration** (created, limits changed, renewed, revoked) is in **Agents →
+  Agent history / Histórico do agente**; **account events** (wallet created, payment key registered,
+  devices, policy and other settings changes) are in **Settings → Account history**, newest first,
+  each with the icon of its kind.
 - **The Nia-Orb is on every agent act, on both sides**: the payer sees it on the row and the receipt
-  ("Paid by your agent"), and the payee sees it on the payment received from an agent and on its
-  receipt.
+  ("Paid by your agent / Pago pelo seu agente"), and the payee sees it on the payment received from an
+  agent ("@alias's agent / Agente da @alias") and on its receipt. Agent history and Charges also wear
+  it, on what an agent did.
 - Rows carry no direction words (no "Sent"/"Received"): the sign of the amount and the counterparty
   say it. Dates follow the app language.
 
-The checks: `app/e2e/w6d.spec.ts` (Chromium, Firefox, WebKit) and the Activity and Account history
-steps of `app/e2e/wallet.spec.ts`.
+The checks: `app/e2e/w6d.spec.ts` and `app/e2e/w6f.spec.ts` (Chromium, Firefox, WebKit) and the Statement
+and Account history steps of `app/e2e/wallet.spec.ts`.

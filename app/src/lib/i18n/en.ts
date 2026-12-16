@@ -227,8 +227,8 @@ export const en = {
     faucetSending: (code: string) => `Requesting test ${code}…`,
     faucetDone: (code: string) => `100 test ${code} received`,
     faucetNote: "Once per wallet per token per day. Test tokens, no real value.",
-    activity: "Activity",
-    noActivity: "No activity yet.",
+    activity: "Statement",
+    noActivity: "No money in or out yet.",
     refresh: "Refresh",
   },
   activity: {

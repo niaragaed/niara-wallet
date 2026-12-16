@@ -35,7 +35,7 @@ test("a charge an agent created or cancelled is an agent row with the Nia-Orb; t
   assert.equal(created.length, 1);
   const c = created[0]!;
   assert.ok(c.type === "agentCharge" && c.kind === "created" && c.agent.equals(agent) && c.mint.equals(mint) && c.amount === 2_500_000n);
-  assert.equal(classifyRow(c), "agent");
+  assert.equal(classifyRow(c), "charge");
   assert.ok(isAgentRelated(c));
   const revoked = rows(charge("chargeRevoked", wallet, CHARGE_BY_AGENT, agent))[0]!;
   assert.ok(revoked.type === "agentCharge" && revoked.kind === "revoked" && revoked.agent.equals(agent));

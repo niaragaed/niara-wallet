@@ -1,7 +1,6 @@
-// recent_activity lists every act of the wallet, agent acts included, without failing on any of them.
-// W7j: an agent-config row (the owner added, changed or revoked an agent: W6d) went down the
-// transfer path, which reads a mint the row does not have: recent_activity threw for any wallet with
-// such a row among its recent transactions.
+// recent_activity is the Statement (W6f): money in and money out only. A wallet whose recent transactions
+// are agent configuration or charges an agent made lists none of them, and the tool does not fail on them
+// (W7j: an agent-config row went down the transfer path and made recent_activity throw).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Keypair, PublicKey, type Connection } from "@solana/web3.js";
@@ -57,33 +56,24 @@ function ownerExecute(action: Parameters<typeof encodeAction>[0]) {
   return tx;
 }
 
-test("recent_activity lists an agent the owner added as an act about that agent", async () => {
+test("recent_activity is the statement: an agent the owner added is not listed", async () => {
   const added = Keypair.generate().publicKey;
   const tx = ownerExecute({ kind: "addAgent", agent: added, limits: { mints: [], recipients: [], expiresAt: 1_900_000_000n } });
   const out = await agent(devnet([{ signature: "sigAdd", tx }])).recentActivity(5);
-  assert.match(out.text, new RegExp(`owner action about agent ${added.toBase58()}: created`));
-  const rows = (out.data as { activity: Record<string, unknown>[] }).activity;
-  assert.deepEqual([rows[0]!.type, rows[0]!.kind, rows[0]!.agent], ["agentConfig", "created", added.toBase58()]);
+  assert.equal(out.text, "No money in or out yet.");
+  assert.deepEqual((out.data as { activity: unknown[] }).activity, []);
 });
 
-test("recent_activity lists a charge the agent created or cancelled, with its amount and reference (W7j task D)", async () => {
+test("recent_activity does not list a charge an agent created or cancelled (they are followed in Charges)", async () => {
   const agentKey = Keypair.generate().publicKey;
   const mint = Keypair.generate().publicKey;
-  const reference = Keypair.generate().publicKey;
   const id = PROGRAM_ID.toBase58();
   const chargeTx = (name: "chargeCreated" | "chargeRevoked") => {
     const tx = fakeTx({ keys: [agentKey, walletKey] });
-    const ev = concat(DISC[name], Keypair.generate().publicKey.toBytes(), walletKey.toBytes(), reference.toBytes(), mint.toBytes(), u64(2_500_000n), new Uint8Array(32), Uint8Array.of(1), agentKey.toBytes(), u64(1_800_000_000n));
+    const ev = concat(DISC[name], Keypair.generate().publicKey.toBytes(), walletKey.toBytes(), Keypair.generate().publicKey.toBytes(), mint.toBytes(), u64(2_500_000n), new Uint8Array(32), Uint8Array.of(1), agentKey.toBytes(), u64(1_800_000_000n));
     tx.meta!.logMessages = [`Program ${id} invoke [1]`, `Program data: ${Buffer.from(ev).toString("base64")}`, `Program ${id} success`];
     return tx;
   };
   const out = await agent(devnet([{ signature: "sigRevoke", tx: chargeTx("chargeRevoked") }, { signature: "sigCreate", tx: chargeTx("chargeCreated") }])).recentActivity(5);
-  const lines = out.text.split("\n");
-  assert.match(lines[0]!, new RegExp(`agent ${agentKey.toBase58()} cancelled a charge of .*2\\.5.* \\(reference ${reference.toBase58()}\\)`));
-  assert.match(lines[1]!, new RegExp(`agent ${agentKey.toBase58()} created a charge of .*2\\.5.* \\(reference ${reference.toBase58()}\\)`));
-  const rows = (out.data as { activity: Record<string, unknown>[] }).activity;
-  assert.deepEqual(rows.map((r) => [r.type, r.kind, r.agent, r.amount, r.reference]), [
-    ["agentCharge", "revoked", agentKey.toBase58(), "2.5", reference.toBase58()],
-    ["agentCharge", "created", agentKey.toBase58(), "2.5", reference.toBase58()],
-  ]);
+  assert.equal(out.text, "No money in or out yet.");
 });

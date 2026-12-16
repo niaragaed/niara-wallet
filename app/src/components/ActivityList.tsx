@@ -1,22 +1,22 @@
 "use client";
 
-// The activity list on Home: movements of value (money sent or received by the user or by an agent,
-// tokenized assets, currency exchange) and agent acts (an agent created, its limits changed, renewed
-// or revoked). Account events (passkeys, approval policy, payment keys, charges sessions) are not
-// listed here: they live in Settings > Account history (components/AccountHistory.tsx).
-// A transfer row shows who the other side is (the contact's nickname, else the payment key, else the
-// short address: lib/display-name.ts), the date and time in the APP's language (whole, wrapped when
-// narrow, never cut), and the amount with its sign and colour (+ received, − sent). Direction is shown
-// by the arrow icon, never by a word. Every agent act wears the Nia-Orb instead of the arrow: money the
+// The Statement ("Extrato") on Home: money in and money out, nothing else, whether the user or an agent
+// made it (tokenized assets and currency exchange included). Agent configuration lives in Agents >
+// Agent history, charges in Charges, account events (passkeys, approval policy, payment keys, charges
+// sessions) in Settings > Account history.
+// A row shows who the other side is (the contact's nickname, else the payment key, else the short
+// address: lib/display-name.ts), the date and time in the APP's language (whole, wrapped when narrow,
+// never cut), and the amount with its sign and colour (+ received, − sent). Direction is shown by the
+// arrow icon, never by a word. Every agent payment wears the Nia-Orb instead of the arrow: money the
 // user's own agent paid (with "Paid by your agent"), money another wallet's agent paid the user (titled
-// "@alias's agent"), a payment the owner approved at an agent's request (W7j: recorded on-chain, on both
-// sides), the agent's configuration, and charges the agent created or cancelled (W7j task D).
+// "@alias's agent"), and a payment the owner approved at an agent's request (W7j AgentProposalExecuted,
+// recorded on-chain, on both sides).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownLeft, ArrowUpRight } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { aliasesOf } from "@/lib/chain";
 import type { ActivityItem } from "@/lib/activity";
-import { agentPayerTitle, agentRequested, amountText, byAgent, isActivityRow, isAgentCharge, isAgentConfig, isOutgoing, isTransfer, receivedFromAgent, signOf, type Decimals, type TransferItem } from "@/lib/activity-view";
+import { agentPayerTitle, agentRequested, amountText, byAgent, isActivityRow, isOutgoing, isTransfer, receivedFromAgent, signOf, type Decimals, type TransferItem } from "@/lib/activity-view";
 import { EMPTY_BOOK, displayName, formatWhen, type NameBook } from "@/lib/display-name";
 import type { ContactFields } from "@/lib/contacts";
 import type { Session } from "@/lib/session";
@@ -60,26 +60,7 @@ export function useNameBook(synced: readonly ContactFields[] | null, items: read
 export function ActivityRow({ item, decimals, book, onOpen }: { item: ActivityItem; decimals: Decimals; book: NameBook; onOpen?: (item: TransferItem, trigger: HTMLElement) => void }) {
   const { t, lang } = useI18n();
   const when = formatWhen(item.time, lang);
-  if (!isTransfer(item)) {
-    // An agent act (its configuration, or a charge it created or cancelled): the Nia-Orb, a descriptive title and the date.
-    if (!isAgentConfig(item) && !isAgentCharge(item)) return null;
-    const title = isAgentConfig(item) ? t.activity.agentConfig[item.kind] : t.activity.agentCharge[item.kind](amountText(item.mint, item.amount, decimals, lang));
-    return (
-      <li className="flex items-center gap-3 border-b border-border/60 py-3 last:border-0" data-testid="activity-item" data-type={item.type} data-kind={item.kind}>
-        <span className="flex h-10 w-10 shrink-0 items-center justify-center">
-          <NiaOrb title={t.activity.agent} className="h-9 w-9" data-testid="activity-agent" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <p className="text-sm text-text-primary" data-testid="activity-name">
-            {title}
-          </p>
-          <p className="text-xs text-text-muted" data-testid="activity-when">
-            {when}
-          </p>
-        </div>
-      </li>
-    );
-  }
+  if (!isTransfer(item)) return null; // the Statement lists money only
   const out = isOutgoing(item);
   const payer = item.counterparty?.toBase58();
   const name = !payer ? t.activity.unknownSender : receivedFromAgent(item) ? agentPayerTitle(payer, book, t.activity.agentOf) : displayName(payer, book).text;

@@ -11,7 +11,8 @@ import {
 } from "@solana/web3.js";
 import QRCode from "qrcode";
 import { agentPayChargeIx, agentPda, agentTransferIx, createChargeIx } from "../../client/src/index.ts";
-import { describeTransaction, fetchActivity, type ActivityItem } from "../../app/src/lib/activity.ts";
+import { fetchActivity } from "../../app/src/lib/activity.ts";
+import { isTransfer, type TransferItem } from "../../app/src/lib/activity-view.ts";
 import { spentToday } from "../../app/src/lib/accounts.ts";
 import { encodeProposal, type ApprovableAction } from "../../app/src/lib/approval.ts";
 import { approvalPolicy } from "../../app/src/lib/accounts.ts";
@@ -811,36 +812,24 @@ export class NiaraAgent {
     const wallet = await this.wallet();
     const listed = await this.currencyMetas();
     const accounts = listed.map((l) => associatedTokenAddress(wallet, l.meta.mint, l.meta.tokenProgram));
-    const items = await fetchActivity(wallet, accounts, limit, this.connection);
+    // The Statement is money in and money out only (agent configuration, charges and account events are elsewhere).
+    const items = (await fetchActivity(wallet, accounts, limit, this.connection)).filter(isTransfer);
     const metas = new Map(listed.map((l) => [l.meta.mint.toBase58(), l.meta]));
     const rows = await Promise.all(items.map((i) => this.activityRow(i, metas)));
     return {
-      text: rows.length ? rows.map((r) => r.line).join("\n") : "No activity yet.",
+      text: rows.length ? rows.map((r) => r.line).join("\n") : "No money in or out yet.",
       data: { wallet: wallet.toBase58(), explorer: explorerAddress(wallet.toBase58()), activity: rows.map((r) => r.data) },
     };
   }
 
-  private async activityRow(i: ActivityItem, metas: ReadonlyMap<string, MintMeta>): Promise<{ line: string; data: Record<string, unknown> }> {
+  private async activityRow(i: TransferItem, metas: ReadonlyMap<string, MintMeta>): Promise<{ line: string; data: Record<string, unknown> }> {
     const when = i.time ? iso(i.time) : "unknown time";
     const base = { type: i.type, time: i.time ? iso(i.time) : null, signature: i.signature, explorer: explorerTx(i.signature) };
-    if (i.type === "created") return { line: `${when} wallet created ${base.explorer}`, data: base };
-    if (i.type === "action") return { line: `${when} owner action: ${i.kind} ${base.explorer}`, data: { ...base, kind: i.kind } };
-    if (i.type === "agentConfig") {
-      const agent = i.agent?.toBase58() ?? null;
-      return { line: `${when} owner action about agent ${agent ?? "unknown"}: ${i.kind} ${base.explorer}`, data: { ...base, kind: i.kind, agent } };
-    }
     const meta = i.mint === null ? null : (metas.get(i.mint.toBase58()) ?? (await fetchMintMeta(this.connection, i.mint).catch(() => null)));
     const asset = i.mint === null ? "SOL" : this.symbol(i.mint);
     // An unreadable mint: base units, said so.
     const amount = i.mint === null ? formatUnits(i.amount, SOL_DECIMALS) : meta ? formatUnits(i.amount, meta.decimals) : `${i.amount} base units`;
     const shown = i.mint === null ? formatAsset(i.amount, SOL_DECIMALS, null, "en") : meta ? this.tokenText(i.amount, meta) : `${amount} ${asset}`;
-    if (i.type === "agentCharge") {
-      const agent = i.agent.toBase58();
-      return {
-        line: `${when} agent ${agent} ${i.kind === "created" ? "created" : "cancelled"} a charge of ${shown} (reference ${i.reference.toBase58()}) ${base.explorer}`,
-        data: { ...base, kind: i.kind, agent, amount, asset, reference: i.reference.toBase58() },
-      };
-    }
     const verb = i.type === "received" ? `received ${shown} from` : `${i.type === "agent" ? "agent sent" : "sent"} ${shown} to`;
     const who = i.counterparty ? i.counterparty.toBase58() : "unknown";
     // W7j: a payment the owner approved at an agent's request (approval link), recorded on-chain.

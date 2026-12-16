@@ -228,8 +228,8 @@ export const pt: Dictionary = {
     faucetSending: (code: string) => `Solicitando ${code} de teste…`,
     faucetDone: (code: string) => `100 ${code} de teste recebidos`,
     faucetNote: "Uma vez por carteira, por token, por dia. Tokens de teste, sem valor real.",
-    activity: "Atividade",
-    noActivity: "Nenhuma atividade ainda.",
+    activity: "Extrato",
+    noActivity: "Nenhuma entrada ou saída de dinheiro ainda.",
     refresh: "Atualizar",
   },
   activity: {

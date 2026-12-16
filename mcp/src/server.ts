@@ -61,7 +61,7 @@ export const DESCRIPTIONS = {
   check_payment:
     "Check a charge made with create_charge: pass its reference. Reads the chain only: open (not paid yet), paid (amount, payer, transaction; a charge is paid exactly once), revoked, an old charge that must be created again, or unknown. Read-only.",
   recent_activity:
-    "List the owner wallet's recent activity (payments sent, received and by agents, with amounts, counterparties and transaction links), newest first. Read-only.",
+    "List the owner wallet's statement (extrato): the money in and money out only, whether made by the owner or by an agent (payments sent and received, with amounts, counterparties and transaction links), newest first. Agent configuration, charges and account events are not part of it. Read-only.",
 } as const;
 
 function respond(out: ToolOutput): CallToolResult {
@@ -146,7 +146,7 @@ export function createServer(loadAgent: () => Promise<NiaraAgent>, opts: { secre
   server.registerTool(
     "recent_activity",
     {
-      title: "Recent activity",
+      title: "Statement (recent money in and out)",
       description: DESCRIPTIONS.recent_activity,
       inputSchema: S.recent_activity,
       annotations: readOnly,

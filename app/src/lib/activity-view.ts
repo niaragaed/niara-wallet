@@ -38,19 +38,22 @@ export type AgentChargeItem = Extract<ActivityItem, { type: "agentCharge" }>;
 export const isAgentCharge = (i: ActivityItem): i is AgentChargeItem => i.type === "agentCharge";
 
 /**
- * Where a row belongs. "value": money moved (sent, received, an agent's payment) in Activity. "agent":
- * an agent's configuration, in Activity with the Nia-Orb. "account": everything else the wallet logged
- * (passkeys, approval policy, payment keys, charges sessions, delegations, wallet created), which lives in
- * Settings > Account history and never in Activity.
+ * Where a row belongs. "value": money moved (sent, received, an agent's payment, a payment the owner
+ * approved at an agent's request): the Statement, and nothing else. "agent": an agent's configuration
+ * (created, limits changed, renewed, revoked): Agents > Agent history. "charge": a charge an agent
+ * created or cancelled: followed in Charges (lib/charge-chain.ts), not here. "account": everything else
+ * the wallet logged (passkeys, approval policy, payment keys, charges sessions, delegations, wallet
+ * created): Settings > Account history.
  */
-export type RowClass = "value" | "agent" | "account";
+export type RowClass = "value" | "agent" | "charge" | "account";
 export function classifyRow(i: ActivityItem): RowClass {
   if (isTransfer(i)) return "value";
-  if (isAgentConfig(i) || isAgentCharge(i)) return "agent";
+  if (isAgentConfig(i)) return "agent";
+  if (isAgentCharge(i)) return "charge";
   return "account";
 }
-/** The rows Activity lists: value movements and agent acts. */
-export const isActivityRow = (i: ActivityItem): boolean => classifyRow(i) !== "account";
+/** The rows the Statement lists: money in and money out, whoever made it (the owner or an agent). */
+export const isActivityRow = (i: ActivityItem): boolean => classifyRow(i) === "value";
 /** The rows of Settings > Account history. */
 export const isAccountEvent = (i: ActivityItem): i is Extract<ActivityItem, { type: "action" | "created" }> => classifyRow(i) === "account";
 /** Which icon an account event wears in Account history (components/AccountHistory.tsx picks the glyph). */
@@ -80,7 +83,7 @@ export function accountIcon(i: Extract<ActivityItem, { type: "action" | "created
       return "other";
   }
 }
-/** Any act related to an agent: wears the Nia-Orb in Activity. */
+/** Any act related to an agent: wears the Nia-Orb (in the Statement only money an agent made or asked for is listed). */
 export const isAgentRelated = (i: ActivityItem): boolean => (isTransfer(i) ? byAgent(i) : isAgentConfig(i) || isAgentCharge(i));
 /** This wallet received money that another wallet's agent paid. */
 export const receivedFromAgent = (i: ActivityItem): i is Extract<TransferItem, { type: "received" }> => i.type === "received" && byAgent(i);

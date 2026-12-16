@@ -6,7 +6,7 @@ A smart wallet on Solana where the account is an on-chain program account (a PDA
 
 Built for the Solana Brasil + Dev3pack hackathon (Nov 27-29, 2026).
 
-Who the product is for, how the Nia-Orb serves lay users, the testnet-only simulation agents and the Activity rules: [docs/product-principles.md](docs/product-principles.md).
+Who the product is for, how the Nia-Orb serves lay users, the testnet-only simulation agents and the Statement (Extrato) rules: [docs/product-principles.md](docs/product-principles.md).
 
 ## Live demo (devnet)
 
