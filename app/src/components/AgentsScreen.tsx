@@ -17,6 +17,7 @@ import { formatUnits, toBaseUnits } from "@/lib/units";
 import type { Session } from "@/lib/session";
 import { formatWhen } from "@/lib/display-name";
 import { useI18n } from "./providers";
+import { AgentHistory } from "./AgentHistory";
 import { CosignPanel } from "./share";
 import { NiaOrb, NiaOrbLarge } from "./icons/NiaOrb";
 import { Button, Card, Field, Input, Mono, Notice, PageTitle, SplitKey, TextArea, TxLink, short } from "./ui";
@@ -65,6 +66,8 @@ export function AgentsScreen({ session }: { session: Session }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<{ text: string; sig: string } | null>(null);
+  /** Bumped after the owner saved or revoked an agent: Agent history reads again. */
+  const [historyTick, setHistoryTick] = useState(0);
   const [pending, setPending] = useState<NeedsApproval | null>(null);
   /** When the list was read (statuses and today's spending are relative to it). */
   const [now, setNow] = useState(0);
@@ -227,6 +230,7 @@ export function AgentsScreen({ session }: { session: Session }) {
       setDone({ text: t.agents.saved, sig });
       setForm(null);
       await load();
+      setHistoryTick((n) => n + 1);
     } catch (e) {
       if (e instanceof NeedsApproval) {
         setPending(e);
@@ -247,6 +251,7 @@ export function AgentsScreen({ session }: { session: Session }) {
       const sig = await runOwnerAction(session, { kind: "revokeAgent", agent });
       setDone({ text: t.agents.revoked, sig });
       await load();
+      setHistoryTick((n) => n + 1);
     } catch (e) {
       if (e instanceof NeedsApproval) setPending(e);
       else setError(errorText(e, t));
@@ -420,6 +425,8 @@ export function AgentsScreen({ session }: { session: Session }) {
           </ul>
         )}
       </Card>
+
+      <AgentHistory wallet={session.wallet} reload={historyTick} />
     </div>
   );
 }

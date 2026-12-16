@@ -435,6 +435,10 @@ export const pt: Dictionary = {
   },
   agents: {
     title: "Agentes",
+    history: "Histórico do agente",
+    historyIntro: "O que você mudou nos seus agentes: criado, limites alterados, renovado, revogado. Mais recente primeiro.",
+    historyEmpty: "Nenhuma mudança nos seus agentes ainda.",
+    historyFailed: "Não foi possível carregar o histórico do agente.",
     intro:
       "Um agente (por exemplo um assistente de IA) pode pagar desta carteira com a própria chave, apenas dentro dos limites que você define aqui. Os limites valem on-chain. Revogue um agente quando quiser.",
     keyNote: "O agente cria e guarda a própria chave. Cole só a chave pública; este app nunca cria nem vê chaves de agentes.",

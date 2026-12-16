@@ -243,4 +243,26 @@ export async function fetchAccountHistory(wallet: PublicKey, max = 50, c: Connec
   return out;
 }
 
+/**
+ * An agent's configuration events (created, limits changed, renewed, revoked), newest first, for
+ * Agents > Agent history. Read from the wallet's own signatures, like `fetchAccountHistory`; a renewal
+ * is told from a limits change against the agent's previous limits (`markRenewals`).
+ */
+export async function fetchAgentHistory(wallet: PublicKey, max = 50, c: Connection = connection()): Promise<Extract<ActivityItem, { type: "agentConfig" }>[]> {
+  const out: Extract<ActivityItem, { type: "agentConfig" }>[] = [];
+  let before: string | undefined;
+  for (let read = 0; read < max; read += SIGNATURE_PAGE) {
+    const sigs = await c.getSignaturesForAddress(wallet, { limit: SIGNATURE_PAGE, ...(before ? { before } : {}) });
+    for (const s of sigs) {
+      if (s.err) continue;
+      const tx = await c.getTransaction(s.signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
+      if (!tx || tx.meta?.err) continue;
+      for (const i of describeTransaction(tx, s.signature, wallet, [])) if (i.type === "agentConfig") out.push(i);
+    }
+    if (sigs.length < SIGNATURE_PAGE) break;
+    before = sigs[sigs.length - 1]!.signature;
+  }
+  return (await markRenewals(out, wallet, c)) as Extract<ActivityItem, { type: "agentConfig" }>[];
+}
+
 const SIGNATURE_PAGE = 25;

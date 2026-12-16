@@ -437,6 +437,10 @@ export const en = {
   },
   agents: {
     title: "Agents",
+    history: "Agent history",
+    historyIntro: "What you changed about your agents: created, limits changed, renewed, revoked. Newest first.",
+    historyEmpty: "No changes to your agents yet.",
+    historyFailed: "The agent history could not be loaded.",
     intro:
       "An agent (for example an AI assistant) can pay from this wallet with its own key, only within the limits you set here. Limits are enforced on-chain. Revoke an agent at any time.",
     keyNote: "The agent creates and keeps its own key. Paste only its public key; this app never creates or sees agent keys.",
