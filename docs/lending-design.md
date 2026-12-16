@@ -1,17 +1,30 @@
-# Niara Loans (Empréstimos): design (2026-12-13; second pass 2026-12-14; third pass 2026-12-16)
+# Niara Loans (Empréstimos): design (2026-12-13; second pass 2026-12-14; third and fourth passes 2026-12-16)
 
-Status: **L0c design, TESTNET ONLY.** Nothing here is built: there is no lending program, no EVM
+Status: **L0d design, TESTNET ONLY.** Nothing here is built: there is no lending program, no EVM
 lending contract, no engine code and no loan in the app (the `/loans` page only says the product is
 under construction). This document proposes; the founder decides the open decisions (§10, LD1 to
-LD52). The legal questions (§11, L24 to L43, which continue the list in `docs/kyc-kyb-design.md`
+LD67). The legal questions (§11, L24 to L43, which continue the list in `docs/kyc-kyb-design.md`
 §13.2) belong to the legal report only: the design does not weigh them (LF6).
 
 External facts come from official sources and are cited (Appendix B). On-chain facts were read by us
 from Solana mainnet and devnet on 2026-12-13 and 2026-12-14, from Ethereum mainnet (Aave) on
-2026-12-14, and from Base, Robinhood Chain, HyperEVM and Tempo mainnets and testnets on 2026-12-16
-(blocks and times in Appendix B). Anything that could not be confirmed from an official source says
+2026-12-14, from Base, Robinhood Chain, HyperEVM and Tempo mainnets and testnets on 2026-12-16, and
+again from every chain for the fourth pass on 2026-12-16 (blocks and times in Appendix B). Anything that could not be confirmed from an official source says
 **not confirmed** and is listed in Appendix A. Numbers in this document that are not cited (LTVs,
 rates, spreads, limits, delays) are **proposals**, not facts, and each one is an open decision.
+
+**What the fourth pass (L0d, 2026-12-16) changed.** The founder's decisions of the fourth brief
+are recorded as LF23 to LF33 (§0.1). New: the **Niara Collateral Rating v2** (§2.7): three
+methodologies (fixed income, variable income, currencies and commodities), each a weighted score of
+0-to-100 factors from objective metrics with published bands, a notched scale, country risk with
+worked examples, an FX adjustment, a token-layer score per chain and the final grade as the lower of
+the asset grade and the token-layer grade; every collateral and currency computed on every chain
+with cited data (§2.7.7), compared with the founder's priors (§2.7.8); ETH on Base (§2.7.8, §2.8.2);
+notched parameters (§2.7.5) and a calibration plan (§2.7.14). Rewritten to follow the decisions:
+collateral always on the debt's chain (§1.6.4), pools floating-rate only (§1.0, §5.1),
+Niara-direct floating with a benchmark regime and today's state (§1.7), the borrower pays the P2P
+fee (§1.8, §5.3), USDT0 as USDT and USDG on Robinhood Chain (§2.8), issuer disclosure (§8.5), the
+decision list (§10) and a new Exchange backlog (§12). Everything else of the third pass stands.
 
 **What the third pass (2026-12-16) changed.** The founder's decisions of 2026-12-16 are recorded as
 LF13 to LF22 (§0.1). New: three loan types (§1.0), the per-chain architecture with one Solana
@@ -20,7 +33,7 @@ loans between people who know each other with a 0.5% fee (§1.8), the assets of 
 official addresses and testnet availability (§2.8), oracles per chain with a free testnet path
 (§3.1.6), the interest accrual rule for early repayment and overdue loans with worked examples
 (§5.5), and NCR ratings for HYPE and XAUT0 (§2.7.7). Rewritten to follow the decisions: the NCR has
-no caps any more (§2.7.3: SOL moves from A to AA), timelocks and unpause (§7.6), minors and agents
+no caps any more (SOL moved from A to AA then; the fourth pass's methodology grades it A-), timelocks and unpause (§7.6), minors and agents
 (§6), fees (§5.3) and the decision list (§10). Superseded: the open P2P book matched by the Exchange
 engine (§1.3) is no longer a launch venue (LF22); it stays described as a possible later venue
 (LD39).
@@ -45,12 +58,18 @@ fresh accounts and took them for sponsored ones, §3.1.1).
 7. Security
 8. UX: borrowing and lending in plain words (EN and PT)
 9. Tests, audit and gates
-10. Decisions (LD1 to LD52)
+10. Decisions (LD1 to LD67)
 11. Legal questions for the legal report only (L24 to L43)
+12. Exchange backlog created by Loans
+
+Where to find the fourth pass's subjects: the rating's three methodologies §2.7.2 and §2.7.9 to
+§2.7.12; the token layer §2.7.3; country risk §2.7.11; grades of every collateral and currency on
+every chain §2.7.7; comparison with the priors and what Base's bridge adds to ETH §2.7.8;
+parameters per notch §2.7.5; calibration §2.7.14; Niara-direct regime and today's state §1.7;
+open decisions §10; Exchange backlog §12.
 
 Where to find the third pass's subjects: loan types §1.0; chains §1.6; Niara-direct §1.7; P2P
-direct §1.8; NCR without caps §2.7.3 and §2.7.7; assets per chain §2.8; oracles per chain §3.1.6;
-interest accrual §5.5; open decisions §10.
+direct §1.8; assets per chain §2.8; oracles per chain §3.1.6; interest accrual §5.5.
 - Appendix A: NOT CONFIRMED register
 - Appendix B: Sources
 
@@ -60,33 +79,45 @@ interest accrual §5.5; open decisions §10.
 
 ### 0.1 Founder decisions for Loans (fixed, not re-argued)
 
-Decided 2026-12-13 (LF1 to LF5), 2026-12-14 (LF6 to LF12) and 2026-12-16 (LF13 to LF22). Where a
-later decision changes an earlier one, the earlier row says so.
+Decided 2026-12-13 (LF1 to LF5), 2026-12-14 (LF6 to LF12), 2026-12-16 (LF13 to LF22) and, in the
+fourth brief, 2026-12-16 (LF23 to LF33). Where a later decision changes an earlier one, the earlier
+row says so.
 
 | # | Decision |
 |---|---|
 | LF1 | **Two venues.** P2P: a lender offers, a borrower accepts; matched by the Niara Exchange engine. Pool: lenders deposit, borrowers draw. (Since 2026-12-14 the pool is a set of isolated markets, LF9.) *Since 2026-12-16 the venues are the three loan types of LF22; P2P is between people who know each other, not an open book matched by the engine.* |
 | LF2 | **Collateral:** BTC, SOL and Niara's tokenized investment products (Exchange tokens). (Since 2026-12-14: of good provenance only, LF12. Since 2026-12-16: also HYPE and XAUT where native or official, LF19.) |
 | LF3 | **Liquidation chosen per loan:** price-based (oracle, LTV, liquidation) or term-based (no price liquidation during the term). *The 2026-12-13 rule "at maturity an unpaid loan gives the collateral to the lender" is replaced by LF10.* |
-| LF4 | **Loans in USDT and USDC only.** *The fee part ("USDT preferred, USDC accepted") is replaced by LF11.* |
+| LF4 | **Loans in USDT and USDC only.** *The fee part ("USDT preferred, USDC accepted") is replaced by LF11. Since the fourth brief: USDT0 counts as USDT on HyperEVM and Tempo (LF26), USDG is the loan currency on Robinhood Chain (LF25), and the currencies methodology decides any other dollar- or gold-backed stablecoin (LF27).* |
 | LF5 | **Collateral sits in native on-chain escrow.** Niara never freezes funds on its own (D3). A freeze on a legal order follows C1: the multisig freezes without timelock; unfreezing and every other admin action go through the timelock (on mainnet; timelock lengths pending founder confirmation, LF7). |
 | LF6 | **Decentralized, with Aave as the benchmark.** The design does not weigh the Civil Code or any other law; the legal questions L24 to L43 stay only in the legal report (§11). |
 | LF7 | **Pause without timelock.** The pause of new risk needs no timelock (LD13, decided). For mainnet, the timelock itself (which actions, how long) is **pending founder confirmation** of the founder's timelock note. *Lengths and unpause decided by LF15.* |
 | LF8 | **Oracles:** the free on-chain path on testnet; the paid low-latency API on mainnet (§3.1). *The mainnet tier is settled at the audit phase, LF14.* |
-| LF9 | **Interest** = a USD risk-free benchmark (SOFR, Fed Funds or the 3-month T-bill) + a risk spread set by the collateral's rating, in **isolated markets** (Morpho-style, one market per collateral/loan pair), + a **utilization curve per market** (§1.4, §5.1). |
+| LF9 | **Interest** = a USD risk-free benchmark (SOFR, Fed Funds or the 3-month T-bill) + a risk spread set by the collateral's rating, in **isolated markets** (Morpho-style, one market per collateral/loan pair), + a **utilization curve per market** (§1.4, §5.1). *Pools are floating-rate only (LF28).* |
 | LF10 | **Term mode at an unpaid maturity:** the lender receives collateral worth the debt plus the penalty; the excess returns to the borrower (§4). |
-| LF11 | **Niara's fees** are accepted in **USDT (always first priority)** or XAUT, USDC, BTC, SOL, HYPE, EURC (§5.4). |
+| LF11 | **Niara's fees** are accepted in **USDT (always first priority)** or XAUT, USDC, BTC, SOL, HYPE, EURC (§5.4). *Since the fourth brief: USDT0 counts as USDT (LF26); USDG is accepted for fees on Robinhood Chain (LF25).* |
 | LF12 | **P2P + pool; price or term mode chosen per loan; loans in USDT and USDC only; collateral BTC, SOL and Niara tokenized products of good provenance only** (good provenance is measured by the rating, §2.7). |
-| LF13 | **Proposals accepted (2026-12-16):** cbBTC starts at **BBB**; pool markets for cbBTC open once its measured depth reaches the threshold (`D2` ≥ $2M at 2% price impact, which makes it A, §2.7.7). |
+| LF13 | **Proposals accepted (2026-12-16):** cbBTC starts at **BBB**; pool markets for cbBTC open once its measured depth reaches the threshold (`D2` ≥ $2M at 2% price impact, which makes it A, §2.7.7). *Since LF30 the methodology decides: cbBTC is A- on Solana (pool-eligible) and BBB on Base (§2.7.7).* |
 | LF14 | **Pyth mainnet tier settled at the audit phase.** Before that, Niara asks Pyth whether a lending program's liquidations and settlements are "non-display" use (NL16). |
 | LF15 | **Mainnet timelocks: 1 day for parameters, 7 days for upgrades. Unpause without timelock** (§7.6). |
 | LF16 | **Agents never take a loan on their own.** The Nia-Orb explains and proposes; the user approves with the passkey (§6). |
 | LF17 | **Minors cannot borrow. They may lend only with the guardian's approval** (§6). |
-| LF18 | **No BB cap and no hard caps for Niara tokenized products.** Each product's grade comes only from its own risk scorecard; history, liquidity and oracle quality stay scoring factors, not caps (§2.7.3). |
+| LF18 | **No BB cap and no hard caps for Niara tokenized products.** Each product's grade comes only from its own risk scorecard; history, liquidity and oracle quality stay scoring factors, not caps (§2.7.2). *Extended by LF33 to every collateral: the only ceiling is the token-layer grade.* |
 | LF19 | **HYPE and XAUT accepted, as collateral and as fee assets,** on the chains where they exist natively or officially: HYPE on Hyperliquid; XAUT/XAUT0 where Tether or its official infrastructure issues it; each with its freeze and mint authority disclosed (§2.8). |
 | LF20 | **Interest accrues only until the debt is repaid** (a 4-month loan repaid in month 3 pays 3 months of interest). **After an unpaid maturity it keeps accruing until repayment or settlement** (§5.5). |
 | LF21 | **Multichain: Solana, Base, Robinhood Chain, Hyperliquid (HyperEVM) and Tempo.** Users connect the Niara Wallet or any wallet of the ecosystem compatibility list (§1.6). |
-| LF22 | **Three loan types, all smart contracts with collateral:** (1) Aave-style liquidity pools in isolated markets; (2) Niara lends directly from its treasury; (3) P2P between users who know each other, at a rate they agree freely, with a **0.5% Niara fee on the principal** (who pays it: **pending founder answer**, LD43) (§1.0). |
+| LF22 | **Three loan types, all smart contracts with collateral:** (1) Aave-style liquidity pools in isolated markets; (2) Niara lends directly from its treasury; (3) P2P between users who know each other, at a rate they agree freely, with a **0.5% Niara fee on the principal** (who pays it: **the borrower**, decided by LF24) (§1.0). |
+| LF23 | **Collateral is always on the same chain as the debt**, in v1 and on mainnet. On mainnet users move assets between chains themselves (§1.6.4). *Cross-chain loans (LD42) are not planned.* |
+| LF24 | **The borrower pays Niara's 0.5% P2P direct fee**, deducted when the loan is disbursed (LD43, §1.8, §5.3). |
+| LF25 | **USDG is the loan currency on Robinhood Chain and is accepted for fees there** (LD41, §2.8.4). |
+| LF26 | **USDT0 counts as USDT on HyperEVM and Tempo** (LD40). Who operates it and who can freeze it is stated from official sources (§2.7.7, §2.8.3, §2.8.5). |
+| LF27 | **Niara accepts dollar- and gold-backed stablecoins that have liquidity**; the currencies methodology decides which (§2.7.12). |
+| LF28 | **Pools are floating-rate only**, as Aave, which removed its stable (fixed) rate in v3.2 [S37]. **Fixed rates exist only in P2P direct**, agreed by both parties (§1.0, §5.2). |
+| LF29 | **Niara-direct lending is always floating** (the benchmark, reset daily, plus the grade's spread) and **only against collateral graded BBB to AAA**. New Niara-direct loans open while the 30-day SOFR Average is **≥ 2.00%** and stop when it falls **below 1.75%** (the 1.75% is **pending founder confirmation**, LD61); open loans continue. The app shows today's state with the cited benchmark (§1.7). |
+| LF30 | **The methodology's result rules.** The founder's suggested grades (SOL BBB+, BTC A, HYPE BBB, ETH BBB) are priors to compare with, never overrides (§2.7.8). **ETH is added**: native on Base, through Base's canonical bridge (§2.7.8, §2.8.2). |
+| LF31 | **Niara trades tokens issued by Niara or by partners, always showing who the issuer is** (§8.5, §12 X3). |
+| LF32 | **Niara-issued fixed income:** corporate bonds without an automatic buyback clause at issuance need a secondary market on the Exchange; government bonds redeem D+0. Used in the liquidity and redemption factor (§2.7.9); the secondary market is an Exchange backlog item (§12 X1). |
+| LF33 | **NCR v2:** three methodologies, each a weighted score of 0-to-100 factor scores from objective metrics with published bands, with the weights of §2.7.2; notched grades AAA ≥ 90, AA+ 86, AA 82, AA- 78, A+ 74, A 70, A- 66, BBB+ 62, BBB 58, BBB- 54, BB+ 50, below 50 BB and lower; **final grade = min(asset grade, token-layer grade on that chain)**, no other hard caps; country risk inside issuer credit and issuer fundamentals (§2.7.11). |
 
 ### 0.2 Earlier decisions this design must respect
 
@@ -121,11 +152,11 @@ the rate is set.
 |---|---|---|---|
 | Who lends | many depositors in one market (one loan currency, one collateral) | Niara's treasury, under the treasury multisig | one user the borrower knows |
 | How the parties meet | the borrower draws from the market | the app shows Niara's offer next to the pool's | the lender invites the borrower (link, QR or contact), §1.8 |
-| Rate | variable: benchmark + rating spread + utilization curve (§5.1) | fixed at origination, from the same formula, never below the pool's rate for the pair (§1.7) | fixed, agreed freely by the two, inside on-chain sanity bounds (§1.8) |
+| Rate | **floating only** (LF28): benchmark + rating spread + utilization curve (§5.1) | **floating** (LF29): the benchmark, reset at each daily posting, + the grade's spread; new loans only while the benchmark regime is open (§1.7) | **fixed**, agreed freely by the two, inside on-chain sanity bounds (§1.8); the only fixed rate on Niara (LF28) |
 | Maturity | none in price mode; a maturity for term-mode positions (§1.4) | always a maturity | always a maturity |
 | Modes (price or term) | both; term-mode debt capped per market (LD35) | both | both |
-| Collateral (minimum grade, §2.7.4) | A | as P2P: BBB for price mode, BB for term mode | BBB for price mode, BB for term mode |
-| Niara's income | the market's reserve factor (§5.3) | the interest | 0.5% of the principal (§5.3; payer pending, LD43) |
+| Collateral (minimum grade, §2.7.4) | A- | **BBB to AAA**, both modes (LF29) | BBB- for price mode, BB for term mode |
+| Niara's income | the market's reserve factor (§5.3) | the interest | 0.5% of the principal, paid by the borrower, deducted at disbursement (LF24, §5.3) |
 | Who bears a loss beyond the collateral | the market's insurance reserve, then that market's lenders | Niara's treasury | the lender |
 | Accounts (Solana) | `Market`, `MarketDeposit`, `MarketPosition` (§1.4) | `Loan` with the treasury vault as lender (§1.5, §1.7) | `Loan` (§1.5) with an invite (§1.8) |
 
@@ -312,7 +343,7 @@ Chain ids, gas tokens and stacks from `unified-account-design.md` §4.1, re-read
 | Gas | SOL | ETH | ETH | HYPE | none: fees in USD stablecoins [S34] |
 | Ordering and finality | slots, leader schedule | L2 with one sequencer: Chainlink publishes an L2 Sequencer Uptime Feed [S10, S30] | Arbitrum Nitro L2: sub-second soft confirmation by the sequencer, posted to Ethereum within minutes, Ethereum finality about 13 minutes after posting; first come, first served, no priority-fee auction [S33] | HyperBFT, no sequencer; small blocks every 1 s (3M gas), big blocks every minute (30M gas) [S32] | its own chain and validators [S34] |
 | What matters for lending | §1.1 to §1.5 | sequencer check before any price-dependent action (§3.1.6) | the sequencer **excludes "any transaction associated with a sanctioned address"** [S33]: a liquidation of such a borrower's position could be excluded too; no sequencer uptime feed listed for Robinhood in Chainlink's directory (NL25) | a liquidation must fit a 3M-gas small block; deployment needs big blocks (Exchange design §9.9); HYPE's oracle leans on Hyperliquid's own market (§3.1.6) | tokens are TIP-20 precompiles with issuer roles: pause, burn from blocked senders, and `burnAt` from any address that is not protocol custody, which includes a lending contract (§2.8.5) |
-| Launch status (v1) | loans in USDT and USDC | loans in USDC | **contracts deployed, no market opens**: no issuer-official USDT or USDC on Robinhood (§2.8, LD41) | loans in USDC (and USDT0 if LD40 accepts it) | loans only in USDT0, and only if LD40 accepts it; collateral: Niara tokens only (§2.8) |
+| Launch status (v1) | loans in USDT and USDC | loans in USDC | **loans in USDG** (LF25); no third-party collateral rated yet, so Niara tokens only (§2.8.4) | loans in USDC and USDT0 (LF26) | loans in USDT0 (LF26); collateral: Niara tokens only (§2.8) |
 
 #### 1.6.3 Wallets (LF21)
 
@@ -329,9 +360,11 @@ Chain ids, gas tokens and stacks from `unified-account-design.md` §4.1, re-read
   EVM, so the wallet shows named fields instead of raw bytes; the app shows the same terms in plain
   words first (§8), because only the Niara Wallet guarantees the readable approval.
 
-#### 1.6.4 Collateral and loan on the same chain in v1, and why (LD20)
+#### 1.6.4 Collateral and loan always on the same chain, and why (LF23; LD20)
 
-Every loan has its collateral and its loan currency on **one chain**. The reasons:
+Every loan has its collateral and its loan currency on **one chain**, in v1 and on mainnet (decided,
+LF23). On mainnet, users who want to use an asset on another chain move it there themselves, before
+borrowing or after. The reasons:
 
 1. **Liquidation is one atomic transaction.** Reading the price, repaying the debt and moving the
    collateral happen in one state machine. With collateral on another chain, every liquidation
@@ -347,7 +380,10 @@ Every loan has its collateral and its loan currency on **one chain**. The reason
    (domain 6) and HyperEVM (domain 19) [S36]. That is outside the loan's contracts and does not
    touch the collateral.
 
-#### 1.6.5 What cross-chain loans would need later (LD42)
+#### 1.6.5 What cross-chain loans would need (LD42: not planned, LF23)
+
+*Superseded by LF23: collateral stays on the debt's chain on mainnet too. This list is kept as the
+record of why cross-chain loans are not built.*
 
 - **A messaging layer, rated like an oracle.** Candidates: Chainlink CCIP (listed by Tempo
   [S34]), LayerZero (which carries USDT0 and XAUT0, [S26]), Wormhole; CCTP moves USDC but carries
@@ -365,9 +401,10 @@ Every loan has its collateral and its loan currency on **one chain**. The reason
   liquidated until it resumes; this cannot be engineered away, only disclosed.
 - **Costs and audit:** a messaging fee on every action; an audit of the integration and an economic
   review of the delay buffers.
-- **Proposal:** not before the single-chain deployments have run on mainnet for six months.
+- *Third-pass proposal, now void:* not before the single-chain deployments had run on mainnet for
+  six months.
 
-### 1.7 Niara-direct lending from the treasury (LF22; LD44 to LD46)
+### 1.7 Niara-direct lending from the treasury (LF22, LF29; LD44 to LD46, LD61, LD62)
 
 **Custody under the multisig.**
 - The money Niara lends sits in a **treasury vault** per chain and loan currency, owned by the
@@ -390,9 +427,9 @@ per chain, from treasury money not needed for operations (pre-revenue rule F9).
 |---|---|
 | Total Niara-direct principal outstanding | ≤ `A` |
 | Per borrower address | ≤ 2% of `A` |
-| Per collateral graded AAA to A | ≤ 25% of `A`, and ≤ 50% of the collateral's debt ceiling (§2.7.5) |
-| Per collateral graded BBB | ≤ 10% of `A`, and ≤ 50% of the debt ceiling |
-| Per collateral graded BB (term mode only) | ≤ 5% of `A`, and ≤ 50% of the debt ceiling |
+| Per collateral graded AAA to A- | ≤ 25% of `A`, and ≤ 50% of the collateral's debt ceiling (§2.7.5) |
+| Per collateral graded BBB+ or BBB | ≤ 10% of `A`, and ≤ 50% of the debt ceiling |
+| Collateral graded BBB- or lower | **none**: Niara lends only against BBB to AAA (decided, LF29) |
 | Term-mode loans | ≤ 50% of the Niara-direct book |
 | Per Niara tokenized product used as collateral | ≤ 5% of `A`, whatever its grade |
 
@@ -400,23 +437,62 @@ The last row is a limit on **Niara's own book**, for a conflict of interest (Nia
 against a product it lists); it does not touch the product's grade or what pools and other lenders
 may do (LF18). It is an open decision (LD45).
 
-**How the rate follows the formula.** Fixed at origination:
+**The rate: always floating (decided, LF29).**
 
-`r_direct = max(B + S(grade) + curve(U_T), r_pool)`
+`r_direct(t) = B(t) + S(grade)`
 
-- `B`, `S` and `curve` are those of §5.1; `U_T` = Niara-direct principal outstanding on that chain
-  divided by `A` (the treasury's own utilization), so Niara's rate rises as its book fills, as a
-  market's does;
-- `r_pool` = the current borrow rate of the pool market for the same loan currency and collateral on
-  that chain, where one exists. The floor means **Niara never undercuts its own pool lenders**.
-- Examples with today's benchmark (3.97%, §5.1): USDC against cbBTC on Solana (BBB, no pool market
-  yet) at `U_T` = 50%: 3.97% + 3.50% + 1.11% = **8.58%**. USDT against SOL (AA): the formula at
-  `U_T` = 20% gives 5.91%, below the pool's 7.14% at 75% utilization, so the rate is **7.14%**.
+- `B(t)` = the 30-day SOFR Average posted to `BenchmarkRate` (§5.1); it **resets at each daily
+  posting**, for every open Niara-direct loan. The third pass's fixed rate and its treasury
+  utilization term `curve(U_T)` are gone.
+- `S(grade)` = the spread of the collateral's grade at origination (§2.7.5), stored in the loan:
+  only `B` floats (proposal: a later downgrade does not change an open loan's spread, as it does not
+  change its LT and LB, I4).
+- **Accrual (proposal).** `BenchmarkRate` keeps a running sum `cumB = ∫ B dt`, updated at each
+  posting. A loan's interest since its last update is `principal × ((cumB_now − cumB_last) + S ×
+  Δt)`, per second, rounded up as in §5.2: simple interest on the principal outstanding, as P2P
+  direct's, with the benchmark part following the postings.
+- **Today** (B = **3.98720%**, 30-day SOFR Average effective 2026-12-16 [S18]): against cbBTC on
+  Solana or SOL (A-) **6.49%**; against ETH on Base (A) **6.24%**; against XAUT0 (BBB+) **6.99%**;
+  against cbBTC on Base or HYPE (BBB) **7.49%** (§2.7.7). Example: 10,000 USDC against ETH on Base for
+  90 days costs 153.79 if `B` stays where it is, 149.68 if it falls by 25 basis points on day 30.
+- **Term mode** sizes the loan with the rate at origination plus 2 points (§2.7.5, LD63).
+
+**When Niara lends: the benchmark regime (LF29; LD61).**
+- **New** Niara-direct loans (and increases of open ones) are allowed while the regime is **open**.
+  The regime **opens** when a posted 30-day SOFR Average is **≥ 2.00%** and **closes** when one is
+  **below 1.75%** (the 1.75% is pending founder confirmation); between the two lines the last state
+  holds, so a benchmark that wobbles around one line does not switch Niara's book on and off.
+- **Open loans continue** when the regime closes: they accrue, can be repaid, topped up, liquidated
+  and settled as before; only origination stops.
+- **On-chain.** `TreasuryLender` keeps `direct_open`; each `post_benchmark` (§5.1) applies the two
+  lines; origination checks it. The two lines are parameters: loosening waits for the parameter
+  timelock, tightening applies at once (§7.6).
+- **Today: open.** The 30-day SOFR Average is **3.98720%** (effective 2026-12-16; 3.97717% on
+  12-15, 3.96913% on 12-14) [S18], above 2.00%.
+- **The rule over the whole series** (New York Fed, from its first value on 2020-03-02 [S46]): the
+  series began at 1.58731%, so the regime starts **closed**; the average reached its low of 0.01%
+  (first on 2021-04-12), first reached 2.00% on **2022-08-16** (2.00757%), when the regime **opens**, and has not been below
+  1.75% since: **open since 2022-08-16**, closed before.
+- **In the app** (§8.5): "Niara is lending now: the US base rate (30-day SOFR Average, New York
+  Fed) is 3.99% on 16 December 2026, above 2.00%." When closed: the rate, the date and "Niara starts
+  lending again when it reaches 2.00%".
+
+**The pool conflict (LD62, open).** A pool market's rate is `B + S + curve(U)`, never below `B + S`.
+With the decided formula, a Niara-direct loan is therefore **at or below the pool's rate** for the
+same collateral wherever a pool market exists (A- and above), and the third pass's rule "Niara never
+undercuts its own pool lenders" cannot hold. Two ways:
+- (a) keep `B + S` alone and drop the no-undercut rule: Niara-direct is the cheapest offer where a
+  pool exists, and the app's "cheapest first" order would put it first;
+- (b) **recommended:** where a pool market for the same loan currency and collateral exists on that
+  chain, `r_direct(t) = max(B(t) + S, r_pool(t))`, still floating and reset daily; where none
+  exists (BBB to BBB+, the grades Niara-direct adds beyond the pools), `B + S`. Pool lenders are
+  never undercut by the operator, and the founder's formula holds everywhere else.
+The founder decides (LD62).
 
 **Conflict-of-interest rules toward pool lenders (proposal, LD46).**
 1. **Same rules.** Niara-direct loans use the same ratings, `RiskConfig`, oracle, liquidation,
    settlement and accrual as everyone; no parameter exists only for the treasury.
-2. **No undercutting:** the floor `r_pool` above.
+2. **No undercutting:** only with option (b) of LD62 above.
 3. **No steering.** The app lists the pool and Niara's offer for the same collateral side by side,
    cheapest first, and never preselects Niara's; the Nia-Orb proposes in the same order (§6).
 4. **Information barrier on ratings.** The treasury neither deposits into nor withdraws from a pool
@@ -437,8 +513,8 @@ may do (LF18). It is an open decision (LD45).
 1. **The lender sets the terms:** chain, loan currency, amount, rate, term, mode, accepted collateral
    and, in term mode, the collateral per unit of principal (price mode uses the protocol's max LTV;
    a lender may ask for more collateral, never less), and an expiry (proposal: at most 7 days).
-2. **The app posts a `LendOffer`** with the principal (and the fee if the lender pays it, LD43) in
-   escrow, bound to one borrower in one of two ways:
+2. **The app posts a `LendOffer`** with the principal in escrow, bound to one borrower in one of two
+   ways:
    - **by address:** the lender enters or picks the borrower's address (for example from the
      device-local contacts of W6); only that address can accept;
    - **by invite key:** the app makes a one-time key pair, stores the public key in the offer and
@@ -454,7 +530,8 @@ may do (LF18). It is an open decision (LD45).
 4. **Other terms:** the borrower asks the lender for a new offer; there is no on-chain negotiation in
    v1 (proposal). One offer makes one loan; no partial fills.
 
-**A rate agreed freely, inside sanity bounds (LD47, proposal).**
+**A fixed rate agreed freely, inside sanity bounds (LF28; LD47, proposal).** P2P direct is the only
+loan type on Niara with a fixed rate.
 - **On-chain:** 0% ≤ rate ≤ 60% per year, a compiled constant like the Exchange's `MAX_FEE_BPS`
   (a change is an upgrade, behind the 7-day timelock).
 - **In the app:** next to the agreed rate, the reference rate `B + S(grade)` (§5.2). Below `B` (the
@@ -463,12 +540,13 @@ may do (LF18). It is an open decision (LD45).
   still applies.
 - Whether any legal limit on interest applies is a question for the legal report only (L26).
 
-**The 0.5% fee (LF22).** `fee = ceil(principal × 50 / 10,000)` in the loan currency, paid to
-Niara's treasury in the acceptance transaction and recorded in the `Loan` (50 USDT on a 10,000 USDT
-loan). **Who pays is pending (LD43).** The two mechanics the program can support:
-- **Borrower pays:** the borrower receives `principal − fee` and owes the full principal. The app
-  shows the effective rate including the fee.
-- **Lender pays:** the lender escrows `principal + fee`; the borrower receives the full principal.
+**The 0.5% fee (LF22), paid by the borrower (decided, LF24).** `fee = ceil(principal × 50 /
+10,000)` in the loan currency, recorded in the `Loan`. At acceptance, in the same transaction that
+disburses the loan, the program sends `fee` from the escrowed principal to Niara's treasury and
+`principal − fee` to the borrower; the borrower owes the full principal. Example: 10,000 USDT at 8%
+for 120 days: the borrower receives **9,950**, repays 10,000 plus 263.01 of interest, and the app
+shows the effective cost including the fee, (263.01 + 50) / 9,950 × 365 / 120 = **9.57% a year**.
+The lender escrows only the principal. The third pass's "lender pays" variant is dropped.
 
 Proposal: the fee is not refunded on early repayment (it is a charge on the principal, not
 interest), and P2P direct carries no other Niara fee: the second pass's 10% share of interest
@@ -523,18 +601,18 @@ lending program's **legal hold** (§7.6), which works whether the mint can be fr
 
 - **Liquidity decides liquidations.** A liquidator must be able to sell the collateral quickly.
   cbBTC's supply on Solana (3,619.83) is more than ten times the next one (xBTC, 282.62) and about
-  80 to 200 times tBTC, LBTC and zBTC. Supply is only a proxy; DEX depth was not measured (NL8) and
-  must be, before parameters are set.
+  80 to 200 times tBTC, LBTC and zBTC. Supply is only a proxy; DEX depth was measured once on
+  2026-12-16 ($2.875M sold within 2% impact, §2.7.7), and the 30-day median is still to come (NL33).
 - **A token-specific oracle.** Pyth publishes a CBBTC/USD feed; the token's own feed, not BTC/USD,
   is what catches a depeg. *Correction (2026-12-14):* the first pass called the Solana account
   "sponsored"; it is **not** in Pyth's sponsored list (§3.1.1). It was fresh when read (130 s on
   2026-12-13, 219 s on 2026-12-14) only because someone else pushes it. On mainnet this does not
   matter, because the paid API delivers a fresh signed price in each transaction (§3.1.4); on
   testnet the mirror of §3.1.2 handles it.
-- **Its rating** starts at **BBB** (decided, LF13) and becomes A once measured depth reaches $2
-  million at 2% price impact (§2.7.7, NL8). Until then cbBTC is a collateral for P2P direct and
-  Niara-direct loans only; its pool markets open at A (§2.5). The same applies per chain: cbBTC on
-  Base is rated on its own (§2.8).
+- **Its rating** started at **BBB** (LF13); under the fourth pass's methodology (LF30) cbBTC on
+  Solana is **A-** (its depth measured at $2.875M at 2% impact on 2026-12-16, one snapshot, NL33),
+  which makes it pool collateral (minimum A-, §2.7.4); cbBTC on Base is **BBB**, because one key can
+  upgrade its contract (§2.7.7).
 - **Against it:** one custodian (Coinbase), and a freeze authority held by a plain account. Both
   are disclosed (§8). Coinbase's own pages returned HTTP 403 to our reader, so the custody facts
   above come from Coinbase's pages as shown in search results (NL1); they must be re-read before
@@ -560,8 +638,9 @@ lending program's **legal hold** (§7.6), which works whether the mint can be fr
 - Pyth SOL/USD on Solana: in the sponsored list (1-minute heartbeat, 0.5% deviation), fully
   verified; 49 s old on 2026-12-13 and 12 s old on 2026-12-14 (§3.1.1). Chainlink also publishes
   SOL/USD on Solana (§3.1.1).
-- SOL is more volatile than BTC. Without caps (LF18) its score gives **AA**; its stressed one-day
-  fall still lowers its max LTV, through the stress limits of §2.7.5 (§2.7.7).
+- SOL is more volatile than BTC. Under the fourth pass's methodology it is **A-** (§2.7.7; the
+  third pass's AA came from the old scorecard); its stressed one-day fall still lowers its max LTV,
+  to 58%, through the stress limits of §2.7.5.
 - Both modes, all three loan types. Solana only: there is no native SOL on the EVM chains, and a
   bridged SOL is not accepted (§2.8).
 
@@ -593,12 +672,14 @@ the issuer's eligibility attestation, checked by the program at acceptance (D5).
    liquidates, and the loss becomes bad debt (for the pool: every lender's loss).
 4. **Cascades.** One forced sale lowers the price, which makes the next position liquidatable.
 
-**So the scorecard decides, with no caps (LF18, decided 2026-12-16).** A Niara token is rated like
-any collateral (§2.7), and its grade comes only from its own score. The four risks above are
-scored, not capped: thin depth lowers L, a short history lowers V (one year or less scores 1), a
-price only from the Niara Exchange lowers O (it scores 1), concentration lowers K. A product that
-scores well despite one weak factor gets the grade its score gives. The second pass's caps (BBB for
-an Exchange-only price, BB in the first 90 days, A for a NAV-only price) are gone.
+**So the methodology decides, with no caps (LF18, LF33).** A Niara token is rated like any
+collateral (§2.7), by methodology (1) or (2), and its grade comes only from its scores, with the
+token layer as the only ceiling. The four risks above are scored, not capped: thin depth lowers
+liquidity, a short history lowers stressed volatility (a peer proxy with a haircut), a price only
+from the Niara Exchange scores 20 on price quality, concentration lowers the concentration factor.
+A product that scores well despite one weak factor gets the grade its score gives. The second
+pass's caps (BBB for an Exchange-only price, BB in the first 90 days, A for a NAV-only price) are
+gone.
 
 What stays is how the price is read, because that is a rule of the price, not of the grade: a token
 priced by the Niara Exchange uses the on-chain TWAP with its validity tests and the lower of two
@@ -607,200 +688,192 @@ A price source that is not Niara (an independent administrator's NAV, a third-pa
 and so the score; Pyth already sponsors NAV feeds of tokenized Treasury-bill funds on Solana, for
 example NAV.USTB/USD [S15], so the path exists. The same holds for Niara tokens on the EVM chains,
 issued by the `niara-contracts` factory, once the EVM Exchange keeps the same settlement
-accumulators (§3.1.5). Model examples: §2.7.7.
+accumulators (§3.1.5). Model examples: §2.7.13.
 
 ### 2.5 Which mode each collateral may use (from the rating, LD5, LD6, LD26)
 
 "P2P and Niara-direct" covers loan types 2 and 3 (§1.0); "pool" is type 1.
 
-| Collateral (chain) | NCR (§2.7.7) | P2P and Niara-direct, price mode | P2P and Niara-direct, term mode | Pool market (either mode) |
-|---|---|---|---|---|
-| cbBTC (Solana) | BBB (LF13); A once depth ≥ $2M at 2% (NL8) | yes | yes | after A |
-| cbBTC (Base) | BBB, provisional (§2.7.7) | yes | yes | after A |
-| SOL, wrapped (Solana) | AA (A before LF18) | yes | yes | yes |
-| HYPE as WHYPE (HyperEVM) | A, provisional on depth (§2.7.7) | yes | yes | yes, once confirmed |
-| XAUT0 (HyperEVM, Solana) | BBB, provisional (§2.7.7) | yes | yes | no |
-| tBTC, zBTC, WBTC, LBTC, xBTC; cbBTC on Tempo; any token on Robinhood Chain | not rated | no | no | no |
-| Niara token (any chain) | as its score gives, no cap (LF18) | if ≥ BBB | if ≥ BB | if ≥ A |
-| Niara closed token (D5) | not eligible until the compliance layer | no | then, eligible lenders only | no |
+| Collateral (chain) | NCR, fourth pass (§2.7.7) | P2P direct, price mode | P2P direct, term mode | Niara-direct (BBB to AAA) | Pool market (A- or better) |
+|---|---|---|---|---|---|
+| cbBTC (Solana) | **A-** (BBB under LF13) | yes | yes | yes | yes |
+| cbBTC (Base) | **BBB** | yes | yes | yes | no |
+| ETH as WETH (Base) | **A** (new, LF30) | yes | yes | yes | yes |
+| SOL, wrapped (Solana) | **A-** (AA in the third pass) | yes | yes | yes | yes |
+| HYPE as WHYPE (HyperEVM) | **BBB** (A in the third pass) | yes | yes | yes | no |
+| XAUT0 (HyperEVM, Solana) | **BBB+** (BBB in the third pass) | yes | yes | yes | no |
+| tBTC, zBTC, WBTC, LBTC, xBTC; cbBTC on Tempo; WETH on Robinhood Chain | not rated | no | no | no | no |
+| Niara token (any chain) | as its scores give, no cap (LF18, LF33) | if ≥ BBB- | if ≥ BB | if BBB to AAA | if ≥ A- |
+| Niara closed token (D5) | not eligible until the compliance layer | no | then, eligible lenders only | no | no |
 
 A collateral that is not rated is not eligible. The first pass's "tBTC and zBTC later, term mode
 only" (LD5) becomes: rate them when their Solana supply and depth grow.
 
-### 2.6 Loan currencies: USDT and USDC
+### 2.6 Loan currencies: USDT (and USDT0), USDC, USDG
 
-Both mainnet mints are classic SPL Token mints with a **freeze authority** held by their issuers:
+Loan currencies per chain (LF4, LF25, LF26): Solana USDT and USDC; Base USDC; HyperEVM USDC and
+USDT0; Tempo USDT0; Robinhood Chain USDG (§2.8). Each is graded by methodology 3a (§2.7.7): USDT A+,
+USDC AA- on Solana and BBB on Base and HyperEVM (one key can upgrade those contracts), USDT0 A-, USDG
+A. On Solana, both mainnet mints are classic SPL Token mints with a **freeze authority** held by their issuers:
 USDT's is an SPL multisig 2-of-3 (`unified-account-design.md` §10, read again on 2026-12-14) and
 USDC's is an SPL multisig 2-of-4 (`7dGbd2…`, read on 2026-12-14, §5.4). Tether or Circle can freeze a loan's repayment vault, the pool's cash
 vault or a user's account. The Exchange accepts this as a curated risk for currencies (Exchange
 design §3.8); lending does the same, disclosed in plain words (§8). On devnet the test USDT is a
 Token-2022 mint (`program-v2-spec.md` §15.7), so the program supports both token programs.
 
-### 2.7 Niara Collateral Rating (NCR) (LD25 to LD27)
+### 2.7 Niara Collateral Rating (NCR), fourth pass: three methodologies (LF30, LF33; LD53 to LD60, LD64, LD66)
 
-The NCR grades **how safely a collateral token secures a USD loan on Niara**: how likely a lender
-is to lose money because the price fell faster than a liquidation, the collateral could not be
-sold, the price source failed, or the issuer froze, diluted or stopped redeeming it. The letter
-scale has the shape of S&P's long-term scale (AAA down to D), so readers know the order at once.
-It is **Niara's own internal measure**: not a credit rating by S&P or by anyone else, and not an
-opinion on an issuer's creditworthiness. (S&P's definitions page returned HTTP 403 to our reader,
-so only the scale's shape is borrowed, NL18.) One rating per collateral token **on each chain** (a
-mint on Solana, a contract on an EVM chain), kept on-chain in its `RiskConfig`: grade, score,
-review date and the SHA-256 of the rating report, whose text sits in the Register (§7.8) so anyone
-can recompute the score. Since LF18 (2026-12-16) the grade comes **only from the score**: there are
-no caps (§2.7.3).
+The NCR grades **how safely a token secures a loan on Niara**: how likely a lender is to lose money
+because the price fell faster than a liquidation, the token could not be sold or redeemed, the
+price source failed, or someone with power over the token froze, diluted, burned or changed it. The
+letter scale has the shape of S&P's long-term scale, with its notches, so readers know the order at
+once. It is **Niara's own internal measure**: not a credit rating by S&P or by anyone else, and not
+an opinion on an issuer's creditworthiness (only the scale's shape is borrowed, NL18). One rating
+per token **on each chain** (a mint on Solana, a contract on an EVM chain), kept on-chain in its
+`RiskConfig`: grade, asset score, token-layer score, each factor's score, review date and the
+SHA-256 of the rating report, whose text sits in the Register (§7.8) so anyone can recompute it.
 
-#### 2.7.1 Scale
+**What the fourth pass changed (LF33).** The 0-to-5 anchored scorecard of the second and third
+passes (factors P, A, L, V, O, K, U, and I, M, R, N for fixed income) is replaced by **three
+methodologies**, each a weighted sum of factor scores from 0 to 100, every factor computed from an
+objective metric with published bands. The grade comes only from the scores (LF30): the founder's
+suggested grades for SOL, BTC, HYPE and ETH are **priors**, compared with the results in §2.7.8 and
+never used to override them. The scale is notched (§2.7.1). The final grade is the lower of the
+asset grade and the token-layer grade on that chain (§2.7.2); there are no other hard caps, for any
+collateral (LF18, extended by LF33).
 
-| Grade | Score | In words | Use (§2.7.4) |
-|---|---|---|---|
-| **AAA** | ≥ 85 | Loss to lenders only in extreme events: deep market, independent fresh price, no single key can mint or freeze | all venues |
-| **AA** | 75–84 | Very strong; one minor weakness | all venues |
-| **A** | 65–74 | Strong; a clear weakness in one area (one custodian, very volatile, Niara-independent but non-market price) | all venues |
-| **BBB** | 55–64 | Adequate; weaknesses in several areas | P2P only |
-| **BB** | 45–54 | Speculative; the lender decides with the price risk in view | P2P term mode only |
-| **B** | 35–44 | Weak | not eligible |
-| **CCC** | 25–34 | Very weak | not eligible; existing loans run off |
-| **CC** | 15–24 | Near a collateral event | not eligible; existing loans run off |
-| **C** | < 15 | Unknown provenance or a refused feature | not eligible |
-| **D** | event | A collateral event happened (below) | no new loans; settlement rules |
+#### 2.7.1 Scale (notched)
 
-**D (collateral event):** the issuer stops redemptions or defaults (fixed income); a wrapped
-token trades more than 5% below its underlying for 24 hours; the issuer freezes a Niara escrow or
-the whole mint; unbacked minting is shown; the price source is gone with no replacement.
-
-#### 2.7.2 Methodology: factors and scores
-
-Each factor gets a score from 0 to 5 by the anchors below. The rating score is
-`Σ weight × factor / 5` (0 to 100), and the grade is the one of §2.7.1 for that score. Every
-factor is measured on the chain of the rated token.
-
-| Factor | Weight, variable income (crypto, equity) | Weight, fixed income |
+| Grade | Score | In words |
 |---|---|---|
-| P Provenance and issuer attestation | 15 | 10 |
-| A Mint/freeze authority and upgradeability | 15 | 10 |
-| L Liquidity and depth (on-chain and Niara Exchange) | 20 | 10 |
-| V Stressed volatility and drawdown | 20 | 10 |
-| O Oracle quality | 15 | 10 |
-| K Concentration | 10 | 5 |
-| U USD correlation (currency match with the debt) | 5 | 5 |
-| I Issuer or obligor | — | 15 |
-| M Maturity | — | 5 |
-| R Redemption | — | 10 |
-| N NAV source | — | 10 |
-| **Total** | **100** | **100** |
+| **AAA** | ≥ 90 | Loss to lenders only in extreme events |
+| **AA+**, **AA**, **AA-** | 86 to < 90, 82 to < 86, 78 to < 82 | Very strong; one minor weakness |
+| **A+**, **A**, **A-** | 74 to < 78, 70 to < 74, 66 to < 70 | Strong; a clear weakness in one area |
+| **BBB+**, **BBB**, **BBB-** | 62 to < 66, 58 to < 62, 54 to < 58 | Adequate; weaknesses in several areas |
+| **BB+** | 50 to < 54 | Speculative |
+| **BB**, **BB-** | 46 to < 50, 42 to < 46 (proposal, LD57) | Speculative; the lender decides with the price risk in view |
+| **B+**, **B**, **B-** | 38 to < 42, 34 to < 38, 30 to < 34 (proposal, LD57) | Weak |
+| **CCC** | < 30 | Very weak |
+| **D** | event | A collateral event happened (below) |
 
-Anchors (a score between two anchors is allowed when the evidence sits between them):
+The thresholds from AAA to BB+ are decided (LF33); below 50 the brief says "BB and lower", and this
+design proposes 4-point notches down to B- and CCC below 30 (LD57). A score exactly on a threshold
+takes the higher grade; scores are kept to two decimals.
 
-- **P Provenance and issuer attestation.** 5: a native asset, or an identified issuer with
-  on-chain or real-time proof of backing and named audits; for a Niara token, the issuer's KYB and
-  its Register record. 4: identified issuer, periodic proof of backing by a third party. 3:
-  identified issuer, self-reported backing. 2: identified issuer, no proof of backing. 1:
-  pseudonymous issuer. 0: unknown → not eligible ("good provenance only", LF12).
-- **A Mint/freeze authority and upgradeability** (read on-chain). 5: no freeze authority; no mint
-  authority, or minting only by program rules; no upgradeable program in the token's path. 4:
-  authorities held by an on-chain multisig of at least 2 signers. 3: an authority held by one key
-  of an identified, supervised issuer, disclosed. 2: a 1-of-N multisig, or an upgradeable bridge or
-  issuer program controlled by one key. 1: mint by one key with no proof of backing. 0: a mint
-  extension refused by §7.2 → not eligible. On EVM chains the same anchors read: a blacklist or
-  pause role is a freeze authority; an upgradeable proxy's admin is an upgrade authority; a plain
-  key is an externally owned account (no code). On Tempo, a TIP-20 role that can pause, burn from
-  blocked senders or `burnAt` any non-protocol address counts as a freeze authority over the
-  lending contract's escrow (§2.8.5).
-- **L Liquidity and depth.** `D2` = the USD amount that can be sold within 2% price impact, summed
-  over that chain's DEX routes and the Niara Exchange book (for HYPE on HyperEVM, also the HyperCore
-  spot book a liquidator reaches from HyperEVM), the median of daily measurements over 30
-  days. 5: ≥ $10M. 4: ≥ $2M. 3: ≥ $500k. 2: ≥ $100k. 1: ≥ $20k. 0: less. For fixed income,
-  redemption at NAV open to any holder counts as depth: T+0 on-chain = 5, T+1 = 4.
-- **V Stressed volatility and drawdown.** `σ99` = the 99th percentile of 30-day realised volatility
-  (annualised) and `M1w` = the worst one-day fall (previous close to the next day's intraday low),
-  both over 5 years or since launch. 5: σ99 ≤ 10% and M1w ≤ 5%. 4: ≤ 40% and ≤ 15%. 3: ≤ 90% and
-  ≤ 25%. 2: ≤ 150% and ≤ 40%. 1: ≤ 250% and ≤ 60%, or less than one year of history. 0: worse.
-- **O Oracle quality.** 5: token-specific feeds from two independent third-party providers on
-  that chain, fresh within the chain's limit (§3.2, §3.1.6), confidence ≤ 0.1%. 4: a token-specific feed from
-  one provider plus an underlying-asset feed from a second. 3: an underlying-asset feed only
-  (BTC/USD for a BTC wrapper). 2: a NAV computed daily by an independent administrator and posted
-  on-chain. 1: the issuer's own NAV, or the Niara Exchange TWAP only (§3.1.5). 0: none.
-- **K Concentration.** How much of the asset's float on that chain Niara's exposure limits allow,
-  and single points of failure. 5: caps ≤ 1% of the float, no single custodian. 4: ≤ 3%. 3: ≤ 10%, or a single
-  custodian. 2: ≤ 25%. 1: ≤ 50%, or the top 10 holders hold more than half. 0: more.
-- **U USD correlation.** The debt is in dollars; collateral whose value is in dollars moves with
-  it. 5: a USD claim (Treasury bills, USD credit). 3: another major currency (EUR). 2: gold.
-  1: crypto or equity.
-- **I Issuer or obligor** (fixed income). 5: US Treasury (or equivalent) through a
-  bankruptcy-remote vehicle. 4: an obligor of investment-grade quality with audited statements, or
-  a T-bill vehicle with operational risk. 3: an SME with audited statements and Niara KYB. 2:
-  unaudited. 1: a first issuance with no record. 0: in default → D.
-- **M Maturity.** 5: ≤ 3 months (or a fund rolling such paper). 4: ≤ 1 year. 3: ≤ 3 years. 2: ≤ 10
-  years. 1: longer or perpetual. Rule: a loan's maturity plus grace must end at least 7 days
-  before the token's maturity or redemption date.
-- **R Redemption.** 5: on-chain at NAV, T+0, any holder. 4: at NAV, T+1, any holder, no gate. 3: up
-  to T+5, or eligible holders only. 2: gated or at the issuer's discretion. 1: none before
-  maturity. 0: suspended → D.
-- **N NAV source.** 5: an independent administrator, daily, delivered by a third-party feed. 4: an
-  independent administrator, daily, posted by the issuer. 3: the issuer, daily. 2: weekly. 1:
-  monthly. 0: none.
+**D (collateral event):** the issuer stops redemptions or defaults (fixed income); a wrapped or
+backed token trades more than 5% below its underlying for 24 hours; the issuer freezes a Niara
+escrow or the whole mint, or burns from it; unbacked minting is shown; the price source is gone with
+no replacement.
 
-#### 2.7.3 No caps (LF18, decided 2026-12-16)
+#### 2.7.2 How a grade is computed (LF33; LD53)
 
-The second pass capped the grade after the score (a plain-key authority at AA; a bridge, an
-underlying-only feed, a NAV-only price or V ≤ 1 at A; an Exchange-only price at BBB or BB; under a
-year of history at BB). **All those caps are removed.** The grade is the score's grade (§2.7.1).
-Each condition still lowers the score through its factor: authorities through A, bridges through A
-and P, feeds and NAVs through O and N, volatility and short history through V, depth through L.
+**Three methodologies, chosen by what the token is.**
 
-The founder's decision names Niara's tokenized products. This design removes the caps for **every**
-collateral, so that Niara's own products are never rated more leniently than third-party tokens
-(one methodology, no conflict of interest). The visible effect is on SOL, which rises from A to AA
-(§2.7.7). This reading is open for the founder to confirm (LD49).
-
-**What remains are three eligibility rules that come from other decisions, not caps on a grade:**
-
-| Rule | Source | Effect |
+| Methodology | For | Factors and weights (decided, LF33) |
 |---|---|---|
-| Unknown provenance (P = 0) | LF12, "good provenance only" | not eligible |
-| A mint extension or token feature the program cannot escrow safely (§7.2) | escrow safety (I1 to I3) | not eligible |
-| A closed token before the Exchange's compliance layer exists (§2.4) | D5 | not eligible |
+| **(1) Fixed income** (§2.7.9) | Niara-issued or partner-issued bonds, notes, bills and funds of them | issuer credit 30 (with country risk, §2.7.11), structure and security 15, duration and rate risk 10, liquidity and redemption 15, pricing and NAV 10, token layer 20; **FX adjustment** when the bond's currency is not the loan's |
+| **(2) Variable income** (§2.7.10) | equity tokens | issuer fundamentals 25 (with country risk), stressed volatility 20, liquidity 20, price quality 10, concentration 10, token layer 15 (with transfer restrictions) |
+| **(3a) Backed tokens** (§2.7.12) | stablecoins and gold tokens: USDT, USDT0, USDC, EURC, BRS, USDG, XAUT/XAUT0 | reserve quality 30, transparency 15, redemption 15, peg history 15 (gold volatility for gold tokens), issuer and regulation 10, token layer 15; FX adjustment for a currency other than the loan's (proposal) |
+| **(3b) Crypto-native** (§2.7.12) | BTC, ETH, SOL, HYPE, in the form held on each chain | stressed volatility 25, market liquidity 20, network security and decentralization 20, maturity and adoption 10, oracle 10, token layer 15 |
+| **(3c) Tokenized commodities** (§2.7.12) | iron ore, cattle, corn and other main commodities | title and custody 25, price reference and oracle 20, stressed volatility with seasonality 20, liquidity and redemption 15, perishability, storage and biological risk 10, token layer 10 |
 
-The **stress limits** of §2.7.5 also stay: they lower a grade's LTV and threshold for one asset from
-its own measured falls, so a position survives a 1-in-100 day. They never change the grade.
+**The final grade = the lower of two grades (decided, LF33).**
+- **Asset score** = `Σ weight × factor score` over all of the methodology's factors, the token
+  layer included at its weight, plus the FX adjustment where it applies (a negative number of
+  points, §2.7.9). The **asset grade** is the grade of that score.
+- **Token-layer score** = the token layer's own score on that chain (§2.7.3); the **token-layer
+  grade** is the grade of that score alone.
+- **Final grade = min(asset grade, token-layer grade).** A token cannot be safer than the keys and
+  bridges that stand between the asset and the escrow, however good the asset. This is the only
+  ceiling: no other hard cap exists, for any collateral (LF33; LD49 is closed by it).
 
-#### 2.7.4 Eligibility (minimum rating)
+This reading (the token layer counted once inside the asset score at its weight, and once alone
+as the ceiling) is how the design reads the brief's "min(asset grade, token-layer grade on that
+chain)"; it is written here so the founder can correct it (LD53).
 
-| Grade | Pool market (price or term mode) | P2P direct and Niara-direct, price mode | P2P direct and Niara-direct, term mode |
+**What stays, and is not a cap.** Three listing rules from other decisions: a token whose path to
+the chain is unknown or whose provenance is unknown (LF12); a mint extension or token feature the
+program cannot escrow safely (§7.2; token layer 0); a closed token before the Exchange's compliance
+layer exists (§2.4, D5). The **stress limits** of §2.7.5 lower one asset's LTV and threshold from
+its own measured falls; they never change a grade.
+
+**Missing data (proposal, LD66).** A metric that cannot be measured or confirmed from an official
+source gets the band that the confirmed evidence supports, is marked **provisional**, and is listed
+in Appendix A with how to confirm it. A provisional factor never raises a grade above what the
+confirmed evidence would give if the missing value fell one band lower, checked in the rating report.
+
+#### 2.7.3 The token layer (all methodologies; LD54)
+
+The token layer scores what stands between the asset and the lending escrow on that chain: who can
+act on the token, how it reaches the chain, and what the chain lets an operator or the token do.
+**Token-layer score = min(T1, T2, T3)**: the weakest link sets it.
+
+| Score | **T1: powers over the token** (read on-chain) | **T2: path to the chain** | **T3: chain and transfer rules** |
 |---|---|---|---|
-| AAA, AA, A | yes | yes | yes |
-| BBB | no | yes | yes |
-| BB | no | no | yes |
-| B to D | no | no | no |
+| 100 | no key holds any power over supply, balances or code | native to the chain, or issued on the chain by the issuer of the claim | no rule restricts who may hold or receive it, and no operator can exclude transactions |
+| 90 | supply changes only by program rules or verified bridge messages; no key can freeze, burn from others or upgrade | — | — |
+| 85 | — | the chain's canonical bridge, with permissionless proofs | one sequencer with forced inclusion through the L1; or protocol upgrades that can add token powers over an escrow (Tempo: T12 added `burnAt`) |
+| 80 | every power (mint, freeze or blocklist, pause, burn from others, upgrade) held by on-chain multisigs needing at least 2 signatures, of an identified issuer or operator | — | — |
+| 75 | — | the issuer's official cross-chain infrastructure (lock-and-mint OFT with several verifiers) | — |
+| 70 | one key, a 1-of-N multisig, or a contract whose signing threshold cannot be read, holds a power; no single key can upgrade | a custodial wrapper: the underlying held by one identified custodian, with published proof of reserves | an operator that excludes transactions by address (Robinhood Chain's sequencer, [S33]) |
+| 65 | — | a canonical bridge without permissionless proofs | — |
+| 60 | one key can upgrade the token's code | — | transfers gated by an eligibility list that the protocol checks for the lender (closed tokens, D5) |
+| 45 | — | a third-party bridge, or a wrapper without proof of reserves | — |
+| 40 | a power held by an unidentified party, or role holders that cannot be read | — | — |
+| 0 | a feature the program refuses (§7.2) → not eligible | path unknown → not eligible | no path for a lender to receive the token → not eligible |
 
-The minimum for any listing is **BB** (term mode); the minimum for the pool is **A**. The second
-pass's rule that a BBB collateral needs a third-party feed for price mode is removed with the caps
-(oracle quality is scored by O). A price mode loan still needs a valid on-chain price (§3.2): a
-token with none can only be lent against in term mode.
+How T1 is read on each kind of chain (kept from the third pass): on Solana, the mint and freeze
+authorities and, for a program-owned mint, the program's upgrade authority; on EVM chains, a
+blacklist, blocklist or pause role is a freeze power, an upgradeable proxy's admin is an upgrade
+power, and an externally owned account (no code) is one key; on Tempo, a TIP-20 role that can
+pause, `burnBlocked` or `burnAt`, and the admin that can grant those roles, are powers over
+balances, including the lending contract's escrow (§2.8.5). Transfer restrictions of equity and
+fixed-income tokens (methodologies 1 and 2) are scored in T3.
 
-#### 2.7.5 Rating → parameters (proposal, LD26)
+#### 2.7.4 Eligibility (minimum grade per venue; LD59)
+
+| Venue | Minimum | Status |
+|---|---|---|
+| Pool market (price or term mode) | **A-** | proposal (the third pass's "A", read on the notched scale) |
+| P2P direct, price mode | **BBB-** | proposal (the third pass's "BBB") |
+| P2P direct, term mode | **BB** | proposal (the third pass's "BB") |
+| **Niara-direct** (either mode) | **BBB to AAA** | **decided** (LF29); BBB- is read as outside "BBB to AAA" (founder to confirm, LD59) |
+| Loan currency or fee asset added from now on (§2.7.12, 3a) | **BBB-** and `D2` ≥ $250k on that chain | proposal (LD60); the currencies decided by the founder (LF4, LF11, LF19, LF25, LF26) stay accepted, and their grades are disclosed |
+
+Below BB nothing is eligible; CCC and D stop new risk and existing loans run off (§2.7.6). A
+price-mode loan also needs a valid on-chain price (§3.2): a token with none can only be lent
+against in term mode.
+
+#### 2.7.5 Grade → parameters (proposal, LD58)
 
 | Grade | Max LTV | Liquidation threshold (LT) | Liquidation bonus (LB) = term-mode penalty | Supply cap (× `D2`) | Debt ceiling (USD) | Spread over the benchmark (§5.1) |
 |---|---|---|---|---|---|---|
 | AAA | 75% | 80% | 5.0% | 5 × | 50 M | 1.00% |
+| AA+ | 73% | 79% | 5.5% | 4 × | 35 M | 1.25% |
 | AA | 70% | 77% | 6.0% | 3 × | 20 M | 1.50% |
+| AA- | 67% | 75% | 6.5% | 2.5 × | 15 M | 1.75% |
+| A+ | 65% | 74% | 7.0% | 2.25 × | 12 M | 2.00% |
 | A | 62% | 72% | 7.5% | 2 × | 10 M | 2.25% |
+| A- | 59% | 70% | 8.0% | 1.5 × | 7 M | 2.50% |
+| BBB+ | 55% | 67% | 9.0% | 1.25 × | 4 M | 3.00% |
 | BBB | 50% | 62% | 10.0% | 1 × | 2 M | 3.50% |
+| BBB- | 45% | 58% | 11.0% | 0.75 × | 1 M | 4.00% |
+| BB+ | term mode only, by the formula below, at most 40% | — | 12.0% | 0.5 × | 0.75 M | 4.50% |
 | BB | term mode only, by the formula below, at most 35% | — | 12.5% | 0.5 × | 0.5 M | 5.00% |
-| B to D | — | — | — | 0 | 0 | — |
+| BB- and lower | — | — | — | 0 | 0 | not eligible |
 
+The AAA, AA, A, BBB and BB rows keep the third pass's values; the new notches sit between them.
 Close factor 50% for every grade; full liquidation below a health of 0.95 (§3.4). In every row
-`LT × (1 + LB) < 1`, so a position at the threshold still holds enough collateral to pay the
-liquidator. The **supply cap** limits the collateral deposited (in tokens, converted from USD at
-each review); the **debt ceiling** limits the debt, in USD, across every market and P2P loan that
-uses that collateral. For a token priced by the Niara Exchange, the debt ceiling is also at most a
-third of the cost of manipulating its TWAP (§3.1.5): an exposure limit against a price attack, not a
-cap on the grade (LF18), and the same for any collateral priced from one venue's TWAP.
+`LT × (1 + LB) < 1` (the largest is AAA's 0.84), so a position at the threshold still holds enough
+collateral to pay the liquidator. The **supply cap** limits the collateral deposited (in tokens,
+converted from USD at each review); the **debt ceiling** limits the debt, in USD, across every
+market, P2P loan and Niara-direct loan that uses that collateral. For a token priced by the Niara
+Exchange, the debt ceiling is also at most a third of the cost of manipulating its TWAP (§3.1.5):
+an exposure limit against a price attack, not a cap on the grade, and the same for any collateral
+priced from one venue's TWAP.
 
-**Asset stress limits (can only lower the grade's values; called "stress caps" in the second
-pass).** With `M1` = the 99th-percentile one-day
-fall (previous close to the next day's intraday low, 5 years):
+**Asset stress limits (can only lower the grade's values).** With `M1` = the 99th-percentile
+one-day fall (previous close to the next day's intraday low, 5 years):
 
 - `LT ≤ (1 − M1) / (1 + LB)`: a position at the threshold survives a 1-in-100 day and still pays
   the bonus;
@@ -811,213 +884,488 @@ maturity must still cover the debt, the interest and the penalty after a stresse
 
 `LTV_term ≤ min(max LTV, (1 − M_T) / ((1 + r × T / 365) × (1 + LB)))`
 
-with `T` = term + grace in days, `r` = the loan's own rate, and `M_T` = the 99th-percentile fall
-from the start to day `T` (point to point: a dip during the term does not matter, only the value at
-the end). The program checks this at origination with the loan's own rate and term. Two rules added
-in the third pass: a term that is not a bucket (for example 120 days) uses the `M_T` of the next
-bucket up (180 + 3 days), and `M_T` is the largest fall over any horizon up to `T`, so a longer
-term never allows a higher LTV (a short history can show a smaller 180-day fall than a 90-day one,
-as HYPE's does, §2.7.7).
+with `T` = term + grace in days and `M_T` = the 99th-percentile fall from the start to day `T`
+(point to point). A term that is not a bucket uses the `M_T` of the next bucket up, and `M_T` is
+the largest fall over any horizon up to `T` (third pass). **`r` for a fixed-rate loan** (P2P direct)
+is the loan's own rate; **for a floating-rate loan** (Niara-direct, LF29) it is the rate at
+origination plus 2 points, as headroom for the benchmark rising during the term (proposal, LD63).
 
-**Benchmark: Aave.** Aave v3 on Ethereum, read on-chain on 2026-12-14 (block 26,631,003) from
-Aave's own data-provider contract [S23]: **cbBTC** max LTV 81%, liquidation threshold 85%, bonus
-7.5%, supply cap 30,000 cbBTC, borrow cap 250 cbBTC, no debt ceiling; **WBTC** 81%, 85%, 5.0%,
-supply cap 40,000, borrow cap 1,000. Niara's best grade stays below Aave's cbBTC values at launch,
-on purpose: the protocol is new, its depth on Solana is not measured (NL8), and its oracle path is
-new. The gap is reviewed with the first year's data.
+**Benchmark: Aave.** Aave v3 on Ethereum, read on-chain on 2026-12-14 (block 26,631,003) [S23]:
+**cbBTC** max LTV 81%, liquidation threshold 85%, bonus 7.5%; **WBTC** 81%, 85%, 5.0%. Niara's
+best grade stays below Aave's cbBTC values at launch, on purpose: the protocol is new, its depth is
+one snapshot (NL33), and its oracle path is new. The gap is reviewed with the first year's data
+(§2.7.14).
 
 #### 2.7.6 Review cadence and how a downgrade takes effect (LD27)
 
 **Who.** Niara's risk function scores; the lending multisig publishes the rating on-chain. The
-rating report (factor scores, evidence, data and their hashes) goes to the Register; its SHA-256
-sits in `RiskConfig`. Methodology changes follow the same path as parameter changes. The risk
-function is separate from whoever runs Niara-direct lending, and a rating that touches a large
-Niara-direct exposure needs a second reviewer (§1.7 rule 4).
+rating report (every factor's metric, band and score, the evidence, data and their hashes, and a
+reference script that recomputes the scores from the data) goes to the Register; its SHA-256 sits in
+`RiskConfig`. Methodology changes (weights, bands) follow the same path as parameter changes, with a
+published reason. The risk function is separate from whoever runs Niara-direct lending, and a
+rating that touches a large Niara-direct exposure needs a second reviewer (§1.7 rule 4).
 
 **When.**
-- **Daily, automated:** `D2`, volatility, one-day falls, oracle age and confidence, depeg against
-  the underlying, supply, and every authority of the mint and of the programs in its path (read
-  on-chain). A breach of a cap condition (§2.7.3), or `D2` below the factor's current threshold for
-  7 days, opens an event review.
-- **Scheduled full review:** AAA to A every quarter; BBB and BB every month; Niara tokens every
+- **Daily, automated:** `D2`, volatility, one-day falls, oracle age and confidence, peg against the
+  underlying, supply, every power over the token (T1, read on-chain) and the chain's status. A
+  metric crossing into a lower band for 7 days, or any change of T1, opens an event review.
+- **Scheduled full review:** AAA to A- every quarter; BBB+ to BB every month; Niara tokens every
   month and at each NAV, coupon, redemption or corporate event.
-- **Event review within 24 hours:** issuer incident or freeze; depeg over 2% for an hour; oracle
-  outage or confidence over 2% for an hour; any authority change; bridge incident; audit finding;
-  a NAV more than one business day late; a redemption gate.
+- **Event review within 24 hours:** issuer incident or freeze; a peg more than 2% off for an hour;
+  oracle outage or confidence over 2% for an hour; any change of a power holder; bridge or chain
+  incident; audit finding; a NAV more than one business day late; a redemption gate; a sovereign
+  rating change of a country with more than 10% of an issuer's revenue (§2.7.11).
 
 **How a downgrade takes effect.**
-1. **At once, without timelock, on new risk only** (the pause path of LF7, because it cannot hurt
-   an existing user): caps drop to current usage; the max LTV for new borrowing and for collateral
-   withdrawals becomes the new grade's; new P2P offers and acceptances are checked against the new
-   grade's eligibility. Below a venue's minimum, the venue stops new risk for that collateral.
-2. **Existing P2P loans:** unchanged (I4).
+1. **At once, without timelock, on new risk only** (the pause path of LF7): caps drop to current
+   usage; the max LTV for new borrowing and for collateral withdrawals becomes the new grade's; new
+   P2P offers, acceptances and Niara-direct loans are checked against the new grade's eligibility.
+   Below a venue's minimum, the venue stops new risk for that collateral.
+2. **Existing P2P and Niara-direct loans:** their LT and LB are unchanged (I4); a Niara-direct loan
+   keeps its spread (§1.7).
 3. **Existing pool positions:** keep the liquidation threshold and bonus in force at their last
-   debt increase; the threshold of an open position never falls, as Morpho never changes a
-   market's liquidation LTV [S21]. A position that borrows more takes the current parameters. The
-   market's spread (part of a variable rate) changes to the new grade's after a notice: on mainnet
-   the parameter timelock (1 day, LF15), on testnet 1 hour (§7.6).
+   debt increase (as Morpho never changes a market's liquidation LTV [S21]); the market's spread
+   changes to the new grade's after a notice: on mainnet the parameter timelock (1 day, LF15), on
+   testnet 1 hour (§7.6).
 4. **D:** new risk stops at once. Price-mode positions stay liquidatable while a valid price exists;
    without one, price-dependent actions stop and repaying and adding collateral stay open (§3.2
-   rule 7). Term loans settle at maturity, by the auction fallback when there is no valid price
-   (§4).
+   rule 7). Term loans settle at maturity, by the auction fallback when there is no valid price (§4).
 5. **Upgrades** (looser parameters) go through the parameter timelock: 1 day on mainnet (LF15), 1
    hour on testnet. Tightening is immediate, loosening waits.
 
-#### 2.7.7 Worked examples
+#### 2.7.7 Every collateral and currency on every chain (computed 2026-12-16)
 
-Price data: Coinbase Exchange daily candles, 2021-12-15 to 2026-12-14 [S29]. On-chain facts: read on
-2026-12-14 (§3.1.1, §5.4). Factor scores marked *provisional* depend on a measurement not yet made.
+Inputs read on 2026-12-16 unless said otherwise (Appendix B, fourth pass); bands in §2.7.3 and
+§2.7.12. **p** = provisional (LD66, Appendix A). `D2` is one snapshot at 2% price impact, not yet
+the 30-day median the factor asks for (NL33).
 
-**cbBTC (the chosen tokenized BTC, LD5).**
+**(3b) Crypto-native collateral**
 
-| Factor | Evidence | Score | Weighted |
+| Factor (weight) | cbBTC (Solana) | cbBTC (Base) | ETH as WETH (Base) | SOL (Solana) | HYPE as WHYPE (HyperEVM) |
+|---|---|---|---|---|---|
+| Stressed volatility (25) | 32.5 | 32.5 | 25 | 5 | 15 |
+| Market liquidity (20) | 80 p | 90 p | 100 p | 100 p | 90 p |
+| Network security and decentralization (20) | 73.3 p | 73.3 p | 73.3 p | 76.7 p | 53.3 p |
+| Maturity and adoption (10) | 100 | 100 | 100 | 80 | 40 |
+| Oracle (10) | 80 | 100 | 100 | 100 | 80 |
+| Token layer (15): T1 / T2 / T3 | 70 (70 / 70 / 100) | 60 (60 / 70 / 85) | 85 (90 / 85 / 85) | 100 | 100 |
+| **Asset score → grade** | 67.29 → A- | 69.79 → A- | 73.67 → A | 69.58 → A- | 59.42 → BBB |
+| **Token-layer grade** | A | BBB | AA | AAA | AAA |
+| **Final grade** | **A-** | **BBB** | **A** | **A-** | **BBB** |
+
+Evidence:
+- **Stressed volatility** = the average of the ES99 band and the drawdown band, from daily closes.
+  BTC-USD (Coinbase, 2021-12-15 to 2026-12-15 [S29]): 10-day 99% expected shortfall 27.54% (→ 40),
+  maximum drawdown 69.0% from 2021-12-24 to 2022-11-21 (→ 25). ETH-USD: 33.31% (→ 25), 75.84%
+  (→ 25). SOL-USD: 48.15% (→ 10), 95.13% (→ 0). HYPE (Hyperliquid candles, 2024-12-05 to
+  2026-12-14 [S32], 2.03 years): 31.60% (→ 25), 68.02% (→ 25), minus 10 for under 3 years of
+  history. cbBTC is scored on BTC's history; its own risk of trading away from BTC sits in the
+  token layer and the oracle.
+- **Market liquidity** (`D2` at 2% impact, selling into USDC, [S48]): cbBTC on Solana $2.875M
+  (Jupiter); cbBTC on Base $5.15M (KyberSwap); WETH on Base $15.4M (KyberSwap); SOL $14.6M
+  (Jupiter); HYPE $2.55M on HyperEVM (KyberSwap) plus $2.71M of HyperCore HYPE/USDC bids within 2%,
+  $5.26M in all (a liquidator reaches HyperCore from HyperEVM, §2.8.3).
+- **Network** = the average of N1 (halts in 3 years), N2 (the largest entity's share of blocks or
+  stake) and N3 (clients). Bitcoin: N1 100 (none, NL32); N2 60: Foundry mined 27.64% of 52,288
+  blocks in a year, AntPool 18.49%, F2Pool 13.44% (mempool.space [S49]); N3 60 p (NL31). Ethereum:
+  N1 100 (NL32); N2 60 p: Lido holds 9,644,434 pooled ETH (read on Ethereum), its share of all
+  staked ETH not read (NL31); N3 60 p. Solana: N1 70 (one halt, 2024-02-06, NL32); N2 100: the
+  largest of 636 current vote accounts holds 3.97% of active stake (`getVoteAccounts` [S49]; vote
+  accounts, not operators, NL31); N3 60 p. Hyperliquid: N1 100 p (none confirmed, NL32); N2 30: the
+  Hyper Foundation holds 47.73% of stake among 27 active validators (`validatorSummaries` [S49]);
+  N3 30: one node implementation.
+- **Maturity** (CoinGecko, 2026-12-16 [S49]): BTC since 2009, $867.6B; ETH since 2015, $162.1B;
+  SOL since 2020, $32.4B (≥ 5 years and ≥ $25B → 80); HYPE since late 2024, $14.7B (≥ 1 year and
+  ≥ $1B, under 3 years → 40).
+- **Oracle:** cbBTC on Solana: Pyth CBBTC/USD (token-specific) and Chainlink BTC/USD (underlying)
+  → 80. cbBTC on Base: Chainlink cbBTC/USD and Pyth CBBTC/USD, two token-specific → 100. ETH on Base:
+  Chainlink ETH/USD on Base [S30] (address to record, NL40) and Pyth ETH/USD → 100. SOL: Pyth and
+  Chainlink SOL/USD → 100. HYPE: Pyth and Chainlink HYPE/USD, both leaning on Hyperliquid's own
+  market → 80 (two providers on one venue).
+- **Token layer:** cbBTC on Solana: mint `CTQE6P…` and freeze `DSFAkP…` are plain accounts (T1 70),
+  a custodial wrapper with one custodian (T2 70). cbBTC on Base: one externally owned account is the
+  proxy admin (T1 60), T2 70, Base's sequencer (T3 85). WETH9 on Base, `0x4200…0006` in Base's contract list [S50],
+  has no proxy admin (read), and ETH on Base exists only through bridge deposits (T1 90); Base's canonical
+  bridge with permissionless proofs (T2 85; what the bridge adds: §2.7.8); T3 85. Wrapped SOL and
+  WHYPE (immutable system contract [S28]): no powers, native: 100.
+
+**(3a) Backed tokens: dollar stablecoins**
+
+| Factor (weight) | USDT (Solana) | USDT0 (HyperEVM) | USDT0 (Tempo) | USDC (Solana) | USDC (Base) | USDC (HyperEVM) | USDG (Robinhood Chain) |
+|---|---|---|---|---|---|---|---|
+| Reserve quality (30) | 70 p | 70 p | 70 p | 100 | 100 | 100 | 85 p |
+| Transparency (15) | 70 | 70 | 70 | 100 | 100 | 100 | 85 |
+| Redemption (15) | 70 | 55 | 55 | 85 p | 85 p | 85 p | 85 |
+| Peg history (15) | 100 | 85 | 85 | 55 | 55 | 55 | 85 |
+| Issuer and regulation (10) | 50 p | 50 p | 50 p | 100 | 100 | 100 | 100 |
+| Token layer (15): T1 / T2 / T3 | 80 (80 / 100 / 100) | 75 (80 / 75 / 100) | 75 (80 / 75 / 85) | 80 (80 / 100 / 100) | 60 (60 / 100 / 85) | 60 (60 / 100 / 100) | 70 (70 p / 100 / 70) |
+| **Asset score → grade** | 74.00 → A+ | 68.75 → A- | 68.75 → A- | 88.00 → AA+ | 85.00 → AA | 85.00 → AA | 84.25 → AA |
+| **Token-layer grade** | AA- | A+ | A+ | AA- | BBB | BBB | A |
+| **Final grade** | **A+** | **A-** | **A-** | **AA-** | **BBB** | **BBB** | **A** |
+
+**(3a) Backed tokens: euro, real and gold**
+
+| Factor (weight) | EURC (Solana) | EURC (Base) | XAUT0 (HyperEVM) | XAUT0 (Solana) | BRS (Solana) |
+|---|---|---|---|---|---|
+| Reserve quality (30) | 85 p | 85 p | 90 | 90 | 85 p |
+| Transparency (15) | 85 p | 85 p | 70 | 70 | 55 |
+| Redemption (15) | 85 p | 85 p | 25 | 25 | 70 |
+| Peg history, or gold volatility (15) | 35 | 35 | 40 | 40 | 15 |
+| Issuer and regulation (10) | 100 | 100 | 50 p | 50 p | 50 p |
+| Token layer (15): T1 / T2 / T3 | 80 (80 / 100 / 100) | 60 (60 / 100 / 85) | 75 (80 / 75 / 100) | 70 (70 / 75 / 100) | 70 (70 / 100 / 100) |
+| Weighted sum | 78.25 | 75.25 | 63.50 | 62.75 | 62.00 |
+| FX adjustment against a USD loan (§2.7.9) | −10 (EUR) | −10 (EUR) | none (gold is scored by its volatility) | none | −15 (BRL) |
+| **Asset score → grade** | 68.25 → A- | 65.25 → BBB+ | 63.50 → BBB+ | 62.75 → BBB+ | 47.00 → BB |
+| **Token-layer grade** | AA- | BBB | A+ | A | A |
+| **Final grade** | **A-** | **BBB** | **BBB+** | **BBB+** | **BB** |
+
+Evidence:
+- **Tether (USDT, and USDT0, which locks USDT on Ethereum):** Q3 2026 attestation by BDO for Tether
+  International, S.A. de C.V.: total assets $191,451,091,374, liabilities $183,496,460,904, excess
+  $7,954,630,470; Treasury bills held directly and indirectly $132.4B, about 69% of assets [S40];
+  the rest of the composition not broken down here (NL36) → reserve 70 (≥ 65% cash equivalents).
+  Quarterly attestation → transparency 70. Redemption for verified customers, minimum 100,000 USD,
+  fee the greater of $1,000 or 0.1%, verification fee 150 USDT [S40] → 70; USDT0 first needs a
+  permissionless OFT transfer back to Ethereum, one band lower → 55. Peg: USDT/USD on Bitstamp, five
+  years, worst close −0.477% (2022-05-11), no close more than 1% below the peg [S47] → 100; USDT0 is
+  under 2 years old (launched in January 2025 [S38]), one band lower → 85 (its own markets not
+  measured, NL39). Licence of the Salvadoran issuing entity not confirmed (NL36) → 50.
+- **USDT0 token layer.** Operated by **Everdawn Labs Limited** (British Virgin Islands; TENET's
+  terms, effective 2025-01-14: "TENET is part of Everdawn Labs Limited") [S38]. USDT is locked in
+  the Ethereum OFT adapter `0x6C96dE32CEa08842dcc4058c14d3aaAD7Fa41dee` and minted on other chains by
+  LayerZero messages checked by three verifiers (LayerZero, TENET, Canary) [S38] → T2 75. **Who can
+  freeze:** TENET's docs say "the TENET Network supports blacklisting and freezing
+  functionalities" and that on EVM chains "the contract owner maintains an on-chain isBlocked list"
+  [S38]. On **HyperEVM** the owner and the proxy admin's owner are the **3-of-5 Safe**
+  `0xB64A89AD…Fc541` (third pass, §2.8.3) → T1 80. Audits by ChainSecurity, Guardian and Paladin
+  are published in Everdawn Labs' audit repository [S39]. On **Tempo** (read 2026-12-16, block about
+  54,144,383): the Safe `0x4DFF9b5b0143E642a3F63a5bcf2d1C328e600bf8` is **3-of-5** and holds
+  `DEFAULT_ADMIN`; the OFT `0xaf37E8B6C9ED7f6318979f56Fc287d76c30847ff` holds `ISSUER_ROLE`; the token
+  uses transfer policy 3, a **blacklist** in the TIP-403 registry whose admin is the same Safe; no
+  address holds the burn-at, burn-blocked or pause roles, and the token's whole role history from its
+  creation (block 5,253,168) has two grants only (admin to the Safe, issuer to the OFT) → T1 80. The
+  Safe can still grant `BURN_AT_ROLE`, and Tempo's protocol upgrades can add token powers (T3 85).
+- **Circle (USDC, EURC):** USDC reserves are bank deposits, overnight reverse repo on Treasuries,
+  Treasuries maturing within 3 months and the Circle Reserve Fund, a 2a-7 government money market
+  fund managed by BlackRock, held for the benefit of holders → 100. "USDC reserve holdings are fully
+  disclosed on a weekly basis" and "a Big Four accounting firm provides monthly third-party
+  assurance"; Deloitte audits Circle's financials → 100 [S42]. Redemption through Circle Mint for
+  onboarded customers at par; minimum and fee not read (NL35) → 85 p. Peg: USDC/USD on Bitstamp, worst
+  close −3.147% (2023-03-11), one close more than 1% below, recovered [S47] → 55. Issuer: Circle
+  Internet Financial, LLC (US money transmission licences) and Circle Internet Financial Europe SAS,
+  dual issuer under MiCA since 2024-07-01 [S42] → 100. Token layer: on Solana mint and freeze are
+  2-of-4 SPL multisigs (§5.4) → 80; on Base and HyperEVM the proxy admin is an externally owned
+  account (read: USDC Base admin `0x4fc7…ca44`, EURC Base `0x4fa3…91e1`, USDC HyperEVM
+  `0x178d…5080`), so one key can upgrade → 60 (NL35). **EURC:** reserves "held at regulated EEA
+  institutions", composition not read → 85 p; weekly reporting stated for USDC and EURC, monthly
+  assurance confirmed for USDC only → 85 p; peg: EURC against EUR on Kraken since 2025-09-23 (449
+  days), worst close −4.25% (2025-10-10), 7 closes more than 1% below → 55, one band lower for under
+  2 years → 35 (NL38).
+- **Paxos (USDG):** issued by Paxos Digital Singapore Pte. Ltd., "a Major Payments Institution
+  supervised by the Monetary Authority of Singapore", and by Paxos Issuance Europe under the FIN-FSA
+  "in compliance with MiCA" → 100; "fully redeemable from Paxos on a one-to-one basis" → 85; reserves
+  in bankruptcy-remote accounts, "cash, US treasuries and other assets", breakdown not read → 85 p;
+  monthly attestation reports, by KPMG LLP since 2026-02-27 (Enrome LLP before) → 85 [S43]. Peg:
+  USDG/USD on Kraken, 720 days, worst close −0.04%, no close more than 1% below (one +4.9% close on
+  2025-02-01) → 100, one band lower for under 2 years → 85 [S47]. Token layer on Robinhood Chain: the
+  token `0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168` is minted by Paxos through `SupplyControl`
+  `0xdf5FfF9cb88B3cAb50572FAE73E2EB08599D25D4` [S43] (T2 100); owner and `DEFAULT_ADMIN` is the
+  contract `0xcFA0388f5ddf905FdC08c45c716C15Dc10A14C6F`, which answers neither Safe nor SimpleMultiSig
+  threshold calls; Paxos states its roles are held by multisig contracts, and its
+  `ASSET_PROTECTION_ROLE` "can freeze and unfreeze" and wipe a frozen balance [S43] → T1 70 p (NL34);
+  the sequencer excludes transactions of sanctioned addresses [S33] → T3 70. Supply 660,768,715.06,
+  not paused (block 139,587,763).
+- **Tether Gold (XAUT0):** TG Commodities, S.A. de C.V.; the ISAE 3000 (revised) opinion at
+  30.09.2026 confirms 827,417.630 troy ounces of gold for the same number of tokens, London Good
+  Delivery bars stored in Switzerland and owned by the holders [S41] → reserve 90; quarterly
+  opinions → 70. Redemption: whole bars (up to about 430 oz) delivered in Switzerland for 25 bp plus
+  delivery costs, or sale for cash less 25 bp [S41] → 40, one band lower for the OFT step back to
+  Ethereum → 25. Gold volatility instead of a peg: PAXG-USD, 10-day ES99 12.38% (Kraken, since
+  2024-12-26) and 12.48% (Coinbase) → 40; XAUT traded within 2% of PAXG on every Kraken close (worst
+  −1.43%), so no further band down [S47]. Licence not confirmed (NL36) → 50. Token layer: on
+  HyperEVM the 3-of-5 Safe and a blocklist (T1 80), on Solana mint and freeze by a 1-of-2 SPL
+  multisig (T1 70, NL21); OFT path (T2 75).
+- **BRS (Nora):** Nora Finance Tecnologia Ltda.; "every BRS is backed by one Brazilian real in
+  sovereign and money-market instruments", reserves with Mirae Asset as custodian, "redeems 1:1 for
+  reais through PIX" through approved minters; "Fact Finance verifies the reserves independently and
+  publishes them live" [S44] → reserve 85 p, transparency 55 (real-time data, no accountant's
+  assurance), redemption 70. No usable market price history (Jupiter filled only $2k, nothing at
+  $25k, [S48]) → peg 15. BCB authorisation not confirmed (NL37) → 50. Mint `BRSxQRUa…tUo` (supply
+  1,064,339.52 at slot 482,255,841): mint authority a 1-of-2 SPL multisig `mintBG…jTs`, freeze
+  authority the plain account `AnPh3S…1Mfh` (read 2026-12-16) → T1 70.
+
+**What the grades mean for listing (eligibility of §2.7.4).**
+- **Pool markets** (A- or better): cbBTC on Solana, SOL, ETH on Base. cbBTC on Base and HYPE (BBB)
+  and XAUT0 (BBB+) are not pool collateral.
+- **Niara-direct** (BBB to AAA): all seven collateral rows. **P2P direct:** all seven, both modes.
+- **Loan currencies:** every decided currency grades BBB or better: USDT A+, USDC AA- on Solana and
+  BBB on Base and HyperEVM, USDT0 A- (HyperEVM, Tempo), USDG A. `D2` measured: USDT→USDC on Solana
+  $2.275M, USDT0 on HyperEVM $475k (HyperCore USDT0/USDC $430k within 0.15%); USDG on Robinhood and
+  USDT0 on Tempo not measured (NL34, NL39), measured before their markets open (§9.2).
+- **Fee assets:** EURC (A- on Solana, BBB on Base) stays a fee asset by LF11, but its depth is thin
+  (Solana fills at $25k, no full route at $100k; Base $234k): open as LD65. **BRS** (BB, thin) is not
+  a currency on Niara.
+- **Not rated, so not eligible:** cbBTC on Tempo (NL24); WETH on Robinhood Chain (`D2` not measured;
+  Robinhood's canonical bridge would score T2 65 until permissionless proofs are confirmed, and its
+  sequencer T3 70); Tempo's bridged USDC.e and EURC.e (F7).
+
+**Parameters of each collateral (from §2.7.5, with the stress limits).**
+
+| Collateral | Final grade | `M1` | Max LTV / LT / LB | Cushion to liquidation | Term-mode max LTV, 7 / 30 / 90 / 180 days, at the floating rate + 2 points (LD63) | Spread; Niara-direct rate today (B = 3.98720%) |
+|---|---|---|---|---|---|---|
+| cbBTC (Solana) | A- | 10.37% | 59% / 70% / 8.0% | 15.7% | 59% / 59% / 44% / 37% | 2.50%; 6.49% |
+| cbBTC (Base) | BBB | 10.37% | 50% / 62% / 10.0% | 19.4% | 50% / 50% / 43% / 36% | 3.50%; 7.49% |
+| ETH as WETH (Base) | A | 14.67% | **61%** (stress) / 72% / 7.5% | 15.3% | 61% / 54% / 34% / 26% | 2.25%; 6.24% |
+| SOL (Solana) | A- | 16.99% | **58%** (stress) / 70% / 8.0% | 17.1% | 58% / 40% / 28% / 18% | 2.50%; 6.49% |
+| HYPE as WHYPE (HyperEVM) | BBB | 15.69% | 50% / 62% / 10.0% | 19.4% | 50% / 50% / 39% / 38% | 3.50%; 7.49% |
+| XAUT0 (HyperEVM, Solana) | BBB+ | 6.30% | 55% / 67% / 9.0% | 17.9% | 55% / 55% / 55% / 55% | 3.00%; 6.99% |
+
+`M_T` per bucket (10, 33, 93 and 183 days, 99th percentile, point to point): BTC 22.47%, 33.79%,
+51.07%, 57.77%; ETH 26.96%, 40.80%, 62.04%, 70.12%; SOL 35.95%, 56.38%, 68.29%, 79.11%; HYPE 29.3%,
+42.6%, 55.2%, 55.2% (largest-fall rule); gold (PAXG) 11.6%, 13.9%, 21.4%, 21.4%. Every cushion
+exceeds that asset's 1-in-100 day.
+
+#### 2.7.8 Comparison with the founder's priors (LF30)
+
+| Asset | Prior | Result (chain) | Difference |
 |---|---|---|---|
-| P | Coinbase; backed 1:1 by BTC it holds; a proof-of-reserves page [S1], seen only through search results (NL1) | 4 (provisional, NL1) | 12 |
-| A | mint authority and freeze authority are plain accounts (`CTQE6P…`, `DSFAkP…`) | 3 | 9 |
-| L | `D2` not measured (NL8) | 3 (provisional) | 12 |
-| V | BTC-USD: σ99 = 89.0%; worst day −21.1% (2026-12-03, intraday) | 3 | 12 |
-| O | Pyth CBBTC/USD, token-specific, through the paid API on mainnet (§3.1.4); Chainlink BTC/USD on Solana as a second, underlying feed [S24] | 4 | 12 |
-| K | 3,619.83 cbBTC on Solana (about $169M at $46,577); one custodian | 3 | 6 |
-| U | crypto | 1 | 1 |
-| | **Score** | | **64 → BBB** |
+| SOL | BBB+ | **A-** (Solana) | one notch higher |
+| BTC | A | **A-** (cbBTC on Solana); **BBB** (cbBTC on Base) | one notch lower; three notches lower |
+| HYPE | BBB | **BBB** (WHYPE on HyperEVM) | same |
+| ETH | BBB | **A** (WETH on Base) | three notches higher |
 
-The grade starts at **BBB** (decided, LF13). With `D2` ≥ $2M (L = 4) the score is 68 → **A**,
-which opens its pool markets. Parameters at BBB: max LTV 50%, LT 62%, LB 10%. Stress limits (`M1` = 10.4%):
-LT ≤ 81.5%, max LTV ≤ 55.6%, not binding. At A: 62% / 72% / 7.5% (stress limits 83.4% / 64.5%, not
-binding). Term-mode max LTV at BBB with a rate of 8% (`M_T` from BTC-USD: 22.5% at 7+3 days, 33.8%
-at 30+3, 51.2% at 90+3, 57.8% at 180+3): **50% / 50% / 43% / 36%** for 7 / 30 / 90 / 180 days.
-Spread: 3.50%.
+- **SOL, one notch above the prior.** Volatility is SOL's weak factor: 5 out of 100 (ES99 48.15%,
+  drawdown 95.13%), which costs it 23.75 of 25 points. Everything else is near the top: the deepest
+  Solana market measured ($14.6M), two oracles, wrapped SOL with no keys, and stake spread so that
+  the largest vote account holds 3.97%. Scored on its asset factors alone (the token layer left out)
+  SOL is 64.22, BBB+: **the prior is what SOL is as an asset**; a native token with no keys adds the
+  notch. Its stress limits still bind: max LTV 58% instead of A-'s 59%, and term-mode LTVs of 40%,
+  28% and 18% for 30, 90 and 180 days.
+- **BTC, one notch below the prior on Solana, three on Base.** BTC with a perfect token layer scores
+  71.79, A: **the prior is what BTC is as an asset.** The difference is the token. cbBTC on Solana has
+  plain-key mint and freeze authorities and one custodian (token layer 70), which costs 4.5 points:
+  67.29, A-. On Base one externally owned account can upgrade the cbBTC contract (T1 60): its asset
+  score is still 69.79 (A-), but the token-layer grade, BBB, is the ceiling. A native BTC or a
+  wrapper with no single upgrade key would be A on either chain.
+- **HYPE, as the prior.** 59.42, BBB. Its weak points are history (2.03 years: −10 on volatility,
+  maturity 40), the Hyper Foundation's 47.73% of stake and one client (network 53.3) and two oracles
+  that both lean on Hyperliquid's market (80). Its strong points are an immutable WHYPE with no keys
+  (token layer 100) and $5.26M of depth with HyperCore.
+- **ETH on Base, three notches above the prior.** ETH's volatility scores 25, worse than BTC's (ES99
+  33.31%, drawdown 75.84%), and that is all of its weakness: on Base ETH has the deepest market
+  measured on any chain ($15.4M), two token-specific oracles, full maturity and a token layer of 85.
+  Volatility weighs 25% in methodology 3b; for ETH to grade BBB (58 to 62) its other factors would
+  have to average about 70 instead of 89.9. If the founder wants volatility to weigh more, that is a
+  change of the weights (LF33), which would move every crypto grade, not ETH's alone. ETH's stress
+  limit binds (max LTV 61%), and its term-mode LTVs fall fast (34% at 90 days, 26% at 180).
 
-**SOL.**
+**What Base's canonical bridge adds to ETH (LF30).** ETH on Base is a claim on ETH locked in Base's
+bridge contracts on Ethereum, not ETH itself:
+1. **A withdrawal takes days.** A withdrawal to Ethereum is proven against a dispute game and
+   finalized after its window: since the Beryl upgrade 5 days for a single-proof game, or 1 day on
+   the dual-proof path (a TEE proof and a ZK proof for the same proposal), plus a proof maturity
+   delay of 1 day on Base Mainnet [S50]. Liquidations do not wait for it: they sell WETH on Base,
+   which is why `D2` is measured on Base, not on Ethereum.
+2. **The bridge's code and proofs become part of the collateral.** Base states it launched
+   permissionless fault proofs in October 2024, decentralized control of contract upgrades through a
+   Security Council in April 2025, and reached Stage 1; its Azul upgrade makes ZK proofs a
+   permissionless backstop [S50]. A bug in the bridge or the proof system, or an upgrade passed by
+   the upgrade keys, could leave ETH on Base without its backing on Ethereum. Scored as T2 85, not
+   100 (Security Council membership not read, NL41).
+3. **One sequencer.** Coinbase's sequencer orders Base's transactions; deposits from Ethereum can
+   force inclusion. Scored as T3 85, and the Base sequencer check of §3.2 rule 9 applies.
+4. **No extra key over the token.** The WETH predeploy has no admin (T1 90: ETH on Base comes only
+   from bridge deposits).
 
-| Factor | Evidence | Score | Weighted |
-|---|---|---|---|
-| P | native asset, no issuer | 5 | 15 |
-| A | wrapped SOL mint: no mint authority, no freeze authority | 5 | 15 |
-| L | `D2` not measured (NL8) | 4 (provisional) | 16 |
-| V | SOL-USD: σ99 = 239.9%; worst day −50.3% (2022-11-08, intraday) | 1 | 4 |
-| O | Pyth SOL/USD (sponsored on Solana) and Chainlink SOL/USD on Solana | 5 | 15 |
-| K | native, deep float, no custodian | 5 | 10 |
-| U | crypto | 1 | 1 |
-| | **Score** | | **76 → AA** |
+#### 2.7.9 Methodology (1): fixed income (LF32, LF33)
 
-The second pass capped SOL at A for its volatility (V ≤ 1); without caps (LF18, LD49) the score
-gives **AA**. Volatility still acts through the score (V = 1) and the stress limits. The grade
-depends on the missing measurement: with L = 3 the score is 72 → A. Parameters at AA: LT 77%, LB
-6.0%; stress limits (`M1` = 17.0%): LT ≤ (1 − 0.170) / 1.06 = 78.3% (not binding), max LTV ≤ 77% ×
-0.830 = 63.9% → **63%** (was 59% at A). Term-mode max LTV with a rate of 7% (`M_T`: 36.0%, 56.9%,
-68.3%, 79.1%): **60% / 40% / 29% / 19%** for 7 / 30 / 90 / 180 days. Spread: 1.50% (was 2.25%).
+For Niara-issued and partner-issued bonds, notes, bills and funds holding them (Exchange
+FixedIncome and Credit tokens).
 
-**A model Niara fixed-income token** (a model, not a product): an open Exchange FixedIncome token,
-one token = one share of a vehicle holding US Treasury bills of up to 3 months; the issuer passed
-Niara's KYB and has a Register record; an independent administrator computes the NAV daily and the
-issuer posts it on-chain; any holder can redeem at NAV, T+1, in USDC, without a gate; minting by the
-issuer's 2-of-3 multisig; no freeze authority (§2.4); no third-party feed yet.
-
-| Factor | Score | Weighted (fixed-income weights) |
+| Factor | Weight | Metric and bands (proposal, LD53) |
 |---|---|---|
-| P (KYB, Register record, monthly custodian statements) | 4 | 8 |
-| A (no freeze; 2-of-3 mint multisig) | 4 | 8 |
-| L (redemption T+1, any holder) | 4 | 8 |
-| V (NAV of 3-month bills: σ99 below 1%) | 5 | 10 |
-| O (administrator NAV posted by the issuer) | 2 | 4 |
-| K (one issuer; caps ≤ 10% of the issue) | 3 | 3 |
-| U (USD) | 5 | 5 |
-| I (Treasury bills through a vehicle) | 4 | 12 |
-| M (≤ 3 months) | 5 | 5 |
-| R (T+1 at NAV, any holder) | 4 | 8 |
-| N (independent administrator, daily, posted by the issuer) | 4 | 8 |
-| **Score** | | **79 → AA** |
+| **Issuer credit** | 30 | 70% issuer metrics + 30% country score, with the concentration limit (§2.7.11). Issuer metrics of a corporate = the average of four sub-scores: **leverage** (net debt / EBITDA: ≤ 1.0× 100, ≤ 2.0× 85, ≤ 3.0× 70, ≤ 4.0× 55, ≤ 5.0× 40, ≤ 6.0× 25, worse or EBITDA ≤ 0: 10); **interest cover** (EBITDA / interest: ≥ 8× 100, ≥ 5× 85, ≥ 3× 70, ≥ 2× 55, ≥ 1.5× 40, ≥ 1× 25, less 10); **size** (annual revenue in USD: ≥ $1B 100, ≥ $250M 85, ≥ $50M 70, ≥ $10M 55, ≥ $2M 40, less 25); **record** (audited statements for 3 years or more and no default in 5 years 100; audited for 1 to 2 years 70; unaudited, with Niara KYB and filed statements 50; first issuance with under a year of statements 25; a default in 5 years 10). For a government issuer, issuer metrics = its sovereign score (§2.7.11). A default → D. |
+| **Structure and security** | 15 | 100: a direct claim on a sovereign, or a bankruptcy-remote vehicle holding only the eligible assets with an independent custodian; 85: senior secured, collateral in a separate vehicle or under fiduciary ownership, coverage ≥ 120%; 70: senior secured with coverage of 100–120%, or guaranteed by an entity whose issuer credit is ≥ 70; 55: senior unsecured; 35: subordinated; 15: perpetual, or interest payable in kind at the issuer's option |
+| **Duration and rate risk** | 10 | modified duration (for a floating-rate note, the time to the next reset): ≤ 3 months 100; ≤ 1 year 85; ≤ 2 years 70; ≤ 3 years 60; ≤ 5 years 45; ≤ 7 years 30; ≤ 10 years 20; longer or perpetual 10. A loan's maturity plus grace must end at least 7 days before the token's maturity or redemption date (third pass rule, kept) |
+| **Liquidity and redemption** | 15 | **Government bonds redeem D+0 (LF32):** any holder at par or NAV the same day 100; D+1 90. **A corporate bond with an automatic buyback clause set at issuance** (the issuer buys back on request at a stated price within 5 business days): with a funded buyback reserve of at least 10% of the issue 80, unfunded 70. **A corporate bond without that clause needs the Exchange's secondary market (LF32, §12 X1)** and scores its `D2` there: ≥ $2M 75; ≥ $500k 60; ≥ $100k 45; ≥ $20k 30; less, or no secondary market yet, 10. Suspended redemption → D |
+| **Pricing and NAV** | 10 | 100: two independent third-party price feeds on the chain; 85: an independent administrator's daily NAV delivered by a third-party feed; 70: an independent administrator's daily NAV posted by the issuer; 55: the issuer's daily NAV checked monthly by an independent party; 40: the Exchange's on-chain TWAP with at least 30 days of valid windows (§3.1.5); 20: the issuer's own price, or a shorter TWAP history; 0: none |
+| **Token layer** | 20 | §2.7.3 |
+| **FX adjustment** | points | when the bond's currency is not the loan's (proposal, LD56): by the pair's 10-day 99% expected shortfall over 5 years: ≤ 2% → −3; ≤ 4% → −6; ≤ 6% → −10; ≤ 10% → −15; ≤ 15% → −20; more → −30. Today (FRED, 2021-12 to 2026-12 [S47]): **EUR/USD 4.18% → −10**; **BRL/USD 8.04% → −15** (drawdowns 16.29% and 25.56%). Gold tokens take none: their volatility is already their peg factor (§2.7.12) |
 
-The second pass capped it at A (NAV-only price); without caps it is **AA**. Parameters at AA: 70% /
-77% / 6.0%; the stress limits do not bind (the NAV barely moves), so here the grade, not
-volatility, sets the numbers: the risk left is operational. Price: the lower of the NAV and the
-Exchange's 24-hour TWAP, with new risk paused when they differ by more than 2% (§3.1.5). A
-third-party NAV feed, like the ones Pyth sponsors for tokenized T-bill funds [S15], would give O = 5
-and a score of 85: **AAA**. Spread at AA: 1.50%.
+**Why the secondary market matters (LF32).** A corporate bond with no buyback clause can be turned
+into dollars before maturity only by selling it. Until the Exchange runs a secondary market for
+fixed income (§12, X1), such a bond scores 10 on liquidity and at most 20 on pricing, which keeps it
+out of every venue (model FI-2, §2.7.13). A government bond that redeems D+0 needs no market to be
+liquid.
 
-**A model Niara equity token** (a model): an open Exchange Equity token of an SME; the issuer
-passed KYB, has audited annual statements and a Register record; it has traded only on the Niara
-Exchange, for 6 months; `D2` = $25k; no third-party feed; the top 10 holders hold 70%.
+#### 2.7.10 Methodology (2): variable income (LF33)
 
-| Factor | Score | Weighted |
+For equity tokens (Exchange Equity tokens, and partners' equity tokens).
+
+| Factor | Weight | Metric and bands (proposal, LD53) |
 |---|---|---|
-| P (KYB, Register record, audited statements) | 4 | 12 |
-| A (no freeze; minting within the Register's supply) | 4 | 12 |
-| L (`D2` $25k) | 1 | 4 |
-| V (less than a year of history) | 1 | 4 |
-| O (Exchange TWAP only) | 1 | 3 |
-| K (top 10 hold 70%) | 1 | 2 |
-| U (equity) | 1 | 1 |
-| **Score** | | **38 → B: not eligible** |
+| **Issuer fundamentals** | 25 | 70% issuer metrics + 30% country score, with the concentration limit (§2.7.11). Issuer metrics = the average of: leverage and size as in §2.7.9; **profitability** (positive net income in each of the last 3 years 100; 2 of 3 → 70; 1 of 3 → 45; none → 20); record as in §2.7.9 |
+| **Stressed volatility** | 20 | the average of the 10-day ES99 band and the maximum drawdown band of §2.7.12 (3b), from the token's USD price (so currency risk is inside it). Under 3 years of own history: −10. **No history, or under 1 year:** a peer proxy (an index or listed peers of the same sector and country, named in the report) with −15 |
+| **Liquidity** | 20 | `D2` bands of §2.7.12 (3b), on the Exchange and any DEX on that chain |
+| **Price quality** | 10 | the oracle bands of §2.7.12 (3b); an Exchange TWAP alone scores 20 |
+| **Concentration** | 10 | the top 10 holders' share of the float (leaving out the Exchange's and the lending program's escrows): ≤ 30% 100; ≤ 50% 80; ≤ 70% 55; ≤ 85% 30; more 10 |
+| **Token layer** | 15 | §2.7.3; transfer restrictions (closed tokens, D5) score in T3 |
 
-Its own score keeps it out; no cap is involved (LF18). After 12 months of trading with `D2` ≥
-$100k (L = 2) and a stressed volatility of V = 2, the score is 46 → **BB**: term mode only (P2P
-direct or Niara-direct), penalty 12.5%, term-mode LTV by the formula with its own `M_T` and at most
-35%, debt ceiling the lower of $0.5M and a third of its TWAP manipulation cost. If it then gained
-`D2` ≥ $500k (L = 3) and a third-party feed (O = 4), the score would be 59 → **BBB**, which the
-second pass's TWAP cap would have blocked.
+#### 2.7.11 Country risk (inside issuer credit and issuer fundamentals; LF33, LD55)
 
-**cbBTC on Base** (provisional; read on Base on 2026-12-16, §2.8.2). A FiatToken-style upgradeable
-proxy; its owner, master minter, pauser, blacklister and proxy admin are each an externally owned
-account (no code), so one key can upgrade the contract.
+**Method (decided, LF33).**
+1. **Country score** = `Σ (share of the issuer's revenue in country c × sovereign score of c)`.
+2. **Sovereign score** = the average, over S&P, Moody's and Fitch where each rates the country, of
+   the score of its long-term **foreign-currency** rating. Each rating maps to the middle of
+   Niara's band for the same notch (proposal, LD55): AAA/Aaa 95; AA+/Aa1 88; AA/Aa2 84; AA-/Aa3 80;
+   A+/A1 76; A/A2 72; A-/A3 68; BBB+/Baa1 64; BBB/Baa2 60; BBB-/Baa3 56; BB+/Ba1 52; BB/Ba2 48;
+   BB-/Ba3 44; B+/B1 40; B/B2 36; B-/B3 32; CCC+/Caa1 25; CCC/Caa2 20; CCC-/Caa3 15; CC/Ca 10; C 5;
+   SD/D 0.
+3. **Factor** = 70% × issuer metrics + 30% × country score.
+4. **Concentration limit:** if one country has more than 50% of revenue, the factor is at most that
+   country's sovereign score + 10.
 
-| Factor | Evidence | Score | Weighted |
-|---|---|---|---|
-| P | as on Solana (NL1) | 4 (provisional) | 12 |
-| A | blacklist and pause by plain keys; upgradeable by one key | 2 | 6 |
-| L | `D2` not measured (NL8); 48,964.53 cbBTC on Base | 3 (provisional) | 12 |
-| V | as BTC-USD | 3 | 12 |
-| O | Chainlink cbBTC/USD on Base (1,200 s / 0.3%) and Pyth CBBTC/USD: two token-specific feeds | 5 | 15 |
-| K | one custodian | 3 | 6 |
-| U | crypto | 1 | 1 |
-| | **Score** | | **64 → BBB** |
+**Ratings used (not confirmed from the agencies' own pages, NL30).** Brazil: S&P BB, Moody's Ba1,
+Fitch BB, all stable → (48 + 52 + 48) / 3 = **49.33**. United States: S&P AA+, Moody's Aa1, Fitch
+AA+ → **88**. The Tesouro Nacional's page names S&P, Fitch and Moody's as the agencies Brazil has
+contracts with [S45]; its ratings table did not load for our reader, and the agencies' sites refused
+it, so these values come from press reports and must be confirmed before use.
 
-Same grade and parameters as on Solana (BBB: 50% / 62% / 10%); with `D2` ≥ $2M, 68 → A.
+**Worked example 1: an SME with all its revenue in Brazil.** Issuer metrics 70 (leverage 2.5× → 70,
+interest cover 3.5× → 70, revenue $60M → 70, audited for 2 years → 70).
+- Country score = 100% × 49.33 = 49.33.
+- Factor = 0.7 × 70 + 0.3 × 49.33 = 49.00 + 14.80 = 63.80.
+- Brazil has more than 50% of revenue, so the factor is at most 49.33 + 10 = 59.33.
+- **Issuer credit = 59.33.** The same SME with issuer metrics of 90 would compute 77.80 and still be
+  held at **59.33**: a company with all its revenue in one country is not rated far above that
+  country.
 
-**HYPE on HyperEVM, held as WHYPE** (provisional). Price history from Hyperliquid's own daily
-candles, 2024-12-05 to 2026-12-14 [S32] (Coinbase lists HYPE-USD only since 2026-02-05, too short
-[S29]).
+**Worked example 2: a company with 60% of revenue in the United States and 40% in Brazil.** Issuer
+metrics 70.
+- Country score = 0.6 × 88 + 0.4 × 49.33 = 52.80 + 19.73 = 72.53.
+- Factor = 0.7 × 70 + 0.3 × 72.53 = 49.00 + 21.76 = 70.76.
+- The United States has more than 50%; its limit, 88 + 10 = 98, does not bind.
+- **Issuer credit = 70.76**, 11.43 points above the Brazil-only SME with the same metrics.
 
-| Factor | Evidence | Score | Weighted |
-|---|---|---|---|
-| P | native token of the Hyperliquid L1 | 5 | 15 |
-| A | WHYPE at `0x5555…5555` is a canonical, immutable system contract with WETH's code [S32]; no mint or freeze key | 5 | 15 |
-| L | `D2` not measured (NL8); 2,930,864.78 WHYPE on HyperEVM | 3 (provisional) | 12 |
-| V | σ99 = 165.2%; worst day −27.7% (2025-10-10, intraday) | 1 | 4 |
-| O | Pyth HYPE/USD (paid API) and Chainlink HYPE/USD on HyperEVM (24 h / 0.5%); both lean on Hyperliquid's own market, whose oracle leaves out external venues for HYPE [S32] | 4 | 12 |
-| K | price discovery concentrated on one venue and one validator set | 4 | 8 |
-| U | crypto | 1 | 1 |
-| | **Score** | | **67 → A** (63 → BBB with L = 2) |
+#### 2.7.12 Methodology (3): currencies and commodities (LF27, LF33)
 
-Parameters at A: LT 72%, LB 7.5%; stress limits (`M1` = 15.7%): LT ≤ 78.4% (not binding), max LTV
-≤ 72% × 0.843 = 60.7% → **60%**. Term-mode max LTV at 7% (`M_T`: 29.3%, 42.6%, 55.2%, and 55.2%
-for 180 days by the largest-fall rule, the measured 48.3% being lower): **60% / 53% / 40% / 40%**
-for 7 / 30 / 90 / 180 days. Spread: 2.25%. Under two years of history: reviewed monthly.
+**(3a) Backed tokens.** For stablecoins and gold tokens. Proposal (LD53):
 
-**XAUT0 on HyperEVM and on Solana** (provisional). Gold volatility from PAXG-USD on Coinbase,
-2025-05-08 to 2026-12-15, as a proxy (Coinbase has no XAUT pair [S29]; Hyperliquid's PAXG candles
-give the same σ99).
+| Factor | Weight | Bands |
+|---|---|---|
+| **Reserve quality** | 30 | 100: only cash, Treasury bills of 3 months or less, overnight Treasury repo and government money market funds, segregated for holders; 85: at least 90% of those; 70: at least 65%; 55: at least 50%; 40: less; gold: allocated LBMA Good Delivery gold in a named vault, matched to supply by an assurance report, 90 |
+| **Transparency** | 15 | 100: weekly reserve disclosure, monthly assurance by an accounting firm, and the issuer's audited financial statements; 85: monthly assurance; 70: quarterly assurance (ISAE 3000 or AICPA attestation); 55: real-time third-party data, without an accountant's assurance; 35: the issuer's own figures; 0: none |
+| **Redemption** | 15 | 100: any holder, at par, the same day, no fee and no minimum above $1,000; 85: onboarded holders, at par, D+0 or D+1, fee ≤ 0.1%; 70: a minimum of $100,000 or more, a fee above 0.1%, or only through approved intermediaries; 55: a 70 case that a holder on this chain reaches only after a second step (below); 40: physical delivery in whole units only, or a cash sale at a spread of 0.25% or more; 25: gated or at the issuer's discretion, or a 40 case behind a second step; 0: suspended → D. **One band lower** when a holder on this chain must first move the token to another chain (an OFT transfer back to the issuer's chain) |
+| **Peg history** | 15 | daily closes against the reference (the currency, or for EURC the euro), 5 years, on a venue with a median daily volume of at least $100k: 100: worst close ≥ −0.5% and no close more than 1% below; 85: worst ≥ −1%; 70: worst ≥ −3% and at most 3 closes more than 1% below; 55: worst ≥ −5% and at most 10; 35: worst ≥ −10%, or more than 10; 15: worse but recovered within 30 days, or no usable history; 0: not recovered. Under 2 years of history: one band lower |
+| **Gold volatility** (gold tokens, instead of the peg) | 15 | 10-day ES99 of gold in USD: ≤ 3% 100; ≤ 5% 85; ≤ 8% 70; ≤ 12% 55; ≤ 16% 40; ≤ 20% 25; more 10. One band lower if the token's daily close was ever more than 2% from spot gold (or a gold-token benchmark) |
+| **Issuer and regulation** | 10 | 100: a stablecoin or e-money licence covering the token (a US trust charter or federal stablecoin licence, MiCA e-money token, MAS); 85: money transmission or major payment institution licences; 70: registered with a digital-asset regulator elsewhere; 50: identified issuer, licence not confirmed; 25: no reports; 0: unknown → not eligible |
+| **Token layer** | 15 | §2.7.3 |
+| **FX adjustment** | points | as §2.7.9, when the token's currency is not the loan's (proposal, LD56) |
 
-| Factor | Evidence | HyperEVM | Solana |
-|---|---|---|---|
-| P | Tether's XAUT locked in the Ethereum OFT adapter; Tether's reserve reports not read here (NL29) | 4 (provisional) → 12 | 4 → 12 |
-| A | HyperEVM: upgradeable proxy, admin and owner a **3-of-5 Safe**, a blocklist (`isBlocked`), mint by LayerZero messages; Solana: mint and freeze by an SPL multisig **1-of-2** | 3 → 9 | 2 → 6 |
-| L | `D2` not measured; 3,902.75 XAUT0 on HyperEVM, 2,327.31 on Solana | 2 (provisional) → 8 | 2 → 8 |
-| V | PAXG-USD: σ99 = 60.3%; worst day −13.3% (2026-01-30, intraday) | 3 → 12 | 3 → 12 |
-| O | HyperEVM: Chainlink XAUT/USD (24 h / 0.5%) and Pyth XAUT/USD; Solana: Pyth XAUT/USD and XAU/USD only | 5 → 15 | 4 → 12 |
-| K | one custodian, small float | 3 → 6 | 3 → 6 |
-| U | gold | 2 → 2 | 2 → 2 |
-| **Score** | | **64 → BBB** | **58 → BBB** |
+**Which stablecoins Niara accepts (LF27).** Dollar- and gold-backed stablecoins that have liquidity:
+in this design, a grade of BBB- or better and `D2` ≥ $250k on that chain (LD60). The decided
+currencies (USDT, USDC, USDT0, USDG) and fee assets (LF11, LF19) stay; any new one passes this test
+first.
 
-Parameters at BBB: 50% / 62% / 10%; stress limits (`M1` = 6.3%) do not bind. Term-mode max LTV at
-8% (`M_T`: 11.6%, 13.9%, 21.4%, 21.4%): **50%** for every bucket. Spread: 3.50%.
+**(3b) Crypto-native.** Proposal (LD53):
+
+| Factor | Weight | Bands |
+|---|---|---|
+| **Stressed volatility** | 25 | the average of two bands from 5 years of daily closes (or since launch): **10-day ES99**: ≤ 5% 100; ≤ 10% 85; ≤ 15% 70; ≤ 20% 60; ≤ 25% 50; ≤ 30% 40; ≤ 40% 25; ≤ 50% 10; more 0. **Maximum drawdown**: ≤ 10% 100; ≤ 20% 85; ≤ 35% 70; ≤ 50% 55; ≤ 65% 40; ≤ 80% 25; ≤ 90% 10; more 0. Under 3 years of history −10; under 1 year, a peer proxy −15 |
+| **Market liquidity** | 20 | `D2` = the USD amount sold within 2% price impact on that chain (DEX routes, the Niara Exchange book and, for HYPE, HyperCore's spot book), the median of 30 daily measurements: ≥ $10M 100; ≥ $5M 90; ≥ $2M 80; ≥ $1M 70; ≥ $500k 60; ≥ $250k 50; ≥ $100k 40; ≥ $20k 20; less 0 |
+| **Network security and decentralization** | 20 | the average of **N1** halts of block production in 3 years (none 100; 1 → 70; 2 to 3 → 40; more 10), **N2** the largest entity's share of blocks or stake (< 10% 100; < 20% 80; < 33% 60; < 50% 30; more 0) and **N3** clients (two or more, none above 66%: 100; one dominant: 60; one only: 30) |
+| **Maturity and adoption** | 10 | 100: 10 years or more and ≥ $100B market value; 80: 5 years and ≥ $25B; 60: 3 years and ≥ $5B; 40: 1 year and ≥ $1B; 20: otherwise |
+| **Oracle** | 10 | 100: token-specific feeds from two independent providers on that chain; 80: a token-specific feed plus an underlying-asset feed, or two providers that both price from one venue; 60: an underlying-asset feed only; 40: an independent administrator's NAV; 20: the issuer's NAV or an Exchange TWAP only; 0: none |
+| **Token layer** | 15 | §2.7.3 |
+
+**(3c) Tokenized commodities.** Proposal (LD53); no commodity token is listed today, so §2.7.13
+gives models only.
+
+| Factor | Weight | Bands |
+|---|---|---|
+| **Title and custody of the physical** | 25 | 100: warehouse receipts registered with a licensed registry, a certified warehouse, insurance for the full value and a monthly independent physical audit; 80: certified warehouse, insurance and a quarterly audit; 60: certified warehouse, insurance and a yearly audit (or animals individually registered on an identified farm, insured, audited quarterly); 40: uncertified storage, insured; 20: no insurance or audit; 0: no evidence of title → not eligible |
+| **Price reference and oracle** | 20 | 100: an exchange futures or spot index with a daily settlement, delivered by two third-party feeds, and the basis to the physical location measured at ≤ 5% (99th percentile); 80: one third-party feed, basis ≤ 10%; 60: a daily reference posted by Niara's keeper (as the benchmark, §5.1), basis measured; 40: a monthly reference, or basis not measured; 20: the issuer's own price; 0: none |
+| **Stressed volatility with seasonality** | 20 | the 3b volatility average, from the reference price (10-day ES99 from monthly data scaled by √(10/21)), minus a seasonality charge by the average seasonal swing: ≤ 3% → 0; ≤ 6% → −5; ≤ 10% → −10; more → −15 |
+| **Liquidity and redemption** | 15 | 100: physical delivery or cash settlement at the reference on demand within D+2, any holder; 80: within D+5; 60: monthly windows; 40: only in large lots or at harvest or maturity windows; 20: none, but an Exchange market with `D2` ≥ $100k; 0: none |
+| **Perishability, storage and biological risk** | 10 | 100: none (precious metals); 90: non-perishable bulk with handling losses (iron ore, base metals); 60: storable crops in certified storage up to 12 months (corn, soy, coffee, sugar); 40: cold-chain goods (frozen meat); 25: live animals (disease, mortality, weight); 10: fresh produce |
+| **Token layer** | 10 | §2.7.3 |
+
+Commodity tokens are traded under the Exchange's currencies area (§12, X2), which gives them the
+`D2` and the TWAP the methodology reads.
+
+#### 2.7.13 Model examples: fixed income, variable income, commodities
+
+Models, not products: their inputs are stated, not measured, except where a source is cited.
+
+**Fixed income.**
+
+| Model | Issuer credit (30) | Structure (15) | Duration (10) | Liquidity and redemption (15) | Pricing (10) | Token layer (20) | FX | Score → asset grade | Final |
+|---|---|---|---|---|---|---|---|---|---|
+| **FI-1** US Treasury bills ≤ 3 months in a bankruptcy-remote vehicle; redeems D+0 (LF32); administrator NAV posted by the issuer; Solana, no freeze, mint by a 2-of-3 multisig | 88 (US) | 100 | 100 | 100 | 70 | 80 | — | 89.40 → AA+ | **AA-** (token layer 80) |
+| FI-1 with minting only by program rules (T1 90) | 88 | 100 | 100 | 100 | 70 | 90 | — | 91.40 → AAA | **AAA** |
+| **FI-2** the Brazil-only SME of §2.7.11, a BRL bond, 2 years, senior unsecured, no buyback clause, no secondary market yet | 59.33 | 55 | 70 | 10 | 20 | 80 | −15 | 37.55 → B | **B: not eligible** |
+| FI-2 with a funded buyback clause and 30 days of Exchange TWAP | 59.33 | 55 | 70 | 80 | 40 | 80 | −15 | 50.05 → BB+ | **BB+** (P2P term mode) |
+| FI-2 in USD instead of BRL | 59.33 | 55 | 70 | 80 | 40 | 80 | — | 65.05 → BBB+ | **BBB+** |
+| **FI-3** the 60% US / 40% Brazil company, a USD bond, otherwise as the line above | 70.76 | 55 | 70 | 80 | 40 | 80 | — | 68.48 → A- | **A-** |
+
+FI-1 shows the token-layer ceiling at work: the asset is AA+, but a 2-of-3 mint multisig makes the
+token AA-. FI-2 shows LF32: without a buyback clause and without the Exchange's secondary market the
+bond is not collateral at all.
+
+**Variable income: the third pass's model SME equity token** (Brazil-only issuer with the metrics
+above, 6 months of trading on the Niara Exchange only, `D2` $25k, no third-party feed, top 10
+holders 70%, Solana, no freeze). Issuer fundamentals 59.33 (the Brazil limit); stressed volatility
+30 (a peer proxy with a 10-day ES99 of 25% → 50 and a drawdown of 55% → 40, model inputs, minus 15);
+liquidity 20; price quality 20; concentration 55; token layer 80 → **44.33, BB-: not eligible**.
+After 12 months of its own history (−10 instead of −15), `D2` ≥ $100k and 30 days of valid TWAP
+(price 40): 51.33, **BB+** (P2P term mode). With `D2` ≥ $500k, a third-party feed (80) and the top
+10 down to 50%: 61.83, **BBB**.
+
+**Tokenized commodities** (prices: IMF primary commodity prices, monthly, via FRED [S47]).
+
+| Model | Title and custody (25) | Price reference (20) | Volatility with seasonality (20) | Liquidity and redemption (15) | Perishability (10) | Token layer (10) | Score → grade |
+|---|---|---|---|---|---|---|---|
+| **Corn**, warehouse receipts in a certified silo, delivery or cash within D+5 | 80 | 60 | 45: ES99 10-day 12.96% → 70, drawdown 56.76% → 40, seasonal swing 9.05% (high June, low August) → −10 | 80 | 60 | 80 | **67.00 → A-** |
+| **Iron ore**, bonded port stockpile, delivery only in cargo lots | 80 | 60 | 27.5: 18.71% → 60, 78.16% → 25, swing 13.01% → −15 | 40 | 90 | 80 | **60.50 → BBB** |
+| **Cattle**, registered animals on an identified farm, monthly cash windows (beef prices as the proxy) | 60 | 60 | 65: 8.54% → 85, 41.58% → 55, swing 4.33% → −5 | 60 | 25 | 80 | **59.50 → BBB** |
+
+Corn reaches A- only because its title, redemption and storage inputs are the best a well-built
+product could show; each is a document to check at listing, and the IMF's monthly series is a
+proxy for the exchange reference the product would use (NL42).
+
+#### 2.7.14 Calibration plan (proposal, LD64)
+
+**Before mainnet: back-test.**
+1. **The parameters of each grade against history.** For each rated collateral, open a simulated
+   position at the grade's max LTV on every day of the price history (5 years, or since launch),
+   liquidate it at the threshold with the day's intraday low and the slippage that the measured
+   `D2` implies, and record bad debt. Pass: no bad debt on the 1-in-100 day for every grade from
+   BBB- up; for term mode, no shortfall at the 99th percentile of each bucket. A failing grade gets
+   lower LTVs or thresholds before devnet parameters are set (§9.1 Economics).
+2. **The methodology against known events.** Score each rated token as of the day before past
+   stress events, with the data available then: USDC before 2023-03-11, USDT before 2022-05-11, SOL
+   before 2022-11-09, BTC before 2022-06 and 2022-11, gold before 2026-01-30. Pass: the grade at the
+   time gave parameters that a position at max LTV survived, or the weak factor that the event hit
+   was already scored low. Every failure is written up with the band that changes and why.
+3. **`D2` for 30 days** on every chain before the liquidity factor stops being provisional (NL33).
+
+**After launch.**
+- **Quarterly review:** recompute every factor; compare realised drawdowns, liquidation outcomes,
+  slippage and bad debt with what each grade assumed; publish a calibration report in the Register
+  (inputs, scripts and hashes). Changes to bands, weights or parameters go through the parameter
+  timelock (loosening) or apply at once (tightening, §2.7.6).
+- **Yearly:** a second reviewer, outside the team that scores, reviews the bands and weights.
+- **Any time:** an event review (§2.7.6) that shows a band misjudged a risk opens a methodology
+  change.
 
 ### 2.8 Assets per chain: collateral, loan currencies, fee assets (LF19, LF21; LD36, LD40, LD41)
 
 **Rules.** (1) Official only: the issuer's own contract, or its official infrastructure (F7, LF19);
-no third-party bridged copy. (2) Collateral and loan on the same chain (§1.6.4). (3) Where a testnet
-has no official deployment, a **Niara TEST token**, never presented as real (§2.8.6).
+no third-party bridged copy (ETH on Base arrives through Base's own canonical bridge, LF30). (2)
+Collateral and loan always on the same chain (§1.6.4, LF23). (3) Where a testnet has no official
+deployment, a **Niara TEST token**, never presented as real (§2.8.6). (4) The issuer of every token
+is shown wherever the token appears (LF31, §8.5). (5) A token is collateral or a currency only with
+a grade (§2.7.7).
 
 Addresses come from the issuer's official list (cited); supplies and authorities were read by us
 on-chain on 2026-12-16 (blocks in Appendix B). "EOA" = an externally owned account (a plain key).
@@ -1026,14 +1374,16 @@ on-chain on 2026-12-16 (blocks in Appendix B). "EOA" = an externally owned accou
 
 | Asset | Solana | Base | Robinhood Chain | HyperEVM | Tempo |
 |---|---|---|---|---|---|
-| **USDT** | loan, fee (first priority) | none: Tether does not issue on Base, no USDT0 | none | **USDT0**: loan and fee if LD40 accepts it | **USDT0**: loan and fee if LD40 accepts it |
+| **USDT** | loan, fee (first priority) | none: Tether does not issue on Base, no USDT0 | none | **USDT0**: loan and fee (LF26) | **USDT0**: loan and fee (LF26) |
+| **USDG** | not used | not used | **loan, fee** (LF25) | not used | not used |
 | **USDC** | loan, fee | loan, fee | none (not on Circle's list) | loan, fee | none: only USDC.e, bridged by Stargate |
 | **EURC** | fee | fee | none (not on Circle's list) | none | none: only EURC.e, bridged by Stargate |
 | **BTC** | cbBTC: collateral, fee | cbBTC: collateral, fee | none found (NL26) | none official | cbBTC listed by Tempo, issuer not confirmed: not accepted (NL24) |
+| **ETH** | none | **WETH** (ETH through Base's canonical bridge): collateral (LF30) | WETH: not rated (`D2` not measured) | none | none |
 | **SOL** | collateral, fee | none | none | none | none |
 | **HYPE** | none | none | none | **WHYPE**: collateral, fee | none |
 | **XAUT** | **XAUT0**: collateral, fee | none | none | **XAUT0**: collateral, fee | none |
-| **Niara tokens** | collateral | collateral | collateral, but no loan currency | collateral | collateral |
+| **Niara tokens** | collateral | collateral | collateral | collateral | collateral |
 
 A Chainlink price feed on a chain does not mean the token is there officially: Chainlink lists
 HYPE/USD and SOL/USD on Base and CBBTC/USD on Robinhood and Tempo [S30], which are prices, not
@@ -1043,18 +1393,27 @@ tokens.
 
 | Asset | Contract (source) | Dec. | Supply (read) | Authorities (read) | Base Sepolia |
 |---|---|---|---|---|---|
-| USDC | `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` (Circle [S27]) | 6 | 4,131,290,422.92 | upgradeable FiatToken; pauser and blacklister are EOAs | Circle's USDC `0x036CbD53842c5426634e7929541eC2318f3dCF7e` [S27] |
-| EURC | `0x60a3E35Cc302bFA44Cb288Bc5a4F316Fdb1adb42` (Circle [S27]) | 6 | 46,444,852.70 | upgradeable FiatToken; blacklister an EOA | Circle's EURC `0x808456652fdb597867f38412077A9182bf77359F` [S27] |
+| USDC | `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` (Circle [S27]) | 6 | 4,131,290,422.92 | upgradeable FiatToken; pauser and blacklister are EOAs; proxy admin an EOA, `0x4fc7…ca44` (read 2026-12-16, block 71,216,848) | Circle's USDC `0x036CbD53842c5426634e7929541eC2318f3dCF7e` [S27] |
+| EURC | `0x60a3E35Cc302bFA44Cb288Bc5a4F316Fdb1adb42` (Circle [S27]) | 6 | 46,444,852.70 | upgradeable FiatToken; blacklister an EOA; proxy admin an EOA, `0x4fa3…91e1` (read 2026-12-16) | Circle's EURC `0x808456652fdb597867f38412077A9182bf77359F` [S27] |
 | cbBTC | `0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf` (read: symbol cbBTC; Chainlink lists cbBTC/USD and a cbBTC proof-of-reserve feed on Base [S30]; Coinbase's own page refused our reader, NL3) | 8 | 48,964.53 | upgradeable proxy; owner, master minter, pauser, blacklister and proxy admin are each an EOA | no contract at that address: **Niara TEST cbBTC** |
+| WETH (ETH) | `0x4200000000000000000000000000000000000006`, WETH9 (Base's contract list [S50]) | 18 | 299,928.63 (block 71,216,848) | none: no proxy admin (read); ETH enters Base only through the canonical bridge (§2.7.8) | WETH9 at the same address on Base Sepolia [S50], wrapping Sepolia ETH bridged to Base Sepolia: a testnet token with no value, labelled as such |
 
 #### 2.8.3 HyperEVM (999; testnet 998)
 
 | Asset | Contract (source) | Dec. | Supply (read) | Authorities (read) | Testnet |
 |---|---|---|---|---|---|
-| USDC | `0xb88339CB7199b77E23DB6E890353E22632Ba630f` (Circle [S27]) | 6 | 5,500,093,976.92 | upgradeable FiatToken; blacklister an EOA | Circle's USDC `0x2B3370eE501B4a559b57D449569354196457D8Ab` [S27] |
+| USDC | `0xb88339CB7199b77E23DB6E890353E22632Ba630f` (Circle [S27]) | 6 | 5,500,093,976.92 | upgradeable FiatToken; blacklister an EOA; proxy admin an EOA, `0x178d…5080` (read 2026-12-16, block 54,062,845) | Circle's USDC `0x2B3370eE501B4a559b57D449569354196457D8Ab` [S27] |
 | USDT0 | `0xB8CE59FC3717ada4C02eaDF9682A9e934F625ebb` (TENET deployments [S35]) | 6 | 39,840,191.65 | upgradeable proxy; proxy admin's owner and token owner the **3-of-5 Safe** `0xb64a89ad247a2d691a728bb6822a85eedd7fc541`; a blocklist (`isBlocked`) | none listed: **Niara TEST USDT0** |
 | XAUT0 | `0xf4D9235269a96aaDaFc9aDAe454a0618eBE37949` (TENET deployments [S35]) | 6 | 3,902.75 | the same 3-of-5 Safe; a blocklist (`isBlocked`); who may block not confirmed (NL27) | none listed: **Niara TEST XAUT0** |
 | HYPE, as WHYPE | `0x5555555555555555555555555555555555555555` ("a canonical system contract", immutable, Hyperliquid [S32]) | 18 | 2,930,864.78 | none | the same address on testnet (104,093.60 WHYPE), wrapping testnet HYPE: Hyperliquid's own testnet token, no value, labelled as such |
+
+**USDT0 counts as USDT here (decided, LF26).** USDT0 is operated by Everdawn Labs Limited (British
+Virgin Islands), which runs the TENET Network ("TENET is part of Everdawn Labs Limited", terms
+effective 2025-01-14 [S38]); it is USDT locked in the Ethereum OFT adapter and minted here by
+LayerZero messages that three verifiers (LayerZero, TENET, Canary) must confirm [S38]. **Who can
+freeze it:** "the contract owner maintains an on-chain isBlocked list" [S38]; on HyperEVM the owner
+is the 3-of-5 Safe above, which is also the proxy admin's owner, so the same Safe can block an
+address or upgrade the contract. Graded A- (§2.7.7).
 
 HYPE also lives on HyperCore (Hyperliquid's L1 book); moving it to HyperEVM is the official path
 (send it to `0x2222…2222`, [S32]). Collateral is held on HyperEVM, where the contracts run.
@@ -1068,19 +1427,27 @@ HYPE also lives on HyperCore (Hyperliquid's L1 book); moving it to HyperEVM is t
   Coinbase's cbBTC address there (read). Chainlink publishes USDC/USD, USDT/USD, CBBTC/USD,
   WBTC/USD, LBTC/USD, BTC.B/USD and EURC/USD feeds there [S30], but which token contracts they price
   was not confirmed (NL26).
-- **So Robinhood Chain has no loan currency under LF4 and F7, and none of LF11's fee assets.**
-  Collateral could only be Niara tokens. Robinhood Stock Tokens are not Niara tokenized products and
-  are not collateral (LF2). Proposal: deploy the contracts there with the others, open no market,
-  and decide whether to accept USDG (Paxos) as a loan and fee currency there (LD41, which is the
-  wallet's T12).
+- **USDG is the loan currency on Robinhood Chain and is accepted for fees there (decided, LF25).**
+  Issuer: Paxos Digital Singapore Pte. Ltd. (MAS Major Payments Institution) and Paxos Issuance
+  Europe (FIN-FSA, MiCA) [S43]. Paxos's docs list this token, its `SupplyControl`
+  `0xdf5FfF9cb88B3cAb50572FAE73E2EB08599D25D4` and an OFT `0x0d54755f5106BfdB43f7a35f5D49a23F940628d1`
+  on Robinhood Chain [S43]. Read on 2026-12-16 (block 139,587,763): supply 660,768,715.06, not paused;
+  owner and `DEFAULT_ADMIN` the contract `0xcFA0388f5ddf905FdC08c45c716C15Dc10A14C6F`, whose signing
+  threshold could not be read (NL34). **Who can freeze it:** Paxos's asset-protection role, which
+  "can freeze and unfreeze" an address and wipe a frozen balance [S43]; and Robinhood's sequencer
+  excludes transactions of sanctioned addresses [S33]. Graded **A** (§2.7.7). Fees on Robinhood Chain
+  are paid in USDG first (the chain has no USDT, §5.4).
+- **Collateral:** no third-party token on Robinhood Chain is rated yet (WETH's `D2` was not
+  measured), so at launch only Niara tokens. Robinhood Stock Tokens are not Niara tokenized products
+  and are not collateral (LF2).
 - **Testnet:** neither USDG nor WETH has code at those addresses on testnet (read); every asset is
-  a Niara TEST token.
+  a Niara TEST token (**Niara TEST USDG** for the loan currency).
 
 #### 2.8.5 Tempo (4217; testnet Moderato, 42431)
 
 | Asset | Contract (Tempo verified list [S34]) | Dec. | Supply (read) | Status |
 |---|---|---|---|---|
-| USDT0 | `0x20C00000000000000000000014f22CA97301EB73` (also in TENET's deployments [S35]) | 6 | 6,644,022.76 | loan and fee currency if LD40 accepts it; transfer policy 3 (not the allow-all policy 1) |
+| USDT0 | `0x20C00000000000000000000014f22CA97301EB73` (also in TENET's deployments [S35]) | 6 | 6,644,022.76 (6,153,571.08 at block about 54,144,383) | **loan and fee currency (LF26)**; transfer policy 3, a blacklist administered by USDT0's 3-of-5 Safe (below) |
 | USDC.e | `0x20C000000000000000000000b9537d11c60E8b50`, "Bridged USDC (Stargate)" | 6 | 29,835,808.37 | not accepted: bridged, not Circle's (F7) |
 | EURC.e | `0x20c0000000000000000000001621e21f71cf12fb`, "Bridged EURC (Stargate)" | 6 | 3,135,014.39 | not accepted (F7) |
 | cbBTC | `0x20c000000000000000000000c412ec89d0c08be5`, "Coinbase Wrapped BTC", currency BTC | 6 | 18.24 | not accepted until Coinbase's issuance and the token's role holders are confirmed (NL24); 6 decimals, as every TIP-20 |
@@ -1095,11 +1462,24 @@ ReceivePolicyGuard, the token itself and Zone portals [S34]. **A lending contrac
 protected**, so a holder of `BURN_AT_ROLE` can burn collateral or a loan vault held by the
 contract. Rules for Tempo (proposal, LD52):
 - before listing a TIP-20 token, read every role holder from its `RoleMembershipUpdated` events
-  and publish them in the rating report; score them under factor A (§2.7.2);
+  and publish them in the rating report; score them in the token layer's T1 (§2.7.3);
 - watch those events daily; any change opens an event review (§2.7.6); a burn from the contract
   is a collateral event (D);
 - the contract compares each vault's real balance with its records before every action; a shortfall
   pauses new risk in that token and records the loss as bad debt in that market only (§3.6).
+
+**USDT0 on Tempo: role holders read (2026-12-16, LF26).** Every `RoleMembershipUpdated` event of
+the token from its creation block (5,253,168) to block about 54,144,383, read in pages under the
+RPC's limit, shows **two grants and nothing else**: `DEFAULT_ADMIN` to the Safe
+`0x4DFF9b5b0143E642a3F63a5bcf2d1C328e600bf8` (TENET's deployments [S35]), a **3-of-5** Safe (read), and
+`ISSUER_ROLE` to the OFT `0xaf37E8B6C9ED7f6318979f56Fc287d76c30847ff`. No address holds the pause,
+`burnBlocked` or `burnAt` roles, neither the Safe, the OFT nor the TempoOFTWrapper
+`0xbb95daf376cd63f258d7c37a4efe57c10055e8e0` (each checked with `hasRole`). Transfer policy 3 is a
+**blacklist** in the TIP-403 registry whose admin is the same Safe. So **who can freeze USDT0 on
+Tempo:** the 3-of-5 Safe, by adding an address to policy 3; and, as admin, it could grant
+`BURN_AT_ROLE` or the pause role at any time, which the daily watch above would see. Operator:
+Everdawn Labs Limited (§2.8.3). This resolves LD52's listing check for USDT0; cbBTC on Tempo stays
+unread (NL24).
 
 **Testnet:** Tempo's faucet tokens (pathUSD, AlphaUSD, BetaUSD, ThetaUSD) and a testnet USDC.e
 exist [S34]; there is no USDT0 and no cbBTC: **Niara TEST USDT0** and **Niara TEST cbBTC**.
@@ -1227,10 +1607,11 @@ A sponsored account is updated every 60 s, or sooner when the price moves 0.5% [
    market, plus whatever moves within the 120 s. Testnet lowers the threshold and the max LTV by
    `buffer = 0.5% + 3 × σ99 × √(120 s / 1 year)`:
    cbBTC 0.5% + 3 × 89.0% × 0.00195 = **1.0 point**; SOL 0.5% + 3 × 239.9% × 0.00195 = 1.9, so
-   **2 points**; HYPE 1.5, so **2 points**; XAUT0 0.85, so **1 point**. Testnet values: cbBTC
-   (BBB) max LTV 49%, LT 61%; SOL (AA since LF18) max LTV 61%, LT 75%; HYPE (A) 58%, 70%; XAUT0
-   (BBB) 49%, 61%. The same buffers apply on the EVM testnets, whose mirror follows the mainnet
-   feeds' own heartbeats (§3.1.6).
+   **2 points**; HYPE 1.5, so **2 points**; XAUT0 0.85, so **1 point**; ETH 0.5% + 3 × 122.4% ×
+   0.00195 = 1.2, so **1 point**. Testnet values with the fourth pass's grades (§2.7.7): cbBTC on
+   Solana (A-) max LTV 58%, LT 69%; cbBTC on Base (BBB) 49%, 61%; ETH on Base (A) 60%, 71%; SOL (A-)
+   56%, 68%; HYPE (BBB) 48%, 60%; XAUT0 (BBB+) 54%, 66%. The same buffers apply on the EVM testnets,
+   whose mirror follows the mainnet feeds' own heartbeats (§3.1.6).
 3. **Liquidations lag.** In a fast fall a testnet liquidation acts on a price up to two minutes
    old, so testnet makes more bad debt than mainnet would. Testnet results are not used to
    calibrate mainnet parameters.
@@ -1262,8 +1643,9 @@ chains (§3.1.6).
 #### 3.1.5 Niara tokens: price from the Niara Exchange (LD33)
 
 A Niara token has no third-party feed at listing, and its only market is the Niara Exchange, which
-Niara runs. So its price comes only from what the chain can prove. Its rating is not capped (LF18, §2.7.3):
-the TWAP lowers its factor O, and the TWAP debt ceiling (§2.7.5) limits what it can secure.
+Niara runs. So its price comes only from what the chain can prove. Its rating is not capped (LF18,
+LF33, §2.7.2): a TWAP-only price scores 20 on price quality or pricing, and the TWAP debt ceiling
+(§2.7.5) limits what it can secure.
 
 - **Source: on-chain settlements only**, never the engine's off-chain book. The Exchange program
   keeps, per market, a cumulative price × time, a cumulative volume and a trade count, updated by
@@ -1276,16 +1658,16 @@ the TWAP lowers its factor O, and the TWAP debt ceiling (§2.7.5) limits what it
   at least 2% of the debt against the token, and no gap over 6 hours in the window. A TWAP that
   fails is no price (§4 then uses the auction).
 - **Minimum depth** (off-chain, for the rating): `D2` from the engine's book snapshots, both sides,
-  as in §2.7.2. Depth cannot be proven on-chain, so it feeds the rating, not an on-chain gate.
+  as in §2.7.12. Depth cannot be proven on-chain, so it feeds the rating, not an on-chain gate.
 - **Manipulation cost.** To move a 24-hour TWAP up by 10%, an attacker must buy the asks up to +10%
   and hold the price there for the window while anyone can sell into it. `C10` = that cost,
   estimated from the depth snapshots. **Debt ceiling ≤ C10 / 3** (§2.7.5): pushing the price to
   gain on a loan costs more than it pays.
 - **Fixed income with a NAV:** price = min(NAV, TWAP); new risk pauses when they differ by more
   than 2%.
-- **Rating:** no cap (LF18, §2.7.3). A TWAP-only price scores low on factor O and a short TWAP
-  history low on V, so the scorecard itself lowers the grade; the TWAP debt ceiling still applies
-  (§2.7.5). The second pass's BBB / BB cap is removed.
+- **Rating:** no cap (LF18, LF33, §2.7.2). A TWAP-only price scores low on price quality and a
+  short history low on stressed volatility, so the methodology itself lowers the grade; the TWAP
+  debt ceiling still applies (§2.7.5). The second pass's BBB / BB cap is removed.
 
 **Pyth's guidance, kept from the first pass** [S7, S8]: read prices with a maximum age; an attacker
 can choose an older update that still passes a staleness limit; the confidence interval measures
@@ -1394,16 +1776,19 @@ For every price-dependent instruction (open a loan, borrow more, withdraw collat
 
 | Collateral | NCR | Max LTV at opening (mainnet / testnet) | Liquidation threshold (mainnet / testnet) | Liquidation bonus | Close factor |
 |---|---|---|---|---|---|
-| cbBTC (Solana, Base) | BBB (A after NL8) | 50% / 49% (A: 62% / 61%) | 62% / 61% (A: 72% / 71%) | 10% (A: 7.5%) | 50% |
-| SOL (Solana) | AA (A before LF18) | 63% / 61% | 77% / 75% | 6.0% | 50% |
-| HYPE as WHYPE (HyperEVM) | A, provisional | 60% / 58% | 72% / 70% | 7.5% | 50% |
-| XAUT0 (HyperEVM, Solana) | BBB, provisional | 50% / 49% | 62% / 61% | 10% | 50% |
+| cbBTC (Solana) | A- | 59% / 58% | 70% / 69% | 8.0% | 50% |
+| cbBTC (Base) | BBB | 50% / 49% | 62% / 61% | 10.0% | 50% |
+| ETH as WETH (Base) | A | 61% / 60% (stress limit) | 72% / 71% | 7.5% | 50% |
+| SOL (Solana) | A- | 58% / 56% (stress limit) | 70% / 68% | 8.0% | 50% |
+| HYPE as WHYPE (HyperEVM) | BBB | 50% / 48% | 62% / 60% | 10.0% | 50% |
+| XAUT0 (HyperEVM, Solana) | BBB+ | 55% / 54% | 67% / 66% | 9.0% | 50% |
 
-The gap between the two is the borrower's cushion: from cbBTC's 50% the price can fall by 19%
-before liquidation starts, from SOL's 63% by 18%, from HYPE's 60% by 17%, from XAUT0's 50% by 19%;
-each exceeds that asset's 1-in-100 day (10.4%, 17.0%, 15.7%, 6.3%, §2.7.7). The first pass proposed
-60% / 75% / 5% for cbBTC and 50% / 65% / 7.5% for SOL, without a method; those numbers are
-replaced. The liquidation simulations of §9.1 still check them before devnet.
+The gap between the two is the borrower's cushion: from cbBTC's 59% (Solana) the price can fall by
+15.7% before liquidation starts, from cbBTC's 50% (Base) by 19.4%, from ETH's 61% by 15.3%, from
+SOL's 58% by 17.1%, from HYPE's 50% by 19.4%, from XAUT0's 55% by 17.9%; each exceeds that asset's
+1-in-100 day (10.4%, 10.4%, 14.7%, 17.0%, 15.7%, 6.3%, §2.7.7). The third pass's rows (cbBTC BBB,
+SOL AA, HYPE A, XAUT0 BBB) are replaced by the fourth pass's grades. The liquidation simulations of
+§9.1 and the back-test of §2.7.14 still check them before devnet.
 
 P2P direct and Niara-direct price-mode loans use the same `RiskConfig` (both parties accept the
 protocol's parameters, which are **stored in the loan at origination** and do not change for that
@@ -1448,7 +1833,8 @@ When a position's collateral is gone and debt remains:
   the start, written into the loan.
 - **No price during the term.** No oracle is read during a term loan: price falls cannot liquidate
   it. Collateral cannot be withdrawn early either (the lender priced the loan on that collateral).
-- **Max LTV at origination:** the term-mode formula of §2.7.5, with the loan's own rate and term.
+- **Max LTV at origination:** the term-mode formula of §2.7.5, with the loan's own rate and term
+  (for a floating-rate Niara-direct loan, the rate at origination plus 2 points, LD63).
 - **Grace period.** Repayment is still accepted for a grace period after maturity (proposal: 3
   days), and after it, **until someone settles**. Interest keeps accruing at the loan's rate until
   repayment or settlement (LF20, §5.5). Whether a late margin is added on top is open (LD51;
@@ -1489,7 +1875,15 @@ When a position's collateral is gone and debt remains:
 
 ## 5. Interest and fees
 
-### 5.1 The rate formula (LF9; LD11, LD28, LD29)
+### 5.1 The rate formula (LF9, LF28; LD11, LD28, LD58)
+
+**Pools are floating-rate only (decided, LF28).** The benchmark: Aave removed its stable (fixed)
+borrow rate in **v3.2**. BGD Labs' v3.2 post on the Aave governance forum (2024-09-13) lists "the
+removal of all deprecated stable rate logic": v3.1 had added `swapToVariable()` so anyone could move
+stable borrowings to variable, and with "currently no active stable rate position" the logic was
+removed from the protocol. BGD reported on 2024-10-08 that "all actives instances of Aave v3 have
+been upgraded to v3.2 via governance proposal" (proposal 178) [S37]. Niara's markets
+have no stable-rate path at all; a fixed rate exists only in P2P direct (§5.2).
 
 For a position in market *m* (a loan currency and a collateral *c*):
 
@@ -1529,8 +1923,8 @@ Morpho's docs make for its own markets [S21]; Aave's stablecoin reserves on Ethe
 
 | Candidate | Official source | Published | What it measures | Value |
 |---|---|---|---|---|
-| SOFR (overnight) | Federal Reserve Bank of New York | each business day, about 8:00 a.m. ET [S18] | volume-weighted median of overnight Treasury repo; $3,222 billion on 2026-12-11 | 4.13% (2026-12-11) |
-| 30-day SOFR Average | New York Fed | each business day, shortly after SOFR [S18] | SOFR averaged over 30 days, as the New York Fed computes it | **3.96913%** (2026-12-14) |
+| SOFR (overnight) | Federal Reserve Bank of New York | each business day, about 8:00 a.m. ET [S18] | volume-weighted median of overnight Treasury repo; $3,336 billion on 2026-12-15 | 4.20% (2026-12-15; 4.13% on 2026-12-11) |
+| 30-day SOFR Average | New York Fed | each business day, shortly after SOFR [S18] | SOFR averaged over 30 days, as the New York Fed computes it | **3.98720%** (effective 2026-12-16; 3.96913% on 2026-12-14) |
 | EFFR (Fed Funds) | New York Fed | each business day, about 9:00 a.m. ET, for the prior business day [S18] | volume-weighted median of overnight fed funds; $95 billion on 2026-12-11; target range 4.00–4.25% | 4.14% (2026-12-11) |
 | 3-month T-bill (13 weeks) | US Treasury, daily bill rates [S19] | each business day | yield of 13-week bills | 4.26% discount, 4.36% coupon-equivalent (2026-12-11) |
 
@@ -1567,13 +1961,13 @@ better, but it is the yield of one security; it is the last fallback.
   the last value holds, flagged stale, and after 10 business days new borrowing pauses (the LF7
   path). Interest keeps accruing at the last value.
 
-**The spread by rating (LD29, proposal).** It pays for what the benchmark does not: losses when a
-liquidation falls short, the collateral's illiquidity, and the market's insurance reserve. To be
-calibrated by the simulations of §9.1.
+**The spread by rating (LD58, proposal; replaces LD29).** It pays for what the benchmark does not:
+losses when a liquidation falls short, the collateral's illiquidity, and the market's insurance
+reserve. To be calibrated by the simulations of §9.1 and the back-test of §2.7.14.
 
-| NCR | AAA | AA | A | BBB | BB | B to D |
-|---|---|---|---|---|---|---|
-| Spread over `B` | 1.00% | 1.50% | 2.25% | 3.50% | 5.00% (P2P term mode only) | not eligible |
+| NCR | AAA | AA+ | AA | AA- | A+ | A | A- | BBB+ | BBB | BBB- | BB+ | BB | BB- and lower |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Spread over `B` | 1.00% | 1.25% | 1.50% | 1.75% | 2.00% | 2.25% | 2.50% | 3.00% | 3.50% | 4.00% | 4.50% (P2P term mode) | 5.00% (P2P term mode) | not eligible |
 
 **Why CPI is not added on top.** A nominal rate such as SOFR already contains the inflation the
 market expects: nominal ≈ real rate + expected inflation. Adding CPI would charge inflation twice.
@@ -1584,27 +1978,31 @@ CPI is also monthly and looks backwards: November's figure comes out in December
 once a month, for display only. It is also a **sanity bound**: if `B − CPI y/y` leaves the range
 −4% to +6%, a review is opened (a wrong posting, or a new regime); nothing changes automatically.
 
-**Worked example with today's benchmark (2026-12-14).**
-- `B` = 3.96913% (30-day SOFR Average, effective 2026-12-14 [S18]), about 3.97%.
-- USDC/cbBTC market, cbBTC at BBB: `S` = 3.50%, so `B + S` = 7.47%.
+**Worked example with today's benchmark (2026-12-16).**
+- `B` = 3.98720% (30-day SOFR Average, effective 2026-12-16 [S18]), about 3.99%.
+- USDC/cbBTC market on Solana, cbBTC at A- (§2.7.7): `S` = 2.50%, so `B + S` = 6.49%.
 
 | Utilization | 0% | 50% | 75% | 90% | 95% | 100% |
 |---|---|---|---|---|---|---|
-| Borrow rate (per year) | 7.47% | 8.58% | 9.14% | 9.47% | 29.47% | 49.47% |
+| Borrow rate (per year) | 6.49% | 7.60% | 8.15% | 8.49% | 28.49% | 48.49% |
 
-- At 75% utilization, with a 10% reserve factor, lenders earn `9.14% × 0.75 × 0.90` = **6.17%**.
-- USDT/SOL market, SOL at AA (since LF18): `B + S` = 5.47%, and **7.14%** at 75% utilization
-  (at A, as in the second pass, it was 6.22% and 7.89%). A USDC/WHYPE market on HyperEVM (HYPE at
-  A) would be 6.22% and 7.89%.
+- At 75% utilization, with a 10% reserve factor, lenders earn `8.15% × 0.75 × 0.90` = **5.50%**.
+- The USDT/SOL market (SOL at A-) has the same rates. A USDC/WETH market on Base (ETH at A): 6.24%
+  at 0% and **7.90%** at 75%. cbBTC on Base, HYPE and XAUT0 have no pool markets (below A-).
 - CPI-U was 336.040 in November 2026 and 324.122 in November 2025 [S20]: **+3.68%** in a year.
-  Real benchmark ≈ 3.97% − 3.68% = **0.29%**; real borrow rate in the cbBTC market at 75% ≈ 9.14% −
-  3.68% = **5.46%**. Inside the sanity bound.
+  Real benchmark ≈ 3.99% − 3.68% = **0.31%**; real borrow rate in the cbBTC market at 75% ≈ 8.15% −
+  3.68% = **4.47%**. Inside the sanity bound.
+- The same posting drives Niara-direct's floating rate (`B + S`, §1.7) and its regime (open at
+  ≥ 2.00%, closed below 1.75%: open today).
 
-### 5.2 P2P direct and Niara-direct: fixed rate per loan
+### 5.2 P2P direct: fixed rate per loan; Niara-direct: floating (LF28, LF29)
 
-- The rate (bps per year) is fixed at origination: agreed by the two parties for P2P direct
-  (inside the bounds of §1.8), or `r_direct` for Niara-direct (§1.7). It never changes for that
-  loan.
+- **P2P direct:** the rate (bps per year) is fixed at origination, agreed by the two parties
+  (inside the bounds of §1.8). It never changes for that loan. This is the only fixed rate on Niara
+  (LF28).
+- **Niara-direct:** floating, `B(t) + S(grade)`, the benchmark reset at each daily posting and the
+  spread stored at origination (§1.7). The accrual below applies with the rate in force each
+  second.
 - **Reference rate.** The app shows next to each offer the reference rate `B + S` for the
   collateral's grade, and how far the offer is from it. The P2P rate stays free inside the on-chain
   bounds; the program enforces the grade's eligibility (§2.7.4).
@@ -1618,15 +2016,15 @@ once a month, for display only. It is also a **sanity bound**: if `B − CPI y/y
 
 ### 5.3 Niara's fee (LD12)
 
-- **P2P direct (decided, LF22):** **0.5% of the principal**, once, at origination, in the loan
-  currency (§1.8); who pays is pending (LD43). It replaces the second pass's proposal of 10% of the
-  interest. The on-chain fee rate is a constant with a compiled maximum (proposal: 1%), like the
+- **P2P direct (decided, LF22, LF24):** **0.5% of the principal**, once, in the loan currency,
+  **paid by the borrower**: deducted from what the borrower receives when the loan is disbursed
+  (§1.8). It replaces the second pass's proposal of 10% of the interest. The on-chain fee rate is a constant with a compiled maximum (proposal: 1%), like the
   Exchange's `MAX_FEE_BPS`.
 - **Niara-direct:** no fee; Niara earns the interest (§1.7).
 - **Pool:** each market's **reserve factor** (proposal: 10% of interest), split between that
   market's insurance reserve (proposal: half) and Niara's treasury.
-- **Currency (LF11):** fees stay in the loan's currency (USDT or USDT0 for USDT loans, USDC for USDC
-  loans), with no conversion on-chain. Where a user pays a fee directly, USDT comes first and the
+- **Currency (LF11, LF25, LF26):** fees stay in the loan's currency (USDT or USDT0 for USDT loans,
+  USDC for USDC loans, USDG for USDG loans on Robinhood Chain), with no conversion on-chain. Where a user pays a fee directly, USDT comes first and the
   other accepted assets of that chain (§2.8) are valued as in §5.4. Turning them into USDT is a
   treasury operation, not a user's.
 - No liquidation fee to Niara at launch, and no origination fee on pool or Niara-direct loans
@@ -1655,9 +2053,10 @@ Circle's own devnet USDC (`4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU` [S27]) 
 test mint. HYPE is not on Solana, on any cluster.
 
 **Fee assets on the other chains** follow the same rule (official only, LF19) and are listed per
-chain in §2.8.1: Base USDC (USDT absent), EURC, cbBTC; HyperEVM USDT0 (if LD40), USDC, WHYPE,
-XAUT0; Tempo USDT0 (if LD40); Robinhood Chain none (LD41). The valuation below is the same on every
-chain, with that chain's prices (§3.1.6).
+chain in §2.8.1: Base USDC (USDT absent), EURC, cbBTC; HyperEVM USDT0 (LF26), USDC, WHYPE,
+XAUT0; Tempo USDT0 (LF26); Robinhood Chain USDG (LF25), first there because the chain has no USDT.
+The valuation below is the same on every chain, with that chain's prices (§3.1.6). EURC's thin
+depth (§2.7.7) raises a question for its haircut (LD65).
 
 **How a fee paid in another asset is valued (LD37, proposal).**
 1. The fee is a USD amount `F` (for example the share of interest of §5.3), computed first.
@@ -1701,8 +2100,11 @@ interest. **After an unpaid maturity it keeps accruing**, at the loan's rate, **
 settlement**. Settlement (term mode) or the liquidation that repays the debt (price mode) stops it.
 
 **How the code applies it, the same on Solana and EVM:**
-- **Fixed-rate loans** (P2P direct, Niara-direct): interest on the principal outstanding, per
-  second, since the last repayment (§5.2). `Δt` ends at the transaction's own timestamp. Nothing
+- **Fixed-rate loans** (P2P direct): interest on the principal outstanding, per second, since the
+  last repayment (§5.2).
+- **Floating-rate Niara-direct loans:** the same simple interest on the principal outstanding,
+  with the benchmark part taken from `BenchmarkRate`'s running sum and the spread per second (§1.7);
+  nothing else differs. `Δt` ends at the transaction's own timestamp. Nothing
   stores "interest to maturity": there is no minimum interest, no prepayment penalty, no interest
   for the unused term.
 - **Pool positions:** debt = scaled debt × the market's borrow index (§1.4). Repaying burns scaled
@@ -1738,8 +2140,8 @@ on day 125: interest 10,000 × 8% × 125 / 365 = **273.97**, total 10,273.97. Th
 maturity cost 10.96 at the loan's rate; the second pass's late margin (+2% a year for the late
 days) would add 2.74 (LD51).
 
-**4. Overdue, term mode, settled.** The same loan in term mode against 0.60 cbBTC (BBB, penalty
-`LB` = 10%). At origination, with cbBTC at 46,577, the LTV was 35.8%, under the term-mode limit of
+**4. Overdue, term mode, settled.** The same loan in term mode against 0.60 cbBTC on Base (BBB,
+penalty `LB` = 10%). At origination, with cbBTC at 46,577, the LTV was 35.8%, under the term-mode limit of
 36% for 120 days (which uses the 180-day bucket, §2.7.5). The keeper settles when the grace ends, on
 day 123, at a conservative price of 44,000:
 - `D` = 10,000 + 10,000 × 8% × 123 / 365 = **10,269.59**; interest stops here.
@@ -1752,11 +2154,11 @@ liquidatable whatever its health (§5.2). A liquidator acts on day 130: the debt
 284.93 = **10,284.93**; the liquidator repays it (an overdue loan may be liquidated in full, not
 only by the close factor: proposal, LD10) and receives collateral worth that plus the penalty; the rest of the collateral returns to the borrower. Interest stops at the liquidation.
 
-**6. Pool, variable rate, repaid early.** 10,000 USDT borrowed from the USDT/SOL market (SOL at AA)
-and repaid on day 90.
-- If the rate stays at 7.14% (75% utilization, §5.1): **177.61** of interest, compounding hourly
-  through the index (176.05 as simple interest); 237.52 if the position stayed open 120 days.
-- If utilization rises to 90% on day 45 and the rate to 7.47%: **181.75**.
+**6. Pool, variable rate, repaid early.** 10,000 USDT borrowed from the USDT/SOL market (SOL at A-,
+benchmark of 2026-12-16) and repaid on day 90.
+- If the rate stays at 8.15% (75% utilization, §5.1): **203.09** of interest, compounding hourly
+  through the index (201.05 as simple interest); 271.70 if the position stayed open 120 days.
+- If utilization rises to 90% on day 45 and the rate to 8.49%: **207.28**.
 - In both cases interest stops on day 90, when the position is repaid.
 
 ---
@@ -1820,7 +2222,8 @@ collateral within its allowance, so it can save a position from liquidation.
   (§7.6) only blocks.
 - **I4 Terms are fixed.** Rate, maturity, mode, collateral ratio and the risk parameters stored at
   origination (LTV, liquidation threshold, liquidation bonus) never change for an open P2P loan. A
-  market position keeps the liquidation threshold and bonus stored at its last debt increase: a
+  Niara-direct loan keeps the same terms except its rate, whose benchmark part floats by design
+  (LF29), while its spread stays as stored (§1.7). A market position keeps the liquidation threshold and bonus stored at its last debt increase: a
   downgrade or a parameter change can never lower them for it (§1.4, §2.7.6); only its rate floats
   (§5.1).
 - **I5 Pool accounting.** `total_shares × share price ≤ cash + debt − insurance_reserve − bad_debt`;
@@ -1872,13 +2275,13 @@ arithmetic, no `unwrap` on user values, a property test for each rule.
 | Depeg of the collateral or loan token | token-specific feeds and the cross-checks of §3.2 rule 6 |
 | Wrong feed or forged account | mainnet: Pyth Pro message verified by CPI to the Pyth Pro program; testnet: `MirroredPrice` owned by `niara_price_mirror`; feed id from `RiskConfig` |
 | **Testnet mirror relayer** posts a wrong or invented price | the mirror is compiled out of mainnet builds (`devnet-mirror` feature); every posting names the mainnet account and slot it was read from; publish time only moves forward; a public checker compares samples with mainnet and a mismatch gets the relayer key revoked; the key writes only `MirroredPrice` (§3.1.2) |
-| **Niara-token TWAP** pushed by thin trades | accumulators from on-chain Exchange settlements only; the lower of the 24 h and 7 d TWAPs; validity tests (settlements, volume, gaps); debt ceiling ≤ a third of the cost to move the price 10% (§3.1.5); no rating cap (LF18): the TWAP scores low on factor O |
+| **Niara-token TWAP** pushed by thin trades | accumulators from on-chain Exchange settlements only; the lower of the 24 h and 7 d TWAPs; validity tests (settlements, volume, gaps); debt ceiling ≤ a third of the cost to move the price 10% (§3.1.5); no rating cap (LF18, LF33): the TWAP scores 20 on price quality |
 | **Benchmark keeper** posts a wrong rate | bounds 0–15% and ±25 bp per posting, larger moves need a multisig co-signature; a public monitor compares with the New York Fed API (§5.1) |
 | Thin-market manipulation | rating-based eligibility and caps per collateral (§2.7.4, §2.7.5) |
 | Feed change by an insider | `RiskConfig` feed ids change only through the timelock (§7.6) |
 | **EVM testnet mirror relayer** posts a wrong value | each value names the mainnet feed and `roundId`; anyone can compare it with `getRoundData` on mainnet; `roundId` only increases; key revoked on mismatch; compiled out of mainnet (§3.1.6) |
 | L2 sequencer outage (Base; Robinhood Chain) | uptime feed check with a 3,600 s grace: no new risk and no liquidation above health 0.95 meanwhile (§3.2 rule 9); Robinhood's feed not confirmed (NL25) |
-| HYPE priced by its own market | Pyth and Chainlink plus HyperCore's oracle as cross-checks, all leaning on Hyperliquid's market for HYPE, so the rating scores O = 4, not 5, and K reflects one venue (§2.7.7) |
+| HYPE priced by its own market | Pyth and Chainlink plus HyperCore's oracle as cross-checks, all leaning on Hyperliquid's market for HYPE, so the rating scores its oracle 80, not 100 (§2.7.7) |
 | Issuer burn or pause on Tempo (`burnAt`, pause) | role holders read and published before listing, watched daily; vault balance compared with the records before each action; a shortfall pauses new risk and is booked as bad debt in that market only (§2.8.5) |
 
 ### 7.5 Griefing
@@ -2036,17 +2439,21 @@ below 1.10 (proposals).
 
 | Where | EN | PT |
 |---|---|---|
-| Choose the type (§1.0) | **From the pool** — available now, the rate changes over time. **From Niara** — Niara lends from its own funds; fixed rate, never below the pool's. **From someone you know** — a person you trust invites you; you agree the rate together. | **Do fundo** — disponível agora, a taxa muda com o tempo. **Da Niara** — a Niara empresta do próprio caixa; taxa fixa, nunca abaixo da do fundo. **De alguém que você conhece** — uma pessoa de confiança convida você; vocês combinam a taxa. |
+| Choose the type (§1.0) | **From the pool** — available now, the rate changes over time. **From Niara** — Niara lends from its own funds; the rate follows the US base rate every day. **From someone you know** — a person you trust invites you; you agree a fixed rate together. | **Do fundo** — disponível agora, a taxa muda com o tempo. **Da Niara** — a Niara empresta do próprio caixa; a taxa acompanha a taxa básica americana todo dia. **De alguém que você conhece** — uma pessoa de confiança convida você; vocês combinam uma taxa fixa. |
+| Niara lending now (§1.7, open) | **Niara is lending now.** The US base rate (30-day SOFR Average, New York Fed) is **[B]%** on **[date]**, above 2.00%. Your rate: **[B]% + [S]%** for this collateral, and it moves with the base rate every day. | **A Niara está emprestando agora.** A taxa básica americana (média de 30 dias da SOFR, Fed de Nova York) está em **[B]%** em **[data]**, acima de 2,00%. Sua taxa: **[B]% + [S]%** para esta garantia, e ela acompanha a taxa básica todo dia. |
+| Niara not lending (§1.7, closed) | **Niara is not making new loans now.** The US base rate is **[B]%** on **[date]**, below 1.75%. Niara starts lending again when it reaches 2.00%. Loans already open are not affected. | **A Niara não está fazendo novos empréstimos agora.** A taxa básica americana está em **[B]%** em **[data]**, abaixo de 1,75%. A Niara volta a emprestar quando ela chegar a 2,00%. Empréstimos já abertos não mudam. |
 | Lender creates an invite (§1.8) | **Lend to someone you know.** You lock **[amount]** now. Only the person with this invite can accept it, until **[date]**. Anyone who gets the link can accept it, so send it only to them. You can cancel at any time before they accept. | **Emprestar para alguém que você conhece.** Você trava **[valor]** agora. Só quem tiver este convite pode aceitar, até **[data]**. Qualquer pessoa que receber o link pode aceitar, então envie só para ela. Você pode cancelar a qualquer momento antes do aceite. |
 | Borrower opens an invite | **[Name or address] offers to lend you [amount] at [rate]% a year until [date].** The usual rate for this collateral is about [ref]%. You lock **[collateral]**. The same rules as any Niara loan apply: [price-protected or fixed-date risk text of §8.1]. | **[Nome ou endereço] oferece emprestar [valor] a [taxa]% ao ano até [data].** A taxa usual para esta garantia é cerca de [ref]%. Você trava **[garantia]**. Valem as mesmas regras de qualquer empréstimo na Niara: [texto de risco de §8.1]. |
 | Rate outside the band (§1.8) | This rate is **[below the US base rate / more than twice the usual rate]**. Check that it is what you agreed. | Esta taxa está **[abaixo da taxa básica americana / mais que o dobro da usual]**. Confira se é o que vocês combinaram. |
-| The 0.5% fee (§5.3; payer pending, LD43) | Niara's fee: **[fee]** (0.5% of [amount]), paid once now, **by [you / the lender / the borrower]**. Not refunded if the loan is repaid early. | Taxa da Niara: **[taxa]** (0,5% de [valor]), paga uma vez agora, **por [você / quem empresta / quem pega emprestado]**. Não é devolvida se o empréstimo for pago antes. |
+| The 0.5% fee (§5.3; borrower pays, LF24) | Borrower: Niara's fee is **[fee]** (0.5% of [amount]), taken once from the loan: you receive **[amount − fee]** now and repay **[amount]** plus interest. Cost including the fee: about **[effective]%** a year. Not refunded if you repay early. Lender: you lend **[amount]**; the borrower pays Niara's fee. | Quem pega emprestado: a taxa da Niara é **[taxa]** (0,5% de [valor]), descontada uma vez do empréstimo: você recebe **[valor − taxa]** agora e devolve **[valor]** mais juros. Custo com a taxa: cerca de **[efetivo]%** ao ano. Não é devolvida se você pagar antes. Quem empresta: você empresta **[valor]**; a taxa da Niara é paga por quem pega emprestado. |
 | Interest (§5.5) | You pay interest only for the days you use. If you repay on **[date]**, you pay **[interest]**. After **[maturity]**, interest keeps running until you repay or the loan is settled. | Você paga juros só pelos dias que usar. Se pagar em **[data]**, paga **[juros]**. Depois de **[vencimento]**, os juros continuam até você pagar ou o empréstimo ser liquidado. |
 | Minor's account (§6) | Accounts of minors cannot borrow. Lending needs your guardian's approval: **[Ask [guardian] to approve]**. | Contas de menores não podem pegar emprestado. Emprestar precisa da aprovação do seu responsável: **[Pedir aprovação a [responsável]]**. |
 | Nia-Orb proposal (§6) | Nia-Orb suggests: **[type], [amount] at [rate]%, collateral [asset]**. Nothing happens until you approve with your passkey. | A Nia-Orb sugere: **[tipo], [valor] a [taxa]%, garantia [ativo]**. Nada acontece até você aprovar com a sua passkey. |
 | Chain (§1.6) | This loan lives on **[chain]**. Your collateral and the dollars stay on [chain]. | Este empréstimo fica na **[rede]**. Sua garantia e os dólares ficam na [rede]. |
 | Test tokens (§2.8.6) | **TEST [asset]**: a test token with no value, priced at the real [asset]'s mainnet price. | **TEST [ativo]**: token de teste, sem valor, com o preço do [ativo] real na mainnet. |
 | Issuer powers on Tempo (§2.8.5) | [Issuer] can pause [token] or burn it from any account, including this loan. | A [emissora] pode pausar o [token] ou queimá-lo de qualquer conta, inclusive deste empréstimo. |
+| Issuer, on every token (LF31) | **[Token]** is issued by **[issuer, legal name]** ([country]). [Who can freeze, mint or upgrade it, in one line.] | **[Token]** é emitido por **[emissora, razão social]** ([país]). [Quem pode congelar, emitir ou atualizar, em uma linha.] |
+| Rating with its chain (§2.7) | Niara rating **[grade]** for [token] on [chain]. The same asset can have another rating on another chain, because of who controls the token there. | Nota Niara **[nota]** para [token] na [rede]. O mesmo ativo pode ter outra nota em outra rede, por causa de quem controla o token lá. |
 
 ---
 
@@ -2063,36 +2470,38 @@ below 1.10 (proposals).
 | Price mirror | the mainnet build cannot read a `MirroredPrice` account (compiled out, `devnet-mirror` feature); publish time only moves forward; only the relayer key writes; the checker script finds a planted mismatch |
 | Niara-token TWAP | accumulators from settlements only; each validity test (settlements, volume, gaps) refuses alone; min of 24 h and 7 d; NAV/TWAP gap pauses new risk |
 | Benchmark keeper | bounds (0–15%, ±25 bp), dates only forward, co-signature path for larger moves, stale-source pause after 10 business days, accrual at the last value |
-| NCR and parameters | `RiskConfig` values match the grade table of §2.7.5; a downgrade cuts new risk at once and leaves open positions' LT and LB unchanged (I4); an upgrade waits for the timelock; grade B or lower refuses every new loan |
+| NCR and parameters | `RiskConfig` values match the notched table of §2.7.5; the final grade is the lower of the asset grade and the token-layer grade; the reference script in each rating report recomputes every factor score and grade from the published data and bands; a downgrade cuts new risk at once and leaves open positions' LT and LB unchanged (I4); an upgrade waits for the timelock; each venue refuses grades below its minimum (§2.7.4) |
 | Term settlement | `settle_default` before grace ends fails; the split `min(collateral, D × (1 + LB) / P)` and the borrower's rest against a reference model (property tests, rounding up for the lender within the collateral); shortfall gives all to the lender; no valid price starts the auction; auction price path and fill; maturity liquidation in a market |
 | Fee valuation | conservative price, haircut, rounding up; `max_amount_in` refusal; USDT/USDC only without a fresh price; a stablecoin below 0.98 refused |
 | Adversarial | wash-trade price push on a Niara token (to show why it is excluded), dust griefing, frozen counterparty accounts (I6), liquidation front-running |
 | Legal hold | a hold never moves funds; release cannot run before the timelock; third-party rights continue |
 | Engine | loan book: rate-time priority, maker's rate, self-match, minimum notional, partial fills, restart and restore (as the engine's existing tests) |
 | App | unit tests for the copy (EN/PT keys equal), e2e in Chromium, Firefox and WebKit for both flows, the risk texts and the passkey's readable terms |
-| Economics | liquidation simulations over historical BTC, SOL, HYPE and gold price paths and measured DEX depth per chain, to check the grade parameters (§2.7.5, §3.3) and the spreads (§5.1) |
+| Economics | liquidation simulations over historical BTC, ETH, SOL, HYPE and gold price paths and measured DEX depth per chain, to check the grade parameters (§2.7.5, §3.3) and the spreads (§5.1); the back-test of §2.7.14 |
 | EVM contracts (Foundry) | the same unit, integration and invariant suites as Solana (I1 to I7), run against forks of Base, HyperEVM, Robinhood Chain and Tempo with each deployment's flags; reentrancy and token-behaviour tests (fee-on-transfer, rebasing, blocklisted and paused tokens, TIP-20 `burnAt` on the escrow); a 3M-gas ceiling for every HyperEVM liquidation path |
 | Cross-implementation | one table of scenarios (amounts, rates, times, prices) run on the Solana program and on the EVM contracts, which must give the same debts, splits and fees to the base unit |
 | Interest accrual (§5.5) | the six worked examples as tests; no interest after repayment or settlement; accrual continues after maturity until either; partial repayment pays interest first |
-| Loan types | P2P direct: only the invitee address or the invite-key signature can accept, a copied acceptance from another address fails, cancel always works, the 0.5% fee is charged once to the configured payer; Niara-direct: every limit of §1.7 refuses alone, the rate floor at the pool's rate, the offer key cannot move funds out of the treasury vault |
+| Loan types | P2P direct: only the invitee address or the invite-key signature can accept, a copied acceptance from another address fails, cancel always works, the 0.5% fee is deducted once from what the borrower receives and the borrower owes the full principal; Niara-direct: every limit of §1.7 refuses alone, collateral below BBB is refused, interest follows `cumB` and the stored spread across benchmark postings, the regime opens at ≥ 2.00% and closes below 1.75% and holds between them, a closed regime refuses origination and increases but never repayment, top-up, liquidation or settlement of open loans, the offer key cannot move funds out of the treasury vault (and, if LD62 (b) is chosen, the floor at the pool's rate) |
 | Minors and agents | a minor's borrow always fails; a minor's lend without the guardian's approval fails, with it succeeds; an agent key cannot originate, offer or deposit |
 | Testnet-only code | the mainnet builds refuse `MirroredPrice`, `NiaraPriceMirror` and every Niara TEST token; the EVM mirror refuses a non-increasing `roundId`; the checker finds a planted mismatch |
 | Chain guards | Base sequencer down and grace: no new risk, no liquidation above health 0.95, repay always open |
 
 ### 9.2 Before devnet
 
-- The proposals among LD1 to LD52 accepted or changed by the founder; LD31 (mainnet oracle tier)
-  waits for the audit phase (LF14). Before each EVM testnet: LD40 and LD41 answered for that chain.
+- The proposals among LD1 to LD67 accepted or changed by the founder; LD31 (mainnet oracle tier)
+  waits for the audit phase (LF14). LD40 and LD41 are decided (LF25, LF26).
 - Order of testnets (proposal): Solana devnet, then Base Sepolia, then HyperEVM testnet, then Tempo
-  Moderato; Robinhood testnet only for the deployment path while LD41 is open.
+  Moderato, then Robinhood Chain testnet (USDG loans with Niara TEST USDG, LF25).
 - A program specification (accounts, seeds, instructions, errors, events) written in the style of
   `program-v2-spec.md` §15.6 and reviewed.
 - Unit, integration and invariant tests green on a local validator with a mock oracle.
 - Devnet has no sponsored Pyth feeds (§3.1.1, NL12 resolved), so the **price mirror** (§3.1.2) runs
   on devnet with its public checker, every price labelled "Mainnet price (Pyth), copied to the test
   network" (§8.3); the benchmark keeper posts the real SOFR average daily (§5.1).
-- First NCR reports published for cbBTC (Solana and Base), SOL, HYPE and XAUT0 (§2.7.7), with the
-  role holders of every listed token read on-chain (§2.8).
+- First NCR reports published for cbBTC (Solana and Base), ETH (Base), SOL, HYPE and XAUT0, and for
+  every loan currency and fee asset (§2.7.7), with the role holders of every listed token read
+  on-chain (§2.8) and `D2` measured daily for 30 days on each chain (NL33); `D2` of USDG on
+  Robinhood Chain and of USDT0 on Tempo measured before their markets open (NL34, NL39).
 - The `/loans` page stays "under construction" until then.
 
 ### 9.3 Before mainnet
@@ -2110,39 +2519,52 @@ In the order of F10, plus what lending adds:
    every feed the program and the contracts read on the five chains (CBBTC/USD is not sponsored),
    with on-chain use in its licence, and Pyth Pro verification tested on each mainnet; Chainlink cross-check feeds read; a backstop liquidator and monitoring running, low
    caps at launch, a bug bounty, an incident runbook.
-5. cbBTC facts re-read from Coinbase's own pages (NL1) and DEX depth measured (NL8): this sets
-   cbBTC's grade (BBB now, A at `D2` ≥ $2M, §2.7.7) and so whether it may enter a market.
+5. cbBTC facts re-read from Coinbase's own pages (NL1), the provisional factors of §2.7.7 confirmed
+   or re-scored (Appendix A), and the back-test of §2.7.14 passed for every grade in use.
 6. The crypto-policy items of §7.7 done.
 
 ---
 
-## 10. Decisions (LD1 to LD52)
+## 10. Decisions (LD1 to LD67)
 
 "Decided" means fixed by a founder decision (§0.1); "proposal" means it waits for the founder.
 Rows changed by the second pass (2026-12-14) are marked **(2nd pass)**, by the third pass
-(2026-12-16) **(3rd pass)**.
+(2026-12-16) **(3rd pass)**, by the fourth pass (2026-12-16) **(4th pass)**.
 
-**Open after the third pass, in the order they block work:** LD43 (who pays the 0.5% fee), LD40
-(USDT0 as USDT on HyperEVM and Tempo), LD41 (Robinhood Chain without USDT or USDC), LD49 (caps
-removed for every collateral, SOL to AA), LD45 and LD46 (Niara-direct limits and conflict rules),
-LD47 and LD48 (P2P direct bounds and invites), LD50 (oracles per chain), LD51 (late margin), LD52
-(Tempo token roles), LD39 and LD42 (later venues and cross-chain), and the proposals among LD1 to
-LD38 still marked so.
+**Closed by the fourth brief:** LD20 (same chain, always: LF23), LD40 (USDT0: LF26), LD41 (USDG on
+Robinhood Chain: LF25), LD42 (cross-chain loans: not planned, LF23), LD43 (the borrower pays:
+LF24), LD49 (no caps for any collateral, the token layer the only ceiling: LF33), and the rate type
+of every loan (LF28, LF29).
+
+**Open after the fourth pass, in the order they block work:**
+1. **LD61** the 1.75% line that closes Niara-direct lending (pending founder confirmation).
+2. **LD62** Niara-direct's floating rate against the pool's: drop the no-undercut rule, or floor at
+   the pool's rate where a pool exists (recommended).
+3. **LD53 to LD60** the bands, the token-layer method, the sovereign mapping, the FX adjustment, the
+   notches below 50, the notched parameters, venue minimums (including whether BBB- is outside
+   "BBB to AAA") and the currency acceptance thresholds: proposals the founder accepts or changes.
+4. **LD65** EURC as a fee asset with thin depth.
+5. **LD45, LD46** Niara-direct limits and conflict rules (updated for the floating rate).
+6. **LD63, LD64, LD66** term-mode sizing of floating loans, the calibration plan, the missing-data
+   rule.
+7. **LD47, LD48, LD50, LD51** P2P direct bounds and invites, oracles per chain, late margin.
+8. **LD67** the Exchange backlog items this design depends on (§12).
+9. **LD39** (open P2P venue later), and the proposals among LD1 to LD38 still marked so.
 
 | # | Decision | Status | Content |
 |---|---|---|---|
 | LD1 | Where the lending code lives | proposal | Separate program `niara_lending` (§1.1) |
 | LD2 | How a Niara Wallet signs for lending; what counts against allowances | proposal | Wallet action `InvokeAllowlisted` with a compiled allowlist; collateral moves do not count, principal sent does (§1.2) |
 | LD3 | P2P matching **(3rd pass)** | superseded for launch by LF22 | P2P is between people who know each other (§1.8); the board and auto-match of §1.3 become a possible later venue (LD39) |
-| LD4 | Pool scope **(2nd pass)** | decided in shape by LF9; details proposal | Isolated markets, one per (loan currency, collateral), Morpho-style; price and term mode (LD35); non-transferable shares at launch; a market opens only for collateral rated A or better (§1.4, §2.7.4) |
-| LD5 | BTC token **(3rd pass)** | **decided** (LF13) | cbBTC starts at BBB (P2P direct and Niara-direct, both modes), A once its depth `D2` reaches $2M (NL8), which opens the pool markets; the same per chain (Base: BBB provisional); tBTC, zBTC, WBTC, LBTC and xBTC not rated, not eligible (§2.2, §2.5, §2.7.7) |
-| LD6 | Niara tokens **(3rd pass)** | **decided** (LF18) | The scorecard alone decides the grade, no caps; the TWAP price rules (LD33) and the TWAP debt ceiling stay as rules of the price (§2.4, §2.7.3) |
+| LD4 | Pool scope **(4th pass)** | decided in shape by LF9; floating only (**decided**, LF28); details proposal | Isolated markets, one per (loan currency, collateral), Morpho-style; price and term mode (LD35); non-transferable shares at launch; a market opens only for collateral graded A- or better (§1.4, §2.7.4) |
+| LD5 | BTC token **(4th pass)** | **decided** (LF13, LF30) | cbBTC; its grade comes from the methodology: A- on Solana (pool collateral), BBB on Base (§2.7.7); tBTC, zBTC, WBTC, LBTC and xBTC not rated, not eligible (§2.2, §2.5) |
+| LD6 | Niara tokens **(4th pass)** | **decided** (LF18, LF33) | Methodology (1) or (2) alone decides the grade, the token layer the only ceiling; the TWAP price rules (LD33) and the TWAP debt ceiling stay as rules of the price (§2.4, §2.7.2) |
 | LD7 | Oracles **(3rd pass)** | **decided** (LF8, LF14) | Testnet: the free on-chain path, through the mirror (LD30) on every chain; mainnet: the paid low-latency API (LD31) on every chain; price rules of §3.2 (§3.1, §3.1.6) |
-| LD8 | Risk parameters **(2nd pass)** | proposal | From the rating (LD26), with the stress limits of §2.7.5; checked by the simulations of §9.1 (§3.3) |
+| LD8 | Risk parameters **(4th pass)** | proposal | From the grade (LD58), with the stress limits of §2.7.5; checked by the simulations of §9.1 and the back-test of §2.7.14 (§3.3) |
 | LD9 | Liquidators | proposal | Permissionless, plus a Niara backstop without privileges (§3.5) |
 | LD10 | Term mode details **(3rd pass)** | settlement **decided** (LF10); early repayment and accrual **decided** (LF20); details proposal | Buckets 7/30/90/180 days (max 365; other terms use the next bucket up), 3-day grace, interest only until repayment or settlement (§5.5), proportional release on partial repayment, full liquidation of an overdue price-mode loan; max LTV from the term formula of §2.7.5 with the largest-fall rule (§4); late margin: LD51 |
 | LD11 | Utilization curve **(2nd pass)** | shape **decided** (LF9); values proposal | Aave-style two slopes on top of benchmark + spread: kink 90%, slope1 2%, slope2 40% per year; reserve factor 10% (§5.1) |
-| LD12 | Niara fee **(3rd pass)** | P2P direct fee and currency **decided** (LF22, LF11); payer LD43; rest proposal | P2P direct: 0.5% of the principal, once (compiled maximum 1%); Niara-direct: none (Niara earns the interest); pool: reserve factor 10% per market, half to that market's insurance; no liquidation fee; fees in the loan currency; direct fees USDT first (§5.3, §5.4) |
+| LD12 | Niara fee **(4th pass)** | P2P direct fee, payer and currency **decided** (LF22, LF24, LF11); rest proposal | P2P direct: 0.5% of the principal, once, paid by the borrower, deducted at disbursement (compiled maximum 1%); Niara-direct: none (Niara earns the interest); pool: reserve factor 10% per market, half to that market's insurance; no liquidation fee; fees in the loan currency; direct fees USDT first (USDG on Robinhood Chain) (§5.3, §5.4) |
 | LD13 | Emergency pause without timelock **(3rd pass)** | **decided** (LF7, LF15) | New risk only, per chain, program, market or collateral; never stops repay, top-up, withdrawal, liquidation, settlement or claims; **unpause without timelock** (§7.6) |
 | LD14 | Lending multisig and timelocks **(3rd pass)** | mainnet lengths **decided** (LF15); rest proposal | Mainnet: 1 day for parameters, 7 days for upgrades, on every chain; 3-of-5 hardware keys, separate from the wallet admin, the same signers on each chain's Safe (proposal); a pause-only multisig optional; testnet 1 h for parameters and 24 h for upgrades (proposal) (§7.6) |
 | LD15 | Legal-hold effects | proposal | Held party's rights stop; third parties' continue; surplus stays held (§7.6) |
@@ -2150,39 +2572,54 @@ LD38 still marked so.
 | LD17 | Register | proposal | Terms hash on-chain; Register indexer issues credentials from events; party self-registration optional (§7.8) |
 | LD18 | Minors **(3rd pass)** | **decided** (LF17); details proposal | A minor's account never borrows; it lends (P2P direct offer or pool deposit) only with the guardian's approval in the same transaction; withdrawing or cancelling its own needs none; it never liquidates or buys at an auction (§6) |
 | LD19 | Agents **(3rd pass)** | **decided** (LF16); details proposal | Agents never originate, offer or deposit; the Nia-Orb explains and proposes, the passkey approves; the owner may allow an agent repay and add collateral only (proposal) (§6) |
-| LD20 | Chains and same-chain loans **(3rd pass)** | chains **decided** (LF21); same-chain v1 set by the third-pass brief | One Solana program and one EVM contract set on Base, Robinhood Chain, HyperEVM and Tempo; collateral and loan on the same chain, for the five reasons of §1.6.4; launch status per chain in §1.6.2 |
+| LD20 | Chains and same-chain loans **(4th pass)** | **decided** (LF21, LF23) | One Solana program and one EVM contract set on Base, Robinhood Chain, HyperEVM and Tempo; collateral and loan always on the same chain, in v1 and on mainnet; users move assets between chains themselves (§1.6.4); launch status per chain in §1.6.2 |
 | LD21 | D3 vs the Exchange's no-freeze-authority rule for Niara tokens (N37 of `kyc-kyb-design.md`) | proposal | For lending, irrelevant: the legal hold works without a mint freeze authority (§2.1, §7.6). The Exchange-wide question stays N37 |
 | LD22 | Partial fills | proposal | One loan per lender, collateral in proportion (§1.3) |
 | LD23 | Warning channel before liquidation | proposal | In-app banners plus optional Web Push; health levels 1.25 and 1.10 (§8.4) |
 | LD24 | Fallback for term-mode default | **closed** | Superseded by LF10: the valuation with the excess returned is now the rule itself (§4, LD34) |
-| LD25 | NCR: scale, scorecard **(3rd pass)** | caps removed (**decided**, LF18; scope LD49); rest proposal | AAA to D; weighted factors P, A, L, V, O, K, U (plus I, M, R, N for fixed income), anchored 0–5, with EVM and TIP-20 readings of A; one rating per token per chain; no caps; three eligibility rules from other decisions; D as an event (§2.7.1 to §2.7.3) |
-| LD26 | Rating → eligibility and parameters **(3rd pass)** | proposal | Minimum BB to be listed (term mode only); BBB adds price mode for P2P direct and Niara-direct (no third-party-feed rule any more); A or better for pools; max LTV, LT, LB, supply cap (× `D2`) and debt ceiling per grade, with stress limits (§2.7.4, §2.7.5) |
-| LD27 | Rating review and downgrades **(new)** | proposal | Daily monitoring; quarterly reviews for AAA to A, monthly for BBB, BB and Niara tokens; 24-hour event reviews; a downgrade cuts new risk at once, open positions keep their LT and LB; upgrades through the timelock (§2.7.6) |
+| LD25 | NCR: scale, scorecard **(4th pass)** | **superseded** by LF33 and LD53 | The third pass's 0–5 scorecard (P, A, L, V, O, K, U; I, M, R, N) is replaced by the three methodologies of §2.7.2 |
+| LD26 | Rating → eligibility and parameters **(4th pass)** | **superseded** by LD58 and LD59 | Notched parameters (§2.7.5) and venue minimums (§2.7.4) |
+| LD27 | Rating review and downgrades **(4th pass)** | proposal | Daily monitoring of every factor's metric and every power over the token; quarterly reviews for AAA to A-, monthly for BBB+ to BB and Niara tokens; 24-hour event reviews (including a sovereign rating change); a downgrade cuts new risk at once, open positions keep their LT and LB, Niara-direct loans their spread; upgrades through the timelock (§2.7.6) |
 | LD28 | Benchmark and keeper **(new)** | proposal (LF9 lists the candidates) | The New York Fed's 30-day SOFR Average, posted daily by a keeper key with on-chain bounds and a public check; fallbacks EFFR, 13-week bill, last value (pause after 10 business days) (§5.1) |
-| LD29 | Spread by rating **(new)** | proposal | AAA 1.00%, AA 1.50%, A 2.25%, BBB 3.50%, BB 5.00% (§5.1) |
+| LD29 | Spread by rating **(4th pass)** | **superseded** by LD58 | Spreads per notch, AAA 1.00% to BB 5.00% (§2.7.5, §5.1) |
 | LD30 | Testnet price mirror **(new)** | proposal (LF8 fixes the free path) | `niara_price_mirror` copies real mainnet Pyth (and Chainlink BTC/USD for cbBTC) prices to devnet, labelled, checkable, compiled out of mainnet (§3.1.2) |
 | LD31 | Mainnet oracle provider and tier **(3rd pass)** | provider proposal; tier settled at the audit phase (**decided**, LF14; NL16) | Pyth Pro on all five chains (one contract address on the four EVM chains), Chainlink Data Feeds as cross-check; Starter ($500/month) or Pro (from $2,500/month) depending on the licence for on-chain use (§3.1.4, §3.1.6) |
 | LD32 | Testnet buffers **(new)** | proposal | Staleness limit 120 s; LT and max LTV lowered by `0.5% + 3σ99√(120 s/yr)`: cbBTC 1 point, SOL 2 points (§3.1.3) |
 | LD33 | Niara-token price **(new)** | proposal | On-chain TWAP from Exchange settlements (an Exchange program change), the lower of 24 h and 7 d, validity tests, debt ceiling ≤ C10/3, min(NAV, TWAP) for fixed income (§3.1.5) |
 | LD34 | Term-mode settlement **(new)** | rule **decided** (LF10); mechanics proposal | Permissionless `settle_default` after grace at the conservative price; penalty = the grade's LB fixed at origination; excess to the borrower; shortfall non-recourse; descending-price auction without a valid price; maturity liquidation in markets (§4) |
 | LD35 | Term mode in markets **(new)** | proposal | Allowed per loan, term-mode debt capped at 30% of the market's deposits (§1.4) |
-| LD36 | Fee assets per chain **(3rd pass)** | **decided** (LF11, LF19) except USDT0 (LD40) and Robinhood (LD41) | Official only, per chain (§2.8.1): Solana USDT (first), USDC, EURC, SOL, cbBTC, XAUT0; Base USDC, EURC, cbBTC; HyperEVM USDT0 (LD40), USDC, WHYPE, XAUT0; Tempo USDT0 (LD40); Robinhood none (LD41); authorities disclosed (§5.4) |
+| LD36 | Fee assets per chain **(4th pass)** | **decided** (LF11, LF19, LF25, LF26) | Official only, per chain (§2.8.1): Solana USDT (first), USDC, EURC, SOL, cbBTC, XAUT0; Base USDC, EURC, cbBTC; HyperEVM USDT0, USDC, WHYPE, XAUT0; Tempo USDT0; Robinhood Chain USDG; authorities disclosed (§5.4); EURC's depth: LD65 |
 | LD37 | Fee valuation **(new)** | proposal | `ceil(F × (1 + h) / P)` at the conservative fresh price, haircuts per asset, payer's `max_amount_in` (quote + 0.5%), USDT/USDC only without a fresh price (§5.4) |
 | LD38 | Who may use the program **(new)** | **decided** (LF6) | Every role permissionless; attestation gate kept in the code, off at launch, settable only through the timelock (§6) |
 | LD39 | Open P2P venue between strangers **(3rd pass)** | proposal | Not at launch (LF22); the offer board and engine auto-match of §1.3 stay designed and can be added later on the same accounts |
-| LD40 | USDT0 as "USDT" on HyperEVM and Tempo **(3rd pass)** | **founder** (the wallet's T11) | Proposal: accept. TENET lists USDT0 and XAUT0 in one set of deployments as Tether's omnichain infrastructure [S26, S35], and LF19 accepts XAUT0 on that basis; without USDT0, Tempo has no loan currency and HyperEVM only USDC (§2.8) |
-| LD41 | Robinhood Chain without USDT or USDC **(3rd pass)** | **founder** (the wallet's T12) | Proposal: deploy the contracts, open no market; either accept USDG (Paxos) as loan and fee currency there, or wait for an issuer-official USDT or USDC (§2.8.4) |
-| LD42 | Cross-chain loans **(3rd pass)** | proposal | Not in v1; not before six months of single-chain mainnet; then only with the conditions of §1.6.5 (rated messaging layer, liquidation on the collateral chain alone, release by proof, wider parameters) |
-| LD43 | Who pays the 0.5% P2P direct fee **(3rd pass)** | **pending founder answer** (LF22) | Borrower (deducted from what they receive) or lender (escrowed on top of the principal); both are supported by the same `Loan` field (§1.8) |
+| LD40 | USDT0 as "USDT" on HyperEVM and Tempo **(4th pass)** | **decided** (LF26) | USDT0 counts as USDT. Operator: Everdawn Labs Limited (TENET, BVI). Freeze: the owner's `isBlocked` list, the owner being a 3-of-5 Safe on HyperEVM; on Tempo the 3-of-5 Safe administers blacklist policy 3 and holds the admin role; no burn or pause role is held (§2.7.7, §2.8.3, §2.8.5). Graded A- |
+| LD41 | Robinhood Chain loan currency **(4th pass)** | **decided** (LF25) | USDG (Paxos) is the loan currency there and is accepted for fees; graded A (§2.8.4) |
+| LD42 | Cross-chain loans **(4th pass)** | **closed: not planned** (LF23) | Collateral stays on the debt's chain on mainnet too; users move assets between chains themselves. §1.6.5 is kept as the record of why |
+| LD43 | Who pays the 0.5% P2P direct fee **(4th pass)** | **decided** (LF24) | The borrower, deducted from what they receive when the loan is disbursed; the lender escrows only the principal (§1.8) |
 | LD44 | Niara-direct custody **(3rd pass)** | proposal | Treasury vault owned by the program/contracts; the treasury multisig (3 of 5, separate from the lending admin) funds and defunds; an offer key posts and cancels within limits and cannot move funds out (§1.7) |
-| LD45 | Niara-direct exposure limits **(3rd pass)** | proposal | ≤ `A` in total; 2% per borrower; 25% / 10% / 5% per collateral by grade and ≤ 50% of its debt ceiling; term mode ≤ 50%; ≤ 5% of `A` per Niara product (a limit on Niara's own book, not a grade cap) (§1.7) |
-| LD46 | Niara-direct rate and conflict rules **(3rd pass)** | proposal | `r_direct = max(B + S + curve(U_T), r_pool)`; same rules; no steering; rating information barrier and second reviewer; no priority in liquidations or losses; public book (§1.7) |
+| LD45 | Niara-direct exposure limits **(4th pass)** | eligible grades **decided** (LF29: BBB to AAA); limits proposal | ≤ `A` in total; 2% per borrower; 25% of `A` per collateral graded AAA to A-, 10% per collateral graded BBB+ or BBB, and ≤ 50% of its debt ceiling; term mode ≤ 50%; ≤ 5% of `A` per Niara product (a limit on Niara's own book, not a grade cap) (§1.7) |
+| LD46 | Niara-direct rate and conflict rules **(4th pass)** | rate **decided** (LF29: `B(t) + S`, floating); conflict rules proposal | Same rules; no steering; rating information barrier and second reviewer; no priority in liquidations or losses; public book; the no-undercut rule depends on LD62 (§1.7) |
 | LD47 | P2P direct rate bounds **(3rd pass)** | proposal | On-chain 0% to 60% a year; app warnings below `B` or above twice `B + S`; 0% allowed (§1.8) |
 | LD48 | P2P direct invites **(3rd pass)** | proposal | Bound to an address or to a one-time invite key; expiry ≤ 7 days; no on-chain negotiation; one offer, one loan; the fee not refunded on early repayment (§1.8) |
-| LD49 | Scope of "no caps" **(3rd pass)** | **founder to confirm** | LF18 names Niara's products; the design removes caps for every collateral, so Niara's products are never treated more leniently; effect: SOL A → AA (max LTV 59% → 63%, LT 72% → 77%, spread 2.25% → 1.50%) (§2.7.3, §2.7.7) |
+| LD49 | Scope of "no caps" **(4th pass)** | **closed** (LF33) | No hard caps for any collateral; the only ceiling is the token-layer grade (§2.7.2) |
 | LD50 | Oracles per chain **(3rd pass)** | proposal | Pyth Pro primary everywhere; Chainlink cross-checks per chain; HyperCore's oracle for HYPE; Base sequencer guard; EVM testnet mirror from the same chain's mainnet; Chainlink SVR for liquidations considered later (§3.1.6) |
 | LD51 | Late margin after maturity **(3rd pass)** | proposal | None: interest continues at the loan's rate until repayment or settlement (LF20); the penalty at settlement prices the default; the alternative is the second pass's +2% a year for the late days (§4, §5.5) |
-| LD52 | Tempo TIP-20 tokens **(3rd pass)** | proposal | List a TIP-20 token only with every role holder (pause, `burnBlocked`, `burnAt`) read and published; watch role events daily; vault balances checked against records before every action (§2.8.5) |
+| LD52 | Tempo TIP-20 tokens **(4th pass)** | proposal | List a TIP-20 token only with every role holder (pause, `burnBlocked`, `burnAt`) read and published; watch role events daily; vault balances checked against records before every action (§2.8.5). Done for USDT0 (two grants only, no burn or pause holder); cbBTC on Tempo still unread (NL24) |
+| LD53 | NCR v2 methodologies **(4th pass)** | structure, weights, notches from AAA to BB+, final = min(asset, token layer) and no other caps **decided** (LF33); bands proposal | Three methodologies with the weights of §2.7.2 and the bands of §2.7.9, §2.7.10 and §2.7.12; the token layer counted inside the asset score at its weight and alone as the ceiling (the design's reading, for the founder to confirm) |
+| LD54 | Token layer **(4th pass)** | proposal | `min(T1, T2, T3)`: powers over the token, path to the chain, chain and transfer rules, with the bands of §2.7.3 |
+| LD55 | Country risk **(4th pass)** | formula **decided** (LF33); mapping proposal | Country score from revenue shares and the average of S&P, Moody's and Fitch foreign-currency ratings; factor 70/30; limit at the dominant country's score + 10; each rating mapped to the middle of Niara's band for the notch (§2.7.11); Brazil 49.33 and US 88 to confirm from the agencies (NL30) |
+| LD56 | FX adjustment **(4th pass)** | proposal | −3 to −30 points by the pair's 10-day ES99 (EUR −10, BRL −15 today); in methodologies (1) and (3a); not for gold tokens (§2.7.9) |
+| LD57 | Notches below 50 **(4th pass)** | proposal | BB 46, BB- 42, B+ 38, B 34, B- 30, CCC below 30, D an event (§2.7.1) |
+| LD58 | Grade → parameters **(4th pass)** | proposal | Max LTV, LT, LB, supply cap (× `D2`), debt ceiling and spread per notch, the third pass's AAA, AA, A, BBB and BB rows kept and the notches between them added (§2.7.5); stress limits unchanged |
+| LD59 | Venue minimums **(4th pass)** | Niara-direct BBB to AAA **decided** (LF29); rest proposal | Pool A-; P2P direct price mode BBB-, term mode BB; BBB- read as outside Niara-direct's "BBB to AAA" (founder to confirm) (§2.7.4) |
+| LD60 | Currency acceptance **(4th pass)** | rule **decided** (LF27); thresholds proposal | A new loan currency or fee asset needs grade BBB- or better and `D2` ≥ $250k on that chain; the decided currencies stay (§2.7.4, §2.7.12) |
+| LD61 | Niara-direct regime **(4th pass)** | opening at ≥ 2.00% **decided**; closing below **1.75% pending founder confirmation** (LF29) | Hysteresis on the posted 30-day SOFR Average; open loans continue; state on-chain in `TreasuryLender`; today open (3.98720%, 2026-12-16); open since 2022-08-16 over the whole series (§1.7) |
+| LD62 | Niara-direct against the pool's rate **(4th pass)** | **founder** | `B + S` is at or below the pool's rate wherever a pool exists; (a) drop the no-undercut rule, or (b) recommended: `max(B + S, r_pool)` where a pool market exists, `B + S` elsewhere (§1.7) |
+| LD63 | Term mode for floating-rate loans **(4th pass)** | proposal | Size with the rate at origination + 2 points (§2.7.5) |
+| LD64 | Calibration **(4th pass)** | proposal | Back-test of parameters and of the methodology against past events before mainnet; quarterly calibration reports; a yearly outside review (§2.7.14) |
+| LD65 | EURC as a fee asset with thin depth **(4th pass)** | **founder** | EURC stays a fee asset (LF11), but `D2` is under $100k on Solana and $234k on Base (one snapshot). Proposal: haircut 1.0% (from 0.3%) and one EURC fee payment at most a tenth of the measured `D2` (§2.7.7, §5.4) |
+| LD66 | Missing data **(4th pass)** | proposal | An unconfirmed metric gets the band the confirmed evidence supports, marked provisional and listed in Appendix A (§2.7.2) |
+| LD67 | Exchange dependencies **(4th pass)** | items **decided** by the founder's brief (LF31, LF32); design proposal | Fixed-income secondary market, commodity trading under currencies, issuer disclosure on every token (§12) |
 
 ---
 
@@ -2212,9 +2649,26 @@ the question does not assume it exists.
 | L38 | **Other countries.** Offering loans to residents of the US, the EU and Argentina: licensing (for example US state lending licenses), consumer-credit rules, and whether geographic limits are needed at launch. |
 | L39 | **Advertising.** Can the app show a "Loans" area and say what the product will do (the `/loans` page) before any authorization, and with which wording? (The page today offers nothing and shows no numbers.) |
 | L40 | **Niara as a lender (Niara-direct, §1.7).** Niara lends stablecoins from its own treasury against crypto collateral. Is that a credit operation that only a financial institution (or an SCD) may carry out habitually in Brazil, and does it change if the treasury is held by a non-Brazilian Niara entity? Which disclosures apply when the platform operator is also a lender next to users' offers? |
-| L41 | **The 0.5% P2P direct fee (§1.8, LD43).** A fee charged by the platform on the principal of a loan between two people who know each other: is Niara then an intermediary of credit (L24), does the fee count in the borrower's total cost for Decreto 22.626/1933 or consumer-law purposes when the borrower pays it, and does who pays it (LD43) change that? |
+| L41 | **The 0.5% P2P direct fee (§1.8, LD43; the borrower pays, LF24).** A fee charged by the platform on the principal of a loan between two people who know each other, deducted from what the borrower receives: is Niara then an intermediary of credit (L24), and does the fee count in the borrower's total cost for Decreto 22.626/1933 or consumer-law purposes? |
 | L42 | **Other chains, other operators.** The same loans run on Base, Robinhood Chain, HyperEVM and Tempo (LF21, §1.6). Does a chain's operator matter legally: for example Robinhood Chain's sequencer excludes transactions linked to sanctioned addresses [S33], and Tempo's token roles let an issuer burn from an escrow [S34]? Who is liable to a lender or a borrower when such a rule blocks a repayment, a liquidation or a claim (compare L35)? |
 | L43 | **Users who connect another wallet.** A user may borrow or lend from any wallet on the compatibility list, not only the Niara Wallet (LF21). Do the answers to L29 (identification per role) and L30 (disclosures) change when Niara's app shows the loan but the user signs with a third-party wallet? |
+
+---
+
+## 12. Exchange backlog created by Loans (LF31, LF32; LD67)
+
+Loans depend on three things the Niara Exchange does not do yet. Each is a backlog item for the
+Exchange design (`niara-exchange-solana/EXCHANGE-MULTICHAIN-DESIGN.md`), not built by the lending
+program.
+
+| # | Item | What Loans needs from it | Until it exists |
+|---|---|---|---|
+| **X1** | **Fixed-income secondary market** (LF32) | An order book for Niara-issued corporate bond tokens that have no automatic buyback clause, with on-chain settlement accumulators (§3.1.5) so the bond has a `D2` and a TWAP. It feeds methodology (1)'s liquidity and redemption factor and its pricing factor (§2.7.9). Government bonds redeem D+0 and do not need it | such a bond scores 10 on liquidity and at most 20 on pricing, and is not collateral (model FI-2, §2.7.13) |
+| **X2** | **Commodity trading under currencies** | Tokenized commodities (gold tokens today; corn, iron ore, cattle and other main commodities later) listed in the Exchange's currencies area, with the issuer, the custody (warehouse, receipts, insurance, audits) and the price reference shown on every listing; settlement accumulators for `D2` and TWAP. Methodology (3c) reads them (§2.7.12) | a commodity token has no Exchange `D2` or TWAP; its liquidity rests on redemption alone |
+| **X3** | **Issuer disclosure on every token** (LF31) | Niara trades only tokens issued by Niara or by partners, and shows **who the issuer is** on every token page, order ticket and confirmation: legal name, country, licence status, and who can mint, freeze, burn or upgrade the token on that chain (T1, §2.7.3). One registry, read by the Exchange and by Loans (§8.5) | Loans shows the issuer from its own rating reports (§2.7.7) |
+
+The Exchange program change already required by the third pass (settlement accumulators for the
+Niara-token TWAP, LD33, §3.1.5) is the base X1 and X2 build on.
 
 ---
 
@@ -2229,7 +2683,7 @@ the question does not assume it exists.
 | NL5 | Content of the WBTC Solana audit by ChainSecurity (PDF linked from wbtc.network, not text-readable here) | Open the PDF |
 | NL6 | How LBTC reaches Solana (native or bridged) and its Solana audits | docs.lombard.finance Solana SDK pages and audits page |
 | NL7 | zBTC's Solana mint address as an official statement (seen only inside a swap link), Guardian count, freeze powers | docs.zeusnetwork.xyz (redirects to GitBook) |
-| NL8 | DEX depth for cbBTC, SOL and the other BTC tokens on Solana, and (third pass) for cbBTC on Base, WHYPE on HyperEVM (and HYPE on HyperCore spot) and XAUT0 on HyperEVM and Solana. **Now drives cbBTC's grade:** factor L is provisional at 3; `D2` ≥ $2M makes it 4 and cbBTC A (§2.7.7) | Measure quotes for large sizes on the main Solana DEXes (price impact at 2%, both sides) before setting §2.7.5 and §3.3 |
+| NL8 | DEX depth for cbBTC, SOL and the other BTC tokens on Solana, and (third pass) for cbBTC on Base, WHYPE on HyperEVM (and HYPE on HyperCore spot) and XAUT0 on HyperEVM and Solana. **Partly resolved 2026-12-16:** one snapshot measured for every rated collateral (§2.7.7); the 30-day median is NL33. Other BTC tokens on Solana not measured | Measure quotes for large sizes on the main Solana DEXes (price impact at 2%, both sides) before setting §2.7.5 and §3.3 |
 | NL9 | ~~Pyth data access~~ **Resolved 2026-12-14:** Hermes's latest-price endpoint needs a key (401 without one); sponsored feeds are pushed by Pyth, and running one's own pusher needs a Pyth Pro API key [S15]; Business plans Starter $500/month and Pro from $2,500/month [S17]. The licence question moves to NL16 | — |
 | NL10 | ~~Chainlink Data Feeds on Solana mainnet~~ **Resolved 2026-12-14:** docs.chain.link/data-feeds/solana and the reference-data directory list 14 mainnet feeds with addresses, heartbeat and deviation [S24] (§3.1.1) | — |
 | NL11 | Switchboard on Solana. **Partly resolved 2026-12-14:** programs and Surge tiers read from Switchboard's official docs source on GitHub [S25]; docs.switchboard.xyz still does not resolve; On-Demand feed parameters (`max_stale_slots`, `min_samples`, variance) and which of our feeds exist not checked | Switchboard's docs site when it resolves; ask Switchboard |
@@ -2248,9 +2702,22 @@ the question does not assume it exists.
 | NL24 | cbBTC on Tempo (`0x20c0…c412ec89d0c08be5`, 18.24 supply, in Tempo's token list [S34]): whether Coinbase issues it, and who holds its TIP-20 roles (pause, mint, `burnBlocked`, `burnAt`); the role-event query was refused by the RPC's 100,000-block limit | Coinbase; a paged log query of the role events from the token's creation block |
 | NL25 | A Chainlink L2 sequencer uptime feed for Robinhood Chain: none listed in Chainlink's Robinhood feed list [S30]; Robinhood's docs do not name one [S33] | Ask Chainlink and Robinhood; until then, Robinhood Chain opens no price-mode market (§3.2 rule 9) |
 | NL26 | The token contracts that Chainlink's Robinhood feeds (CBBTC/USD, USDC/USD, USDT/USD, USDG/USD) refer to: no issuer-official cbBTC, USDC or USDT on Robinhood Chain was found in issuer pages or Robinhood's contracts page [S27, S33] | Circle's and Tether's address lists when they add Robinhood Chain; Coinbase; Robinhood |
-| NL27 | XAUT0 and USDT0 on HyperEVM: who may add an address to the blocklist (`isBlocked`), and under what policy; the owner is a 3-of-5 Safe `0xb64a89ad…c541` whose signers are not named | TENET / USDT0 docs; ask Tether |
+| NL27 | XAUT0 and USDT0 on HyperEVM: who may add an address to the blocklist (`isBlocked`), and under what policy. **Partly resolved 2026-12-16:** TENET's docs say "the contract owner maintains an on-chain isBlocked list" [S38], so the owner, the 3-of-5 Safe `0xb64a89ad…c541`; its signers and its blocking policy are not named | Ask TENET / Tether for the signers and the policy |
 | NL28 | Whether the HyperEVM RPC serves `eth_call` at past blocks for the HyperCore oracle precompile (`0x…0807`), which the mirror checker needs to compare a mirrored round with the source at the same block (§3.1.6) | Test against the public RPC and a full node before the mirror goes live |
-| NL29 | Tether's XAUT reserve and attestation reports (factor P of XAUT0 is provisional at 4) | tether.to / gold.tether.to reports, read in a browser |
+| NL29 | ~~Tether's XAUT reserve and attestation reports~~ **Resolved 2026-12-16:** the ISAE 3000 (revised) opinion at 30.09.2026 was read (827,417.630 oz for the same number of tokens, Good Delivery bars in Switzerland) [S41] | — |
+| NL30 | Sovereign foreign-currency ratings used for country risk: Brazil S&P BB, Moody's Ba1, Fitch BB (stable); United States S&P AA+, Moody's Aa1, Fitch AA+. From press reports: the Tesouro Nacional's page [S45] names the agencies but its ratings table did not load, and the agencies' sites refused our reader | The agencies' own rating pages, or the Tesouro's table, in a browser |
+| NL31 | Network factor inputs: Ethereum's largest staking entity's share (Lido's 9,644,434 pooled ETH was read; total staked ETH was not, beaconcha.in needs a key); client shares of Bitcoin, Ethereum and Solana (N3 scored 60, provisional); Solana's stake by operator (vote accounts were read, not operators) | A beacon-chain API with a key; client-diversity data from each project's official sources |
+| NL32 | Halts in the last 3 years (N1): Solana's 2024-02-06 outage is taken from public incident reports, not an official register; none is recorded for Bitcoin, Ethereum's block production or Hyperliquid, but no official incident register was read | Each network's official status or incident pages |
+| NL33 | `D2` is one snapshot (2026-12-16, 2% impact); the factor asks for the median of 30 daily measurements | Run the depth script daily for 30 days on every chain |
+| NL34 | USDG on Robinhood Chain: the signing threshold of the owner contract `0xcFA0…4C6F` (it answers neither Safe nor SimpleMultiSig calls); the breakdown of "cash, US treasuries and other assets"; USDG's `D2` on Robinhood Chain | Ask Paxos; read the monthly KPMG attestations [S43]; measure `D2` |
+| NL35 | Circle: Circle Mint's redemption minimum and fee (USDC and EURC redemption scored 85, provisional); who holds the externally owned proxy-admin keys of USDC and EURC on Base and HyperEVM, and under what policy | Circle Mint terms; ask Circle |
+| NL36 | Tether: the licence of Tether International, S.A. de C.V. and of TG Commodities, S.A. de C.V. (issuer factor 50, provisional); the composition of Tether's reserves beyond Treasury bills (about 69% of assets) | Tether's full attestation report; El Salvador's regulator |
+| NL37 | BRS: Nora Finance's BCB authorisation; who holds the freeze authority `AnPh3S…1Mfh` (a plain account) and the two keys of the 1-of-2 mint multisig | Ask Nora; BCB records |
+| NL38 | EURC: reserve composition (only "held at regulated EEA institutions" read) and whether Circle's monthly assurance covers EURC; EURC's peg history on a deeper venue than Kraken since 2025-09-23 | Circle's EURC transparency reports |
+| NL39 | USDT0's own peg history (USDT's Bitstamp history was used, one band lower) and USDT0's `D2` on Tempo | Market data for USDT0 pairs; measure on Tempo's stablecoin DEX |
+| NL40 | The address of Chainlink's ETH/USD feed on Base (listed in Chainlink's Base directory [S30], not recorded here) | Chainlink's Base feed list |
+| NL41 | Base's Security Council: members, threshold and the delay before an upgrade of Base's L1 contracts (Base states Stage 1 [S50]) | Base's security council specification |
+| NL42 | Commodity and equity models: the exchange references (for example B3 futures for corn and cattle) and a Brazilian peer index for the equity proxy were not read; the models use IMF monthly prices and stated inputs (§2.7.13) | Read the references a real product would use, at listing |
 
 ---
 
@@ -2279,6 +2746,18 @@ Chainlink and Pyth contracts and feeds of §3.1.6 (latest round, age, decimals),
 uptime feed, and the HyperCore oracle precompile on HyperEVM and its testnet. Volatility from
 Hyperliquid's daily candles for HYPE (2024-12-05 to 2026-12-14) and Coinbase's PAXG-USD (2025-05-08 to
 2026-12-15), computed as in the second pass (which these scripts reproduce for BTC and SOL falls).
+
+Fourth pass, 2026-12-16: EVM reads at Base 71,216,848, HyperEVM 54,062,845, Robinhood Chain
+139,587,763 and 139,602,023, and Tempo about 54,144,383 (`rpc.tempo.xyz`): proxy admins of USDC and
+EURC from the zos admin slot `0x10d6…390b` (the EIP-1967 admin slot was empty for these FiatToken
+proxies), owners and roles, supplies; USDG's owner, `DEFAULT_ADMIN`, `supplyControl()` and
+implementation; USDT0 on Tempo: `hasRole` for the Safe, the OFT and the wrapper, the Safe's
+threshold and owners, every `RoleMembershipUpdated` event from block 5,253,168 in pages, and
+transfer policy 3 in the TIP-403 registry. Solana (`api.mainnet-beta.solana.com`, finalized): the BRS
+mint and its authorities (slots 482,255,841 and 482,255,883) and `getVoteAccounts`. Ethereum: Lido's
+`getTotalPooledEther()`. Price, peg and FX series as listed in [S47]; depth quotes [S48]; network and
+market data [S49]; the New York Fed's full SOFR Averages series [S46]. Every metric of §2.7.7 was
+computed by scripts kept with the rating reports (§2.7.6).
 
 - [S1] Coinbase, cbBTC: https://www.coinbase.com/cbbtc ; proof of reserves: https://www.coinbase.com/cbbtc/proof-of-reserves ; help: https://help.coinbase.com/en/coinbase/trading-and-funding/sending-or-receiving-cryptocurrency/coinbase-wrapped-btc (content seen through search results only, NL1)
 - [S2] WBTC: https://wbtc.network/ ; https://wbtc.network/transparency ; https://wbtc.network/faq
@@ -2316,3 +2795,17 @@ Hyperliquid's daily candles for HYPE (2024-12-05 to 2026-12-14) and Coinbase's P
 - [S34] Tempo docs (https://tempo.com/docs/ , index https://docs.tempo.xyz/llms.txt): stablecoins https://tempo.com/docs/concepts/stablecoins.md ; roles and supply https://tempo.com/docs/concepts/stablecoins/roles-and-supply.md ; TIP-20 specification https://tempo.com/docs/protocol/tip20/spec.md ; transfer policies (TIP-403) https://tempo.com/docs/concepts/policies/transfer-policies.md ; system contracts (including the CREATE2 factory `0x4e59…956c`) https://tempo.com/docs/concepts/smart-contracts/system-contracts.md ; deploy a smart contract (choosing an address with CREATE2) https://tempo.com/docs/guide/smart-contracts/deploy-a-smart-contract.md ; data and oracle partners https://tempo.com/docs/partners/data-and-oracles.md ; token list https://tempo.com/docs/quickstart/tokenlist.md and API https://api.tempo.xyz/v1/tokenlist (read 2026-12-16)
 - [S35] TENET Network deployments API: https://docs.tenet.network/api/deployments?product=xaut0 and https://docs.tenet.network/api/deployments?product=usdt0 (read 2026-12-16)
 - [S36] Circle, CCTP supported blockchains and domains: https://developers.circle.com/cctp/cctp-supported-blockchains.md (read 2026-12-16)
+- [S37] Aave governance: "BGD. Aave v3.2: Liquid Emodes" (2024-09-13; implementation report 2024-10-08) https://governance.aave.com/t/bgd-aave-v3-2-liquid-emodes/19037 ; governance proposal 178 https://vote.onaave.com/proposal/?proposalId=178 ; "BGD. Full deprecation of stable rate" https://governance.aave.com/t/bgd-full-deprecation-of-stable-rate/16473 ; code https://github.com/aave-dao/aave-v3-origin/tree/v3.2.0 (read 2026-12-16)
+- [S38] TENET Network (USDT0; docs.usdt0.to redirects here): docs https://docs.tenet.network/ ; security https://docs.tenet.network/technical-documentation/security.md ; token features (blacklisting and freezing) https://docs.tenet.network/technical-documentation/token-features/additional-behavior.md ; deployments https://docs.tenet.network/technical-documentation/deployments.md ; terms of use (Everdawn Labs Limited, BVI law, effective 2025-01-14) https://tenet.network/terms (read 2026-12-16)
+- [S39] Everdawn Labs, USDT0 audit reports (ChainSecurity, Guardian, Paladin): https://github.com/Everdawn-Labs/usdt0-audit-reports (read 2026-12-16)
+- [S40] Tether: fees (redemption minimum and fee) https://tether.to/en/fees ; transparency https://tether.to/en/transparency ; Q3 2026 attestation news https://tether.io/news/tether-generates-1-5-billion-in-q3-net-operating-profit-as-reserve-buffer-doubles-to-almost-8-billion/ (read 2026-12-16)
+- [S41] Tether Gold: https://gold.tether.to/ ; reports https://gold.tether.to/reports ; ISAE 3000 (revised) opinion at 30.09.2026 https://gold.tether.to/docs/reports/attestations/ISAE_3000R_-_Opinion_TGRR_30.09.2026_RC187322026DV0235.pdf ; FAQ https://gold.tether.to/faq (read 2026-12-16)
+- [S42] Circle: transparency https://www.circle.com/transparency ; USDC https://www.circle.com/usdc ; EURC https://www.circle.com/eurc ; USDC terms https://www.circle.com/legal/usdc-terms (read 2026-12-16)
+- [S43] Paxos: USDG https://www.paxos.com/usdg ; USDG transparency (attestations by KPMG LLP since 2026-02-27, Enrome LLP before) https://www.paxos.com/transparency/usdg ; USDG mainnet addresses https://docs.paxos.com/guides/stablecoin/usdg/mainnet ; contract repository and README (roles) https://github.com/paxosglobal/usdg-contract (read 2026-12-16)
+- [S44] Nora, BRS: https://www.nora.finance/brs (read 2026-12-16)
+- [S45] Tesouro Nacional, sovereign rating: https://www.gov.br/tesouronacional/en/federal-public-debt/about-federal-public-debt/sovereign-rating (the ratings table at sisweb.tesouro.gov.br did not load, NL30)
+- [S46] New York Fed, SOFR Averages, full series: https://markets.newyorkfed.org/api/rates/secured/sofrai/search.json?startDate=2018-04-02&endDate=2026-12-16 (first value 2020-03-02; read 2026-12-16)
+- [S47] Market data, daily: Bitstamp OHLC (USDC/USD, USDT/USD) https://www.bitstamp.net/api/v2/ohlc/usdcusd/ and https://www.bitstamp.net/api/v2/ohlc/usdtusd/ ; Kraken OHLC (USDGUSD, EURCUSD, EURUSD, XAUTUSD, PAXGUSD) https://api.kraken.com/0/public/OHLC ; Coinbase candles [S29] (ETH-USD added) ; FRED: DEXUSEU, DEXBZUS and the IMF primary commodity prices PMAIZMTUSDM (maize), PIORECRUSDM (iron ore), PBEEFUSDM (beef) via https://fred.stlouisfed.org/graph/fredgraph.csv?id=SERIES (read 2026-12-16)
+- [S48] Depth quotes at 2% price impact (2026-12-16): Jupiter https://lite-api.jup.ag/swap/v1/quote ; KyberSwap https://aggregator-api.kyberswap.com/base/api/v1/routes and https://aggregator-api.kyberswap.com/hyperevm/api/v1/routes ; Hyperliquid `l2Book` (info API [S32])
+- [S49] Network and market data (2026-12-16): mempool.space mining pools, 1 year https://mempool.space/api/v1/mining/pools/1y ; Solana `getVoteAccounts` (api.mainnet-beta.solana.com) ; Hyperliquid `validatorSummaries` (info API [S32]) ; CoinGecko markets https://api.coingecko.com/api/v3/coins/markets
+- [S50] Base docs: withdrawals (finalization window, Beryl upgrade, proof maturity delay) https://docs.base.org/base-chain/specs/protocol/bridging/withdrawals ; security council (permissionless fault proofs, Security Council, Stage 1) https://docs.base.org/specifications/security/security-council-for-base ; Azul proofs https://docs.base.org/upgrades/azul/proofs ; contract addresses (WETH9) https://docs.base.org/base-chain/network-information/base-contracts (read 2026-12-16)
