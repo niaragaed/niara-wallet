@@ -23,7 +23,7 @@ import { labelHash } from "./charge-chain.ts";
 import type { Session } from "./session.ts";
 import type { Contact } from "./contacts.ts";
 import { ContactsNeedSession, VaultConflict, type ContactsApi, type VaultSnapshot } from "./contacts-engine.ts";
-import { configInfo, connection, relay, relayerPubkey } from "./chain.ts";
+import { chainNowSec, configInfo, connection, expiryBaseSec, relay, relayerPubkey } from "./chain.ts";
 import { DISC } from "./accounts.ts";
 import { checkChargeUnits, isChargeMint, type Currency } from "./currencies.ts";
 import {
@@ -64,7 +64,7 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown })
 }
 
 const nowSec = () => Math.floor(Date.now() / 1000);
-/** How much shorter than 12 hours a new session asks for, to absorb clock skew between this device and the chain. */
+/** How much shorter than 12 hours a new session asks for (counted from chain.ts expiryBaseSec). */
 export const SESSION_EXPIRY_MARGIN_SEC = 10 * 60;
 const freshNonce = (session: Session) => call<{ nonce: string; chainTag: string }>("/api/charges/nonce", { method: "POST", body: { wallet: session.wallet.toBase58() } });
 
@@ -94,8 +94,8 @@ export async function openChargesSession(session: Session, prf?: PrfRequest): Pr
   const wallet = session.wallet.toBase58();
   const { privateKey, publicKey } = await generateSessionKey();
   const compressed = compressP256(publicKey);
-  // The program refuses more than 12 hours by the CHAIN's clock, which can trail this device's: ask for a little less.
-  const expiresAt = nowSec() + CHARGE_SESSION_TTL_SEC - SESSION_EXPIRY_MARGIN_SEC;
+  // The program refuses more than 12 hours by the CHAIN's clock, which can be far from this device's.
+  const expiresAt = expiryBaseSec(await chainNowSec(), nowSec()) + CHARGE_SESSION_TTL_SEC - SESSION_EXPIRY_MARGIN_SEC;
   let signed: CosignRequest | null = null;
   await runOwnerAction(session, { kind: "openChargeSession", sessionKey: compressed, expiresAt: BigInt(expiresAt) }, { onSigned: (r) => (signed = r), prf });
   const req = signed as CosignRequest | null;

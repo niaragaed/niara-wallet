@@ -2,6 +2,7 @@
 import {
   Connection,
   PublicKey,
+  SYSVAR_CLOCK_PUBKEY,
   type TransactionInstruction,
 } from "@solana/web3.js";
 import { chargeCurrencies, readMintMeta, type Currency, type CurrencyCode } from "./currencies.ts";
@@ -38,6 +39,35 @@ export function connection(): Connection {
     fetch: dedupingFetch(retryingFetch(fetch.bind(globalThis))),
   });
   return conn;
+}
+
+/** Offset of `unix_timestamp` in the Clock sysvar: after slot, epoch_start_timestamp, epoch and leader_schedule_epoch (8 bytes each). */
+const CLOCK_UNIX_TIMESTAMP_OFFSET = 32;
+
+/** The Clock sysvar's `unix_timestamp`, in seconds. */
+export function clockUnixTimestamp(data: Uint8Array): number {
+  if (data.length < CLOCK_UNIX_TIMESTAMP_OFFSET + 8) throw new Error("not a Clock sysvar");
+  return Number(new DataView(data.buffer, data.byteOffset, data.byteLength).getBigInt64(CLOCK_UNIX_TIMESTAMP_OFFSET, true));
+}
+
+/** The chain's time, in seconds (the Clock sysvar): the clock the program checks an expiry against. */
+export async function chainNowSec(): Promise<number> {
+  const info = await connection().getAccountInfo(SYSVAR_CLOCK_PUBKEY, "confirmed");
+  if (!info) throw new Error("the chain clock could not be read");
+  return clockUnixTimestamp(info.data);
+}
+
+/**
+ * Where to count an expiry from when the program bounds it from above (a charges session: at most
+ * 12 hours; a delegation: at most 30 days, both by the CHAIN's clock): the earlier of the chain's
+ * time and this device's. The two can be far apart: a device set fast, or a cluster whose slots run
+ * slow (its clock then trails real time, by up to many minutes). Counting from the chain keeps the
+ * program's bound (the transaction lands after this read, at a later or equal chain time); never
+ * counting past this device's time keeps the off-chain checks that the device's own writes fall
+ * inside the session (charge-verify.ts withinDelegation).
+ */
+export function expiryBaseSec(chainSec: number, deviceSec: number): number {
+  return Math.min(chainSec, deviceSec);
 }
 
 /** Brief caches for the reads the home page repeats (balances, alias lookups). */

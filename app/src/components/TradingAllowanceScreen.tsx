@@ -12,7 +12,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Handshake } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
-import { configInfo, connection, fetchMint, relay, type TokenMeta } from "@/lib/chain";
+import { chainNowSec, configInfo, connection, expiryBaseSec, fetchMint, relay, type TokenMeta } from "@/lib/chain";
 import { chargeCurrencies, currencyOfMint, formatAsset, plainAmount } from "@/lib/currencies";
 import { fetchDelegations, type WalletDelegation } from "@/lib/delegations";
 import { errorText } from "@/lib/error-text";
@@ -223,16 +223,18 @@ export function TradingAllowanceScreen({ session, fragment }: { session: Session
       setError(t.allowance.noTokenAccount);
       return;
     }
-    const action: WalletAction = {
-      kind: "approveDelegation",
-      tokenAccount,
-      delegate: delegate.address,
-      amount: units,
-      decimals: token.decimals,
-      // Fixed when signed: the program checks it is at most 30 days after the transaction lands.
-      expiresAt: allowanceExpiresAt(nowSec(), daysN),
-    };
-    await run("grant", t.allowance.granted, () => runOwnerAction(session, action, { accounts: { mint: token.mint, tokenProgram: token.tokenProgram } }));
+    await run("grant", t.allowance.granted, async () => {
+      const action: WalletAction = {
+        kind: "approveDelegation",
+        tokenAccount,
+        delegate: delegate.address,
+        amount: units,
+        decimals: token.decimals,
+        // Fixed when signed: the program checks it is at most 30 days after the transaction lands, by the chain's clock.
+        expiresAt: allowanceExpiresAt(expiryBaseSec(await chainNowSec(), nowSec()), daysN),
+      };
+      return runOwnerAction(session, action, { accounts: { mint: token.mint, tokenProgram: token.tokenProgram } });
+    });
   }
 
   async function revoke(d: WalletDelegation) {

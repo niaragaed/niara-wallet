@@ -38,7 +38,7 @@ export function parseAllowanceDays(text: string): number | null {
   return n >= 1 && n <= ALLOWANCE_MAX_DAYS ? n : null;
 }
 
-/** The expiry to sign for `days` from `nowSec` (always inside the program's 30-day bound). */
+/** The expiry to sign for `days` from `nowSec` (chain.ts expiryBaseSec: always inside the program's 30-day bound). */
 export function allowanceExpiresAt(nowSec: number, days: number): bigint {
   return BigInt(nowSec + days * 86_400 - EXPIRY_MARGIN_SEC);
 }
