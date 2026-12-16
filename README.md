@@ -108,6 +108,14 @@ Everything in this repository was committed between 2026-11-27 17:17 and 2026-11
 
 The git history does not show the devnet deployment of the program or of the web app; their dates are not claimed here.
 
+## Releasing changes that depend on the program
+
+`main` deploys the app to production by itself; the Solana program is upgraded by hand. **A change that
+depends on the program (a new or changed instruction, event or account) is pushed to `main` only after the
+program upgrade** ([docs/devnet-deploy.md](docs/devnet-deploy.md)). The app also reads the deployed
+program's capabilities once per server instance (`/api/program`) and refuses, in Portuguese and English,
+a flow whose instruction the program lacks instead of sending a transaction that fails.
+
 ## Run it locally
 
 Requirements: Node.js 26.x (pinned in `engines`; see docs/crypto-policy.md §3.5.3). The program also needs Anchor 1.2.2 (avm), Rust 1.99.1 and Solana CLI 4.x (see `rust-toolchain.toml` and `Anchor.toml`).

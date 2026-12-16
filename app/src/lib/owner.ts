@@ -8,6 +8,7 @@ import { equalBytes, hex } from "./bytes.ts";
 import { COSIGN_TTL_SEC, CosignError, verifyCosign, type CosignRequest } from "./cosign.ts";
 import { recheckPasskeys } from "./engine.ts";
 import { getAssertion, type PrfRequest } from "./passkey.ts";
+import { requireProgramCapability } from "./program-client.ts";
 import type { Session } from "./session.ts";
 import { associatedTokenAddress, createAtaIdempotentIx } from "./spl.ts";
 import {
@@ -90,6 +91,8 @@ async function signWith(session: Session, req: Pick<CosignRequest, "wallet" | "a
 
 /** Sends a request that has enough approvals: [before..., precompile, execute]. */
 async function submit(req: CosignRequest, before: TransactionInstruction[]): Promise<string> {
+  // An action an agent proposed is sent as execute_proposal (W7j): refused here, in words, when the program lacks it.
+  if (req.origin) await requireProgramCapability("executeProposal");
   const [payer, origins] = await Promise.all([relayerPubkey(), configOrigins().catch(() => [] as string[])]);
   const [pre, exec] = await ownerInstructions({
     payer,
@@ -165,6 +168,7 @@ export const PREPARED_MARGIN_SEC = 20;
 
 /** `origin`: the agent that proposed `action` (an approval link): the chain then records it (`execute_proposal`). */
 export async function prepareOwnerAction(session: Session, action: WalletAction, origin: PublicKey | null = null): Promise<PreparedOwnerAction> {
+  if (origin) await requireProgramCapability("executeProposal");
   const [wallet, config] = await Promise.all([loadWallet(session), configInfo()]);
   const required = requiredApprovals(approvalPolicy(wallet), action);
   const ttl = required > 1 ? COSIGN_TTL_SEC : OWNER_REQUEST_TTL_SEC;

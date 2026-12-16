@@ -24,6 +24,11 @@ import {
 } from "@/lib/server/owner-turn";
 import { IP_CEILING, IP_TIERS, RELAY_CHARGE_PER_WALLET, RELAY_PER_WALLET, ipLimit } from "@/lib/server/limits";
 import { verifiedRequest } from "@/lib/server/botid-pass";
+import { serverProgramInfo } from "@/lib/server/program";
+import { PROGRAM_TOO_OLD } from "@/lib/program-version";
+import { DISC } from "@/lib/accounts";
+import { equalBytes } from "@/lib/bytes";
+import { PROGRAM_ID } from "@/lib/niara";
 import { NOT_DEVNET_MESSAGE, NotDevnetError } from "@/lib/server/cluster";
 
 export const runtime = "nodejs";
@@ -141,6 +146,13 @@ export async function POST(request: Request) {
     }
 
     const plan = await planRelay(ixs, { relayer: relayer.publicKey, isNiaraWallet });
+    // An agent's proposal (execute_proposal, W7j): refused with a clear reason when the deployed program does not have it yet.
+    if (ixs.some((ix) => ix.programId.equals(PROGRAM_ID) && equalBytes(ix.data.subarray(0, 8), DISC.ixExecuteProposal))) {
+      const program = await serverProgramInfo().catch(() => null);
+      if (program && !program.capabilities.executeProposal) {
+        return fail(PROGRAM_TOO_OLD, "The deployed niara_wallet program does not have execute_proposal yet: nothing was sent", 409);
+      }
+    }
     const wallet = plan.wallet.toBase58();
 
     // A charges session's create_charge / revoke_charge have their own buckets, so a shop creating

@@ -11,6 +11,24 @@ procedure: sections 0 to 4 are the first deploy (already done on devnet; use
 them to deploy somewhere else), and the upgrade section is what to run for a
 new binary. Keys stay outside the repo.
 
+## Rule: the program is upgraded before the app that needs it is pushed
+
+**A change that depends on the program is pushed to `main` only after the program upgrade.** `main`
+deploys to production on its own; the program does not. W7j's app reached production before the program
+upgrade, so every approval (`execute_proposal`) failed on-chain. The order is:
+
+1. Build (`bash scripts/build.sh`) and upgrade the program (the upgrade section below).
+2. Record the new binary for the app: `node scripts/record-program-binary.ts <id>` writes its sha256 and
+   its instructions to `app/src/lib/program-binaries.json`; commit that file with the change.
+3. Only then push the app change to `main`.
+
+As a safety net, the app reads the deployed program once per server instance (`GET /api/program`, the
+sha256 of ProgramData, trailing zeros trimmed, against `program-binaries.json`; a build it does not know
+is read through the `Instruction: <Name>` strings in the binary). A flow that needs an instruction the
+deployed program lacks says so in Portuguese and English and sends nothing (the app, the relayer and the
+MCP `pay` tool). The safety net is not a license to push early: the feature still does not work until the
+program is upgraded. After an upgrade the app notices it within a few minutes, without a restart.
+
 ## 0. Prerequisites
 
 - `bash scripts/build.sh` succeeded (fresh `target/deploy/niara_wallet.so`).

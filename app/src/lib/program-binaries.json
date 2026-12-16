@@ -1,0 +1,21 @@
+[
+  {
+    "id": "w7j-2026-12-16",
+    "sha256": "e74be95ab834bcfe9422a38f624198b1bac13480ddd272e081e5c2d97e3345ee",
+    "size": 648249,
+    "instructions": [
+      "agent_pay_charge",
+      "agent_transfer",
+      "close_charge_session",
+      "create_charge",
+      "create_wallet",
+      "execute",
+      "execute_proposal",
+      "expire_delegation",
+      "init_config",
+      "pay_charge",
+      "revoke_charge",
+      "update_config"
+    ]
+  }
+]

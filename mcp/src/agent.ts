@@ -11,6 +11,7 @@ import {
 } from "@solana/web3.js";
 import QRCode from "qrcode";
 import { agentPayChargeIx, agentPda, agentTransferIx, createChargeIx } from "../../client/src/index.ts";
+import { createProgramReader, readProgramInfo } from "../../app/src/lib/program-version.ts";
 import { fetchActivity } from "../../app/src/lib/activity.ts";
 import { isTransfer, type TransferItem } from "../../app/src/lib/activity-view.ts";
 import { spentToday } from "../../app/src/lib/accounts.ts";
@@ -85,6 +86,8 @@ export class NiaraAgent {
   private readonly log: (message: string) => void;
   /** The wallet lookup, started by the first tool call and shared by every later one. */
   private walletLookup: Promise<PublicKey> | null = null;
+  /** The deployed program's capabilities (W6f task D), read once per process; fails open (null) when the chain cannot be read. */
+  private readonly program = createProgramReader(() => readProgramInfo(this.connection));
 
   constructor(p: { settings: Settings; keypair: Keypair; connection: Connection; fetch?: typeof fetch; log?: (message: string) => void }) {
     this.settings = p.settings;
@@ -434,6 +437,20 @@ export class NiaraAgent {
     // Every approval is traceable: the reference is an account of the execute transaction, so once the
     // owner approves, getSignaturesForAddress(reference) finds it and the app can refuse a second approval.
     // A link's own reference (a Solana Pay charge) is kept, so the charge and its approval share one marker.
+    // An approval is sent as execute_proposal (W7j): when the deployed program does not have it yet, say so
+    // instead of giving the owner a link whose approval would fail on-chain.
+    const program = await this.program.info().catch(() => null);
+    if (program && !program.capabilities.executeProposal) {
+      return {
+        isError: true,
+        text: [
+          "NOT SENT. Nothing moved. This payment is over this agent's limits and needs the owner's approval, but approvals cannot be made yet:",
+          "the Niara program on this network has not been upgraded to the version that approves what an agent asked for (it lacks execute_proposal).",
+          "No approval link was made, because approving it would fail. Tell the owner, and try again after the program upgrade. Do not retry now, and do not split the payment.",
+        ].join(" "),
+        data: { status: "program_upgrade_required", missing: "execute_proposal", programSha256: program.sha256, reasons: decision.reasons },
+      };
+    }
     const reference = p.reference ?? Keypair.generate().publicKey;
     const action: ApprovableAction =
       p.asset.kind === "sol"

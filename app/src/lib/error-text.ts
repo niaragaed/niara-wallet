@@ -1,9 +1,11 @@
 // One readable sentence for any error the UI can hit.
 import type { Dictionary } from "./i18n/en.ts";
 import { RelayError, STALE_NONCE } from "./chain.ts";
+import { PROGRAM_TOO_OLD } from "./program-version.ts";
 import { reportClientError } from "./client-error-report.ts";
 import { OwnerActionError } from "./owner.ts";
 import { PasskeyError } from "./passkey.ts";
+import { ProgramTooOldError } from "./program-version.ts";
 import { RpcBusyError } from "./rpc/backoff.ts";
 
 /** What a raw RPC failure looks like once web3.js has wrapped it. */
@@ -20,7 +22,10 @@ export function errorText(e: unknown, t: Dictionary): string {
   if (e instanceof PasskeyError) return e.code === "cancelled" ? t.errors.cancelled : e.message;
   // The wallet moved on (another device's action used the nonce first): nothing was sent or moved.
   if (e instanceof OwnerActionError && e.code === "stale") return t.errors.stale;
+  // The deployed program lacks an instruction this action needs (the app is ahead of the program upgrade): nothing was signed or sent.
+  if (e instanceof ProgramTooOldError) return t.errors.programTooOld[e.capability] ?? t.errors.programTooOldGeneric;
   if (e instanceof RelayError) {
+    if (e.code === PROGRAM_TOO_OLD) return t.errors.programTooOld.executeProposal;
     if (e.code === STALE_NONCE) return t.errors.stale;
     if (e.code === "busy") return t.errors.busy;
     if (e.code === "not-configured") return t.errors.noRelayer;

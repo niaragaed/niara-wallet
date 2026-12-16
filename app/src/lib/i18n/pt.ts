@@ -828,6 +828,10 @@ export const pt: Dictionary = {
     network: "Não foi possível falar com o servidor",
     rpcBusy: "Rede devnet congestionada, tentando de novo...",
     stale: "Outro aparelho desta carteira enviou uma ação antes, então esta não foi enviada e nada saiu da carteira. Confira e confirme de novo.",
+    programTooOld: {
+      executeProposal: "Esta aprovação ainda não pode ser feita: o programa da Niara nesta rede não foi atualizado para a versão que aprova o que um agente pediu. Nada foi assinado nem enviado. Tente de novo depois da atualização.",
+    } as Record<string, string>,
+    programTooOldGeneric: "Esta ação ainda não pode ser feita: o programa da Niara nesta rede não foi atualizado para a versão de que ela precisa. Nada foi assinado nem enviado. Tente de novo depois da atualização.",
     busy: "Outra ação desta carteira ainda está sendo confirmada; nada foi enviado. Tente de novo em instantes.",
   },
 };

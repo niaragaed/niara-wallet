@@ -831,6 +831,11 @@ export const en = {
     rpcBusy: "Devnet is busy, retrying...",
     stale: "Another device of this wallet sent an action first, so this one was not sent and nothing moved. Review it and confirm again.",
     busy: "Another action of this wallet is still being confirmed; nothing was sent. Try again in a moment.",
+    /** The app is ahead of the program: the deployed program lacks an instruction this action needs. Nothing was signed or sent. */
+    programTooOld: {
+      executeProposal: "This approval cannot be made yet: the Niara program on this network has not been upgraded to the version that approves what an agent asked for. Nothing was signed or sent. Try again after the upgrade.",
+    } as Record<string, string>,
+    programTooOldGeneric: "This action cannot be made yet: the Niara program on this network has not been upgraded to the version it needs. Nothing was signed or sent. Try again after the upgrade.",
   },
 };
 
