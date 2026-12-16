@@ -221,7 +221,7 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
       <PageTitle sub={t.approve.intro}>{t.approve.title}</PageTitle>
 
       <Card title={t.approve.whatHappens}>
-        {!signing ? <p className="mb-4 text-sm text-text-muted" data-testid="approve-preparing">{t.approve.preparing}</p> : null}
+        {!signing && !error ? <p className="mb-4 text-sm text-text-muted" data-testid="approve-preparing">{t.approve.preparing}</p> : null}
         <p className="mb-4 text-xl font-semibold text-text-primary" data-testid="approve-headline">
           {headline}
         </p>
@@ -332,7 +332,11 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
         ) : null}
 
         <div className="mt-5 space-y-3">
-          {error ? <Notice kind="error">{error}</Notice> : null}
+          {error ? (
+            <Notice kind="error">
+              <span data-testid="approve-problem">{error}</span>
+            </Notice>
+          ) : null}
           {refreshed && !result ? (
             <Notice kind="info">
               <span data-testid="approve-refreshed">{t.approve.refreshed}</span>
@@ -394,7 +398,7 @@ export function ApproveScreen({ session, encoded }: { session: Session; encoded:
             <CosignPanel pending={pending} />
           ) : (
             <div className="flex flex-wrap gap-2">
-              <Button onClick={approve} busy={busy} disabled={block !== null} data-testid="approve-confirm">
+              <Button onClick={approve} busy={busy} disabled={block !== null || !signing} data-testid="approve-confirm">
                 <ShieldAlert className="h-4 w-4" aria-hidden="true" />
                 {busy ? t.common.signing : t.approve.approveButton}
               </Button>

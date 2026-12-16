@@ -13,7 +13,7 @@ import { defineConfig, devices } from "@playwright/test";
 // client-error.spec.ts (W7g) runs in all three: it needs no wallet.
 // loans.spec.ts runs in all three too: its page test needs no wallet, and its tab test makes one with
 // context.credentials, as nia-orb.spec.ts does.
-const CROSS_BROWSER = /(botid|browser-compat|client-error|language|loans|nia-orb|receipt-png|upgrade-w7|w6d)\.spec\.ts/;
+const CROSS_BROWSER = /(botid|browser-compat|client-error|language|loans|nia-orb|receipt-png|upgrade-w7|w6d|w6f)\.spec\.ts/;
 
 // Failure evidence (W7f): every failed attempt keeps its trace, video and screenshot in its own folder
 // under the output directory; specs that start servers write their logs there too

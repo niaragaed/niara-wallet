@@ -21,12 +21,13 @@ Chrome (Playwright) with a virtual WebAuthn authenticator, driving the app on
 
 `nia-orb.spec.ts` (W6c; Chromium, Firefox and WebKit, passkeys from `context.credentials`) checks the
 Nia-Orb: no lucide robot icon on any page, the orb beside Agents/Agentes in the nav (desktop and phone), the
-large orb in the Agents empty state, the small one on the agent card, the orb on an agent's transfer and on
-the "Agent added" event in Activity (and not on other events), and on the receipt. `E2E_SHOTS=<dir>` saves
+large orb in the Agents empty state, the small one on the agent card, the orb on an agent's transfer in the Statement and on the receipt (the "Agent added" event is in Agent history, w6f.spec.ts). `E2E_SHOTS=<dir>` saves
 `w6c-<engine>-<light|dark>-<desktop|mobile>-<what>.png`. `receipt-png.spec.ts` also draws the PNG receipt of a
 real devnet agent transfer (`test/fixtures/devnet-agent-transfer.json`) and checks the orb's pixels.
 
 `w6d.spec.ts` (W6d; Chromium, Firefox and WebKit, passkeys from `context.credentials`) runs with the browser locale pt-BR and the app in English, then in Portuguese, at phone (390) and desktop (1280) width: Activity holds only value movements and agent acts (no sparkle anywhere, no account event), Settings > Account history holds the account events newest first with their icons, the paying wallet's row and receipt say "Paid by your agent", the receiving wallet's say "@alias's agent" / "Agente da @alias" with the orb (receipt screen and PNG), the agent is renewed (same limits, later expiry) and shown as such, every date is in the app language and whole, and the agent's key is whole and monospace, exactly 2 lines at 320 px, 1 line at 1280. Screenshots go to `E2E_SHOTS` (default `~/niara-logs/e2e-local`) as `w6d-<engine>-<lang>-<size>-<what>.png`.
+
+`w6f.spec.ts` (W6f; Chromium, Firefox and WebKit, passkeys from `context.credentials`) runs in English, then Portuguese: the Statement ("Statement" / "Extrato") holds only money rows (the faucet, an agent's payment with the orb and "Paid by your agent", a charge paid by a plain wallet as money in) and no agent-configuration or charge rows, and the payee's row is titled "@alias's agent" with the orb; Charges shows each charge as Open, Paid or Cancelled with its steps (created, paid, cancelled), the Nia-Orb on what the agent created or cancelled and none on a payment by a plain wallet; Agents > Agent history lists created, renewed, limits changed and revoked, newest first, with the orb and whole dates in the app language. A second test checks the program-version guard: `GET /api/program` reads the deployed program, and with an older program's answer (the route mocked) the approval page says so in both languages, with the approve button disabled, and with the real answer the same link is ready to approve. Helper: `agent-charge.ts` (an agent creates or cancels an on-chain charge). Screenshots: `w6f-<engine>-<lang>-<what>.png`.
 
 `loans.spec.ts` (Niara Loans task B; Chromium, Firefox and WebKit) checks the honest `/loans` page and its
 header tab (`docs/lending-design.md`). Without a wallet: the page in English by default and in Portuguese with

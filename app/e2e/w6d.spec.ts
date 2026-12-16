@@ -1,4 +1,4 @@
-// W6d: Activity lists value movements and agent acts only; account events live in Settings > Account
+// W6d (W6f: the Statement lists money only, so agent configuration moved to Agent history): Activity lists value movements and agent acts only; account events live in Settings > Account
 // history; every agent act wears the Nia-Orb on both sides (the paying wallet and the receiving wallet);
 // dates follow the app's language, never the browser's; the agent's key fits 2 lines on a phone.
 //
@@ -130,15 +130,8 @@ async function checkActivity(page: Page, lang: Lang, size: string, engine: strin
   await expect(paid.getByTestId("activity-paid-by-agent")).toHaveText(TEXT[lang].paidByAgent);
   await expect(paid.getByTestId("activity-name")).toContainText(/w6d-b-/);
 
-  // The agent's configuration: created and renewed, each with the orb.
-  const created = page.locator("[data-testid=activity-item][data-type=agentConfig][data-kind=created]");
-  const renewed = page.locator("[data-testid=activity-item][data-type=agentConfig][data-kind=renewed]");
-  await expect(created).toHaveCount(1);
-  await expect(created.getByTestId("activity-name")).toHaveText(TEXT[lang].created);
-  await expect(created.getByTestId("activity-agent")).toBeVisible();
-  await expect(renewed).toHaveCount(1, { timeout: 60_000 });
-  await expect(renewed.getByTestId("activity-name")).toHaveText(TEXT[lang].renewed);
-  await expect(renewed.getByTestId("activity-agent")).toBeVisible();
+  // W6f: the agent's configuration (created, renewed) is not money: it lives in Agents > Agent history (w6f.spec.ts).
+  await expect(page.locator("[data-testid=activity-item][data-type=agentConfig]")).toHaveCount(0);
 
   await datesAreWhole(page.getByTestId("activity-when"), lang, `Activity (${lang}, ${size})`);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), "no sideways scroll").toBe(true);

@@ -471,20 +471,12 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   await expect(item).toHaveAttribute("data-status", "revoked");
   expect((await payAsAgent(1_000_000n)).ok).toBe(false);
 
-  // 8. Home activity, parsed from program events. W6d: Activity lists value movements and agent acts
-  // only; account events (wallet created, payment key registered) live in Settings > Account history.
+  // 8. Home Statement, parsed from program events. W6d/W6f: the Statement lists money in and out only; account events (wallet created, payment key registered) live in Settings > Account history.
   await a.goto("/");
   await expect(a.locator("[data-testid=activity-item][data-type=agent]")).toHaveCount(1);
   await expect(a.locator("[data-testid=activity-item][data-type=action], [data-testid=activity-item][data-type=created]")).toHaveCount(0);
-  // The agent's configuration acts (created, limits edited, revoked), each with the Nia-Orb.
-  const configRows = a.locator("[data-testid=activity-item][data-type=agentConfig]");
-  await expect(configRows).toHaveCount(3);
-  // Newest first: revoked, then the limits edit (a "renewed" when it only extends the period), then created.
-  const configKinds = await configRows.evaluateAll((els) => els.map((e) => e.getAttribute("data-kind")));
-  expect(configKinds[0]).toBe("revoked");
-  expect(["limits", "renewed"]).toContain(configKinds[1]);
-  expect(configKinds[2]).toBe("created");
-  for (const row of await configRows.all()) await expect(row.getByTestId("activity-agent")).toHaveAccessibleName("AI agent");
+  // W6f: the agent's configuration (created, limits edited, revoked) is not money: it is not in the Statement.
+  await expect(a.locator("[data-testid=activity-item][data-type=agentConfig]")).toHaveCount(0);
   await expect(a.locator("[data-testid=activity-item][data-type=sent]").first()).toBeVisible();
   // W6: no direction words; the agent's payment carries the Nia-Orb; the row names the contact.
   const agentRow = a.locator("[data-testid=activity-item][data-type=agent]");
