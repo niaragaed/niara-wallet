@@ -26,16 +26,6 @@ export type ActivityItem = {
       agent: PublicKey | null;
       limits: AgentLimitsData | null;
     }
-  | {
-      // W7j task D: an agent of this wallet created or cancelled a charge to the wallet (create_charge /
-      // revoke_charge signed by the agent; no owner action, so no other row).
-      type: "agentCharge";
-      kind: "created" | "revoked";
-      agent: PublicKey;
-      mint: PublicKey;
-      amount: bigint;
-      reference: PublicKey;
-    }
   | { type: "created" }
 );
 
@@ -46,8 +36,6 @@ const AGENT_CONFIG_KINDS: Partial<Record<ActionKindName, AgentConfigKind>> = { a
 
 /** `ChargePaid.path` of a charge an agent paid (programs/niara_wallet/src/state.rs `pay_path::AGENT`). */
 export const CHARGE_PAID_BY_AGENT = 2;
-/** `ChargeCreated.creator_kind` / `ChargeRevoked.by_kind` of an agent (state.rs `charge_by::AGENT`). */
-export const CHARGE_BY_AGENT = 1;
 
 /** Events emitted by niara_wallet in this transaction (logs and event CPIs). */
 export function programEvents(tx: VersionedTransactionResponse): ProgramEvent[] {
@@ -127,13 +115,7 @@ export function describeTransaction(
         items.push({ ...base, type: "received", mint: ev.mint, amount: ev.amount, counterparty: ev.wallet, reference: ev.reference, ...proposedBy });
       }
     }
-    if ((ev.name === "ChargeCreated" && ev.creatorKind === CHARGE_BY_AGENT) || (ev.name === "ChargeRevoked" && ev.byKind === CHARGE_BY_AGENT)) {
-      if (ev.wallet.equals(wallet)) {
-        const created = ev.name === "ChargeCreated";
-        const agent = created ? ev.creator : ev.by;
-        items.push({ ...base, type: "agentCharge", kind: created ? "created" : "revoked", agent, mint: ev.mint, amount: ev.amount, reference: ev.reference });
-      }
-    }
+    // Charges created or cancelled are not Statement rows (W6f): Charges follows them (lib/charge-chain.ts, chargeHistory).
     if (ev.name === "AgentTransfer") {
       if (ev.wallet.equals(wallet)) {
         items.push({ ...base, type: "agent", mint: ev.mint, amount: ev.amount, counterparty: ev.recipient, reference: ev.reference, agent: ev.agent });

@@ -115,6 +115,56 @@ export async function chargeState(chain: ChargeSource, wallet: PublicKey, refere
   return { state: "none", wallet, reference };
 }
 
+/** `ChargeCreated.creator_kind` / `ChargeRevoked.by_kind` of an agent (state.rs `charge_by::AGENT`). */
+export const CHARGE_BY_AGENT = 1;
+
+/** One step of a charge's life, as the chain recorded it (`at`: chain clock, unix seconds). */
+export type ChargeStep =
+  | { step: "created"; at: number; byAgent: boolean; by: PublicKey; signature: string }
+  | { step: "paid"; at: number; byAgent: boolean; payer: PublicKey; signature: string }
+  | { step: "cancelled"; at: number; byAgent: boolean; by: PublicKey; signature: string };
+
+/** Steps of `state` that need no read: an open charge was created (its account says by whom and when); a closed one is paid or cancelled. */
+export function stepsOfState(s: ChargeState): ChargeStep[] {
+  if (s.state === "open") return [{ step: "created", at: s.createdAt, byAgent: s.creatorKind === CHARGE_BY_AGENT, by: s.creator, signature: "" }];
+  if (s.state === "paid") return [{ step: "paid", at: s.at, byAgent: s.path === 2, payer: s.payer, signature: s.signature }];
+  if (s.state === "revoked") return [{ step: "cancelled", at: s.at, byAgent: s.byKind === CHARGE_BY_AGENT, by: s.by, signature: s.signature }];
+  return [];
+}
+
+/** The steps one transaction recorded for `charge` (created, paid, cancelled), in event order. */
+export function stepsOf(tx: VersionedTransactionResponse, charge: PublicKey, signature: string): ChargeStep[] {
+  if (tx.meta?.err) return [];
+  const out: ChargeStep[] = [];
+  for (const e of programEvents(tx)) {
+    if (!("charge" in e) || !e.charge.equals(charge)) continue;
+    if (e.name === "ChargeCreated") out.push({ step: "created", at: e.createdAt, byAgent: e.creatorKind === CHARGE_BY_AGENT, by: e.creator, signature });
+    else if (e.name === "ChargePaid") out.push({ step: "paid", at: e.paidAt, byAgent: e.path === 2, payer: e.payer, signature });
+    else if (e.name === "ChargeRevoked") out.push({ step: "cancelled", at: e.revokedAt, byAgent: e.byKind === CHARGE_BY_AGENT, by: e.by, signature });
+  }
+  return out;
+}
+
+/**
+ * Everything the chain recorded about a charge, oldest first: created (by the owner, an agent or a
+ * charges session), then paid or cancelled. Read through the reference's own signatures (every create,
+ * pay and revoke lists it). Charges closed long ago may have lost their creation from the newest
+ * CHARGE_LOOKUP_LIMIT signatures; the closing step is always found. An RPC failure throws.
+ */
+export async function chargeHistory(chain: ChargeSource, wallet: PublicKey, reference: PublicKey): Promise<ChargeStep[]> {
+  const charge = chargePda(wallet, reference);
+  const sigs = await chain.getSignaturesForAddress(reference, { limit: CHARGE_LOOKUP_LIMIT }, "confirmed");
+  const steps: ChargeStep[] = [];
+  for (const s of sigs) {
+    if (s.err !== null && s.err !== undefined) continue;
+    const tx = await chain.getTransaction(s.signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
+    if (!tx) throw new Error(`transaction ${s.signature} is not available yet`);
+    steps.push(...stepsOf(tx, charge, s.signature));
+  }
+  const order = { created: 0, paid: 1, cancelled: 1 } as const;
+  return steps.sort((a, b) => a.at - b.at || order[a.step] - order[b.step]);
+}
+
 /** JSON-friendly form of a ChargeState (API responses, the MCP tool). */
 export interface ChargeStateJson {
   state: ChargeState["state"];

@@ -241,10 +241,6 @@ export const pt: Dictionary = {
     agentOf: (who: string) => `Agente ${who.startsWith("@") ? "da" : "de"} ${who}`,
     paidByAgent: "Pago pelo seu agente",
     requestedByAgent: "Pedido pelo seu agente, aprovado por você",
-    agentCharge: {
-      created: (amount: string) => `Seu agente criou uma cobrança de ${amount}`,
-      revoked: (amount: string) => `Seu agente cancelou uma cobrança de ${amount}`,
-    },
     agentConfig: {
       created: "Agente criado",
       limits: "Limites do agente alterados",
@@ -327,7 +323,14 @@ export const pt: Dictionary = {
     openList: "Abrir minhas cobranças com passkey",
     openHint: "Sua lista é privada. Uma aprovação com passkey abre a lista neste aparelho por 12 horas e registra este aparelho na blockchain para criar e revogar cobranças sem a passkey até lá. Essa chave nunca consegue mover seus fundos.",
     empty: "Nenhuma cobrança ainda. Crie uma em Receber.",
-    status: { open: "Aberta", paid: "Paga", revoked: "Revogada", none: "Não encontrada na blockchain", old: "Cobrança antiga" },
+    status: { open: "Aberta", paid: "Paga", revoked: "Cancelada", none: "Não encontrada na blockchain", old: "Cobrança antiga" },
+    steps: {
+      created: "Criada",
+      createdByAgent: "Criada pelo seu agente",
+      paid: "Paga",
+      cancelled: "Cancelada",
+      cancelledByAgent: "Cancelada pelo seu agente",
+    },
     byYou: "Criada por você",
     byAgent: (key: string) => `Criada pelo agente ${key}`,
     byNamedAgent: (name: string, key: string) => `Criada pelo agente “${name}” (seu rótulo) ${key}`,

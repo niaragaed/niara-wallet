@@ -135,7 +135,7 @@ test("charge link: any Solana Pay wallet, no Niara wallet in the browser", async
   const row = owner.locator(`[data-testid="charge-row"][data-reference="${c2.reference}"]`);
   await expect(row.getByTestId("charge-status")).toHaveText("Open");
   await row.getByTestId("charge-revoke").click();
-  await expect(row.getByTestId("charge-status")).toHaveText("Revoked");
+  await expect(row.getByTestId("charge-status")).toHaveText("Cancelled");
   const revoked = await payer.goto(c2.link);
   expect(revoked!.status()).toBe(410);
   await expect(payer.getByTestId("charge-link-closed")).toHaveAttribute("data-kind", "revoked");

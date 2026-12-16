@@ -178,7 +178,7 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
   const beforeRevoke = await signCountB();
   await openRow.getByTestId("charge-revoke").click();
   await expect(b.getByTestId("charges-notice")).toHaveText("Charge revoked on-chain");
-  await expect(openRow.getByTestId("charge-status")).toHaveText("Revoked");
+  await expect(openRow.getByTestId("charge-status")).toHaveText("Cancelled");
   expect(await signCountB()).toBe(beforeRevoke);
 
   const cancelledPage = await fetch(shortLink, { redirect: "manual" });
@@ -241,7 +241,7 @@ test("passkey wallets: onboarding, charge and pay, agents, approval, recovery", 
     const row = b.locator(`[data-testid="charge-row"][data-reference="${toRevokeRef}"]`);
     await expect(row.getByTestId("charge-status")).toHaveText("Open");
     await row.getByTestId("charge-revoke").click();
-    await expect(row.getByTestId("charge-status")).toHaveText("Revoked");
+    await expect(row.getByTestId("charge-status")).toHaveText("Cancelled");
     const viaApp = pay("request", toRevoke);
     expect(viaApp.status).toBe(410);
     expect(viaApp.error).toBe("charge-cancelled");

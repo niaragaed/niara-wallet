@@ -242,10 +242,6 @@ export const en = {
     /** Under a payment this wallet's own agent made. */
     paidByAgent: "Paid by your agent",
     requestedByAgent: "Requested by your agent, approved by you",
-    agentCharge: {
-      created: (amount: string) => `Your agent created a charge of ${amount}`,
-      revoked: (amount: string) => `Your agent cancelled a charge of ${amount}`,
-    },
     agentConfig: {
       created: "Agent created",
       limits: "Agent limits changed",
@@ -328,7 +324,15 @@ export const en = {
     openList: "Open my charges with passkey",
     openHint: "Your list is private. One passkey approval opens it on this device for 12 hours, and registers this device on-chain to create and revoke charges without the passkey until then. That key can never move your funds.",
     empty: "No charges yet. Create one on Receive.",
-    status: { open: "Open", paid: "Paid", revoked: "Revoked", none: "Not found on-chain", old: "Old charge" },
+    status: { open: "Open", paid: "Paid", revoked: "Cancelled", none: "Not found on-chain", old: "Old charge" },
+    /** The life of a charge, from the chain: created, paid, cancelled; an agent's act is said so (and wears the Nia-Orb). */
+    steps: {
+      created: "Created",
+      createdByAgent: "Created by your agent",
+      paid: "Paid",
+      cancelled: "Cancelled",
+      cancelledByAgent: "Cancelled by your agent",
+    },
     byYou: "Created by you",
     byAgent: (key: string) => `Created by agent ${key}`,
     byNamedAgent: (name: string, key: string) => `Created by agent “${name}” (your label) ${key}`,
